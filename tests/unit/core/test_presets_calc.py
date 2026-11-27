@@ -572,6 +572,8 @@ def test_rows_whose_cell_gets_locked_during_the_run_are_not_written():
     assert message == (_t("preset.done_transform", count=1, col="B") + " "
                        + _t("preset.locked_transform", count=2))
     assert "2 ligne(s)" in message
+    # Une ligne est écrite : la palette annonce un document modifié.
+    assert isinstance(message, presets.Written)
     assert sheet.grid == {**original, (1, 0): "APPLE"}
 
 
@@ -637,6 +639,8 @@ def test_a_header_locked_during_the_run_writes_no_row():
 
     assert message == (_t("preset.done_transform", count=0, col="C") + " "
                        + _t("preset.locked_transform", count=2))
+    # Rien n'est écrit : la palette ne doit pas annoncer un document modifié.
+    assert not isinstance(message, presets.Written)
     assert sheet.grid == original
 
 
@@ -712,6 +716,7 @@ def test_an_analysis_whose_cells_get_locked_during_the_run_is_not_written(unlock
     message = presets.run_analyze(_ctx(doc, shell), shell, "", protect_the_sheet)
 
     assert message == _t("preset.locked_analyze")
+    assert not isinstance(message, presets.Written)
     assert sheet.grid == _TABLE
     assert sheet.merged == []
 
