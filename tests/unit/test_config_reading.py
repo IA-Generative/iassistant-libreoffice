@@ -7,9 +7,9 @@ import webbrowser
 
 import pytest
 
-from src.mirai import local_config
+from src.mirai import credentials, local_config
 from src.mirai.core.shell_facade import MainJobShell
-from tests.stubs.uno_stubs import make_job, seed_user_config
+from tests.stubs.uno_stubs import make_job, read_user_config, seed_user_config
 
 DM = "https://dm.example"
 CONFIG = "/config/config.json"
@@ -173,3 +173,96 @@ def test_a_telemetry_default_applies_only_when_the_caller_gives_none(tmp_path, d
 def test_the_files_of_the_extension_live_in_the_user_profile(tmp_path):
     shell = MainJobShell(make_job(config_dir=str(tmp_path)))
     assert shell.data_dir() == os.path.join(str(tmp_path), "mirai")
+
+
+MODELS = "/v1/models"
+
+
+def _listing(network, models):
+    """Réponse de /models : une liste de noms, ou un statut d'échec."""
+    if isinstance(models, int):
+        network.on("GET", MODELS, status=models)
+    else:
+        network.on("GET", MODELS, {"data": [{"id": name} for name in models]})
+
+
+def _choosing(tmp_path, network, models, local=None, served=None):
+    """Un poste dont le modèle choisi est `local`, celui du Device Management
+    `served`, face à la liste `models` du service d'IA."""
+    _listing(network, models)
+    settings = {"llm_base_urls": LOCAL_LLM}
+    if local:
+        settings["llm_default_models"] = local
+    return _warm(tmp_path, network, {"llm_default_models": served} if served else {}, **settings)
+
+
+@pytest.mark.parametrize("models, local, served, chosen", [
+    (["modele-dm", "modele-local"], "modele-local", "modele-dm", "modele-local"),
+    ([], "modele-local", "modele-dm", "modele-local"),
+    (500, "modele-local", "modele-dm", "modele-local"),
+    (["modele-premier", "modele-dm"], "modele-local", "modele-dm", "modele-dm"),
+    (["modele-premier", "modele-dm"], None, "modele-dm", "modele-dm"),
+    ([], None, "modele-dm", "modele-dm"),
+    (["modele-premier", "modele-second"], "modele-local", "modele-dm", "modele-premier"),
+    ([], None, None, "modele-par-defaut"),
+])
+def test_the_model_chosen_follows_the_list_of_the_ai_service(
+        tmp_path, network, models, local, served, chosen):
+    """Le modèle local s'il est proposé ou si la liste est vide ; sinon celui du
+    Device Management au même test ; sinon le premier de la liste ; sinon
+    local, Device Management ou défaut."""
+    job = _choosing(tmp_path, network, models, local, served)
+    assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
+
+
+def test_a_model_replaced_by_the_first_of_the_list_is_not_saved(tmp_path, network):
+    job = _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
+    assert job.get_config("llm_default_models", "") == "modele-premier"
+    assert read_user_config(str(tmp_path))["llm_default_models"] == "modele-local"
+
+
+def test_the_list_of_models_is_asked_once_a_minute(tmp_path, network, fast_clock):
+    job = _choosing(tmp_path, network, ["modele-local"], local="modele-local")
+    job.get_config("llm_default_models", "")
+    fast_clock.sleep(59)
+    job.get_config("llm_default_models", "")
+    assert len(network.requests("GET", MODELS)) == 1
+    fast_clock.sleep(2)
+    job.get_config("llm_default_models", "")
+    assert len(network.requests("GET", MODELS)) == 2
+
+
+def test_another_token_asks_the_list_again(tmp_path, network):
+    job = _choosing(tmp_path, network, ["modele-local"], local="modele-local")
+    job.get_config("llm_default_models", "")
+    credentials.remember(credentials.DM_LLM_TOKEN, "autre-jeton-du-dm")
+    job.get_config("llm_default_models", "")
+    asked = network.requests("GET", MODELS)
+    assert [sent.header("Authorization") for sent in asked] == [
+        f"Bearer {TOKEN}", "Bearer autre-jeton-du-dm"]
+
+
+def test_another_address_asks_the_list_again(tmp_path, network):
+    job = _choosing(tmp_path, network, ["modele-local"], local="modele-local")
+    job.get_config("llm_default_models", "")
+    job.set_config("llm_base_urls", "https://autre-ia.example/v1")
+    network.on("GET", "https://autre-ia.example/v1/models", {"data": []})
+    job.get_config("llm_default_models", "")
+    assert [sent.url for sent in network.sent if sent.url.endswith("/models")] == [
+        LOCAL_LLM + "/models", "https://autre-ia.example/v1/models"]
+
+
+@pytest.mark.parametrize("models", [[], 500])
+def test_an_empty_or_failed_list_is_asked_again_at_each_read(tmp_path, network, models):
+    """Chaque lecture attend jusqu'à dix secondes la réponse du service."""
+    job = _choosing(tmp_path, network, models, local="modele-local")
+    job.get_config("llm_default_models", "")
+    job.get_config("llm_default_models", "")
+    assert [sent.timeout for sent in network.requests("GET", MODELS)] == [10, 10]
+
+
+def test_the_list_of_models_is_not_shared_with_the_next_action(tmp_path, network):
+    _choosing(tmp_path, network, ["modele-local"], local="modele-local").get_config(
+        "llm_default_models", "")
+    _new_instance(tmp_path).get_config("llm_default_models", "")
+    assert len(network.requests("GET", MODELS)) == 2
