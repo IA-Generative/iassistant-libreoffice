@@ -1,17 +1,20 @@
 """Lecture d'un réglage par la coquille : la source qui l'emporte, ce que la
 lecture déclenche et les caches qu'elle tient."""
 
+import json
 import os
 import webbrowser
 
 import pytest
 
+from src.mirai import local_config
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.uno_stubs import make_job, seed_user_config
 
 DM = "https://dm.example"
 CONFIG = "/config/config.json"
 TOKEN = "jeton-du-dm"
+LOCAL_LLM = "https://ia-du-poste.example/v1"
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +22,19 @@ def browser(monkeypatch):
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: opened.append(url) or True)
     return opened
+
+
+@pytest.fixture
+def package(tmp_path, monkeypatch):
+    """Écrit les réglages embarqués dans l'OXT, à poser avant la première instance."""
+    path = tmp_path / "oxt" / local_config.PACKAGE_CONFIG_FILE
+
+    def write(**values):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(values), encoding="utf-8")
+
+    monkeypatch.setattr(local_config, "package_config_candidates", lambda module_dir: [str(path)])
+    return write
 
 
 def _job(tmp_path, **settings):
@@ -37,10 +53,15 @@ def _warm(tmp_path, network, served=None, **settings):
     return job
 
 
+def _new_instance(tmp_path):
+    """L'instance que LibreOffice crée pour l'action suivante : rien en cache,
+    l'instantané du Device Management sur disque."""
+    return make_job(config_dir=str(tmp_path))
+
+
 def _next_action(tmp_path):
-    """L'instance que LibreOffice crée pour l'action suivante, une fois
-    déclenchée."""
-    job = make_job(config_dir=str(tmp_path))
+    """La même, une fois l'action déclenchée."""
+    job = _new_instance(tmp_path)
     job.trigger("Documentation")
     return job
 
@@ -77,3 +98,78 @@ def test_a_secret_blanked_on_disk_counts_as_absent_for_the_next_action(tmp_path,
     job = _warm(tmp_path, network, {"embdToken": "cle-du-dm"})
     assert job.get_config("embdToken", "defaut") == "cle-du-dm"
     assert _next_action(tmp_path).get_config("embdToken", "defaut") == "defaut"
+
+
+def test_once_the_device_management_has_answered_its_value_beats_the_users(tmp_path, network):
+    job = _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
+    assert job.get_config("api_type", None) == "completions"
+
+
+def test_without_a_cache_the_users_value_beats_the_snapshot(tmp_path, network):
+    _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
+    assert _new_instance(tmp_path).get_config("api_type", None) == "chat"
+
+
+def test_without_a_cache_the_snapshot_beats_the_packaged_default(tmp_path, network, package):
+    package(api_type="du-paquet")
+    _warm(tmp_path, network, {"api_type": "completions"})
+    assert _new_instance(tmp_path).get_config("api_type", None) == "completions"
+
+
+def test_with_neither_cache_nor_snapshot_the_packaged_default_applies(tmp_path, package):
+    package(api_type="du-paquet")
+    assert _job(tmp_path).get_config("api_type", None) == "du-paquet"
+
+
+@pytest.mark.parametrize("user_value", [None, ""])
+def test_a_blank_user_setting_hides_the_snapshot_and_the_packaged_default(
+        tmp_path, network, package, user_value):
+    """Le réglage de l'utilisateur l'emporte par sa seule présence."""
+    package(api_type="du-paquet")
+    _warm(tmp_path, network, {"api_type": "completions"}, api_type=user_value)
+    assert _new_instance(tmp_path).get_config("api_type", "defaut") == user_value
+
+
+def test_an_empty_value_from_the_device_management_lasts_as_long_as_the_cache(
+        tmp_path, network, package):
+    """Rendu tel quel par le cache, il est ignoré dans l'instantané."""
+    package(api_type="du-paquet")
+    job = _warm(tmp_path, network, {"api_type": ""})
+    assert job.get_config("api_type", None) == ""
+    assert _new_instance(tmp_path).get_config("api_type", None) == "du-paquet"
+
+
+@pytest.mark.parametrize("key, user_value, served", [
+    ("proxy_url", "http://proxy-du-poste.example:3128", "http://proxy-du-dm.example:3128"),
+    ("config_path", "/config/config.json", "/chemin/du/dm.json"),
+])
+def test_the_cache_serves_even_the_settings_the_device_management_never_drives(
+        tmp_path, network, key, user_value, served):
+    """Réglages du poste et transport ne viennent jamais de l'instantané, mais le
+    cache les rend comme les autres."""
+    job = _warm(tmp_path, network, {key: served}, **{key: user_value})
+    assert job.get_config(key, None) == served
+    assert _new_instance(tmp_path).get_config(key, None) == user_value
+
+
+@pytest.mark.parametrize("served, read", [("ia.exa", "ia.exa"), ("ia.ex", LOCAL_LLM)])
+def test_an_llm_address_from_the_device_management_counts_from_six_characters(
+        tmp_path, network, served, read):
+    job = _warm(tmp_path, network, {"llm_base_urls": served}, llm_base_urls=LOCAL_LLM)
+    assert job.get_config("llm_base_urls", "") == read
+
+
+def test_a_short_llm_address_comes_back_through_the_snapshot_without_a_user_setting(
+        tmp_path, network):
+    job = _warm(tmp_path, network, {"llm_base_urls": "ia.ex"})
+    assert job.get_config("llm_base_urls", "defaut") == "ia.ex"
+
+
+@pytest.mark.parametrize("default, read", [(None, "Basic"), ("", ""), ("Bearer", "Bearer")])
+def test_a_telemetry_default_applies_only_when_the_caller_gives_none(tmp_path, default, read):
+    assert _job(tmp_path).get_config("telemetryAuthorizationType", default) == read
+
+
+def test_the_files_of_the_extension_live_in_the_user_profile(tmp_path):
+    shell = MainJobShell(make_job(config_dir=str(tmp_path)))
+    assert shell.data_dir() == os.path.join(str(tmp_path), "mirai")
