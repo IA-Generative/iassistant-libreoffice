@@ -85,7 +85,9 @@ def test_no_secret_of_the_device_management_reaches_the_disk(tmp_path, network):
 
 
 def test_the_next_action_still_presents_the_token_of_the_device_management(tmp_path, network):
-    _warm(tmp_path, network)
+    """Le jeton vidé de l'instantané rechargé ne masque pas celui que garde la
+    mémoire du processus."""
+    _warm(tmp_path, network, {"llm_api_tokens": TOKEN})
     assert _next_action(tmp_path).get_config("llm_api_tokens", "") == TOKEN
 
 
@@ -269,7 +271,6 @@ def test_another_address_asks_the_list_again(tmp_path, network):
     job = _choosing(tmp_path, network, ["modele-local"], local="modele-local")
     job.get_config("llm_default_models", "")
     job.set_config("llm_base_urls", "https://autre-ia.example/v1")
-    network.on("GET", "https://autre-ia.example/v1/models", {"data": []})
     job.get_config("llm_default_models", "")
     assert [sent.url for sent in network.sent if sent.url.endswith("/models")] == [
         LOCAL_LLM + "/models", "https://autre-ia.example/v1/models"]
