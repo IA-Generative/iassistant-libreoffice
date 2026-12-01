@@ -2,7 +2,10 @@
 lecture déclenche et les caches qu'elle tient."""
 
 import json
+import logging
 import os
+import threading
+import time
 import webbrowser
 
 import pytest
@@ -37,12 +40,12 @@ def package(tmp_path, monkeypatch):
     return write
 
 
-def _job(tmp_path, **settings):
+def _job(tmp_path, background_refresh=False, **settings):
     """Un poste rattaché au Device Management, sans télémétrie."""
     seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [DM],
                                      "telemetryEnabled": False,
                                      "doc_url": "https://doc.example", **settings})
-    return make_job(config_dir=str(tmp_path))
+    return make_job(config_dir=str(tmp_path), background_refresh=background_refresh)
 
 
 def _warm(tmp_path, network, served=None, **settings):
@@ -266,3 +269,150 @@ def test_the_list_of_models_is_not_shared_with_the_next_action(tmp_path, network
         "llm_default_models", "")
     _new_instance(tmp_path).get_config("llm_default_models", "")
     assert len(network.requests("GET", MODELS)) == 2
+
+
+def _config_fetches(network):
+    network.settle()
+    return len(network.requests("GET", CONFIG))
+
+
+def test_a_read_without_cache_fetches_the_configuration_in_the_background(tmp_path, network):
+    """La lecture rend aussitôt la valeur locale ; la suivante, celle du Device
+    Management."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "completions"}})
+    job = _job(tmp_path, background_refresh=True, api_type="chat")
+    assert job.get_config("api_type", None) == "chat"
+    assert _config_fetches(network) == 1
+    assert not network.requests("GET", CONFIG)[0].on_main_thread
+    assert job.get_config("api_type", None) == "completions"
+
+
+def test_a_stale_cache_is_still_served_and_the_read_asks_for_a_new_one(
+        tmp_path, network, fast_clock):
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "completions"}})
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "chat-du-dm"}})
+    job = _job(tmp_path, background_refresh=True, api_type="chat")
+    MainJobShell(job).recover_llm_auth()
+    fast_clock.sleep(299)
+    assert job.get_config("api_type", None) == "completions"
+    assert _config_fetches(network) == 1
+    fast_clock.sleep(2)
+    assert job.get_config("api_type", None) == "completions"
+    assert _config_fetches(network) == 2
+    assert job.get_config("api_type", None) == "chat-du-dm"
+
+
+def test_a_read_fetches_nothing_when_the_device_management_is_off(tmp_path, network):
+    job = _job(tmp_path, background_refresh=True, enabled=False, api_type="chat")
+    assert job.get_config("api_type", None) == "chat"
+    assert _config_fetches(network) == 0
+
+
+def test_without_a_cache_each_read_fetches_again_even_after_a_failure(tmp_path, network):
+    network.on("GET", CONFIG, status=503)
+    job = _job(tmp_path, background_refresh=True)
+    job.get_config("api_type", None)
+    after_first_read = _config_fetches(network)
+    job.get_config("api_type", None)
+    assert 0 < after_first_read < _config_fetches(network)
+
+
+def test_a_read_starts_no_second_fetch_while_one_is_in_flight(tmp_path, network, caplog):
+    """Le journal de la coquille ne montre aucune autre tentative."""
+    caplog.set_level(logging.INFO)
+    release = threading.Event()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}}, hold=release)
+    job = _job(tmp_path, background_refresh=True)
+    job.get_config("api_type", None)
+    deadline = time.monotonic() + 2
+    while not network.requests("GET", CONFIG) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    job.get_config("api_type", None)
+    job.get_config("api_type", None)
+    release.set()
+    assert _config_fetches(network) == 1
+    assert "recursion guard" not in caplog.text
+
+
+def test_a_read_starts_no_refresh_within_twenty_seconds_of_the_last_one(
+        tmp_path, network, fast_clock):
+    """Après un échec, la pause de 30 s retient la récupération qu'une lecture
+    lance ; passé cette pause, une lecture faite moins de 20 s après ce lancement
+    n'en lance pas d'autre."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "completions"}})
+    network.on("GET", CONFIG, status=503)
+    job = _job(tmp_path, background_refresh=True)
+    MainJobShell(job).recover_llm_auth()
+    fast_clock.sleep(301)
+    job.get_config("api_type", None)
+    after_failure = _config_fetches(network)
+    assert after_failure > 1
+    fast_clock.sleep(21)
+    job.get_config("api_type", None)
+    assert _config_fetches(network) == after_failure
+    fast_clock.sleep(14)
+    assert job.get_config("api_type", None) == "completions"
+    assert _config_fetches(network) == after_failure
+    fast_clock.sleep(7)
+    job.get_config("api_type", None)
+    assert _config_fetches(network) > after_failure
+
+
+def test_a_read_fetches_again_once_the_pause_after_a_failure_is_over(
+        tmp_path, network, fast_clock):
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}})
+    network.on("GET", CONFIG, status=503)
+    job = _job(tmp_path, background_refresh=True)
+    MainJobShell(job).recover_llm_auth()
+    fast_clock.sleep(301)
+    job.get_config("api_type", None)
+    after_failure = _config_fetches(network)
+    fast_clock.sleep(31)
+    job.get_config("api_type", None)
+    assert _config_fetches(network) > after_failure
+
+
+def test_the_pause_after_a_failure_does_not_carry_over_to_the_next_action(
+        tmp_path, network, fast_clock):
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}})
+    network.on("GET", CONFIG, status=503)
+    job = _job(tmp_path, background_refresh=True)
+    MainJobShell(job).recover_llm_auth()
+    fast_clock.sleep(301)
+    job.get_config("api_type", None)
+    after_failure = _config_fetches(network)
+    job.get_config("api_type", None)
+    assert _config_fetches(network) == after_failure
+    make_job(config_dir=str(tmp_path), background_refresh=True).get_config("api_type", None)
+    assert _config_fetches(network) > after_failure
+
+
+def test_a_triggered_action_reads_the_snapshot_as_a_cache(tmp_path, network):
+    _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
+    assert _next_action(tmp_path).get_config("api_type", None) == "completions"
+
+
+def test_a_recovery_with_the_device_management_down_serves_the_snapshot(tmp_path, network):
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "completions"}})
+    network.on("GET", CONFIG, status=503)
+    MainJobShell(_job(tmp_path, api_type="chat")).recover_llm_auth()
+    job = _new_instance(tmp_path)
+    MainJobShell(job).recover_llm_auth()
+    assert _config_fetches(network) > 1
+    assert job.get_config("api_type", None) == "completions"
+
+
+def test_a_snapshot_older_than_five_minutes_is_not_reloaded(tmp_path, network, fast_clock):
+    _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
+    fast_clock.sleep(299)
+    assert _next_action(tmp_path).get_config("api_type", None) == "completions"
+    fast_clock.sleep(2)
+    assert _next_action(tmp_path).get_config("api_type", None) == "chat"
+
+
+def test_a_snapshot_naming_a_token_is_not_reloaded_without_the_token_in_memory(
+        tmp_path, network):
+    """Ainsi d'un LibreOffice relancé : le jeton ne survit pas au processus."""
+    _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
+    credentials.forget_all()
+    assert _next_action(tmp_path).get_config("api_type", None) == "chat"
