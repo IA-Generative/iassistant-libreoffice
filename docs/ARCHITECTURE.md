@@ -395,8 +395,15 @@ Outils partagés des tests (`tests/stubs/`, `tests/unit/conftest.py`) :
   vérification des certificats) sans citer un membre de `MainJob`, et fait
   échouer le test si une requête part sans réponse prévue. Sans lui, un test
   unitaire reste hors ligne : toute requête échoue comme sur un poste sans réseau.
-  `network.settle()` attend les envois faits en arrière-plan, et
-  `helpers.spans_sent` rend les spans reçus par le collecteur de télémétrie.
+  `network.on(..., hold=evt)` garde la requête en vol (déjà visible dans
+  `network.sent`) jusqu'à ce que le `threading.Event` `evt` soit levé : un test
+  peut observer un envoi encore en cours. `network.settle()` attend les envois
+  faits en arrière-plan, et `helpers.spans_sent` rend les spans reçus par le
+  collecteur de télémétrie.
+- `make_job()` : `MainJob` sur un UNO simulé. `announce_load=True` garde le span
+  de télémétrie envoyé au chargement ; `background_refresh=True` garde le
+  rafraîchissement en arrière-plan de la configuration du Device Management, que
+  remplace un mock par défaut.
 - `thread_guard` : enveloppe un faux document ou ServiceManager dans un
   `ThreadGuard` ; tout accès hors du thread propriétaire fait échouer le test.
 
