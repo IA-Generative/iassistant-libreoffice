@@ -116,7 +116,8 @@ def install():
     })
 
 
-def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load=False):
+def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load=False,
+             background_refresh=False):
     """
     Instantiate MainJob with a fully mocked UNO context.
 
@@ -130,6 +131,9 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
                     User-Agent and to the Device Management.
         announce_load: keep the telemetry span sent when the extension loads;
                        the other startup tasks stay disarmed.
+        background_refresh: once built, keep the refresh of the Device
+                            Management configuration that a read starts in
+                            the background.
     Returns:
         A MainJob instance ready for unit testing.
     """
@@ -172,7 +176,8 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
     while getattr(job, "_fetching_config", False) and time.time() < deadline:
         time.sleep(0.01)
     job._fetching_config = False
-    job._schedule_config_refresh = MagicMock()
+    if not background_refresh:
+        job._schedule_config_refresh = MagicMock()
     return job
 
 

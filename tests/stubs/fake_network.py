@@ -72,6 +72,9 @@ def _encode(body):
     return json.dumps(body).encode("utf-8")
 
 
+_SETTLE_SECONDS = 2
+
+
 class FakeNetwork:
     """Répond aux requêtes par routes et garde la trace de ce qui est parti.
 
@@ -98,7 +101,7 @@ class FakeNetwork:
         """Attend les threads lancés depuis l'installation et ceux qu'ils lancent
         à leur tour : un envoi fait en arrière-plan (télémétrie) est alors visible
         dans `sent`. Rend la main au bout de deux secondes si l'un d'eux dure."""
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + _SETTLE_SECONDS
         while True:
             pending = set(threading.enumerate()) - self._threads_before
             if not pending or time.monotonic() >= deadline:
@@ -106,13 +109,16 @@ class FakeNetwork:
             for thread in pending:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
 
-    def on(self, method, url_part, body=None, status=200, headers=None, error=None):
+    def on(self, method, url_part, body=None, status=200, headers=None, error=None, hold=None):
         """Réponse à une requête `method` dont l'URL contient `url_part`.
 
         Plusieurs appels pour la même route donnent des réponses successives ; la
         dernière sert ensuite indéfiniment. `status` >= 400 lève l'erreur HTTP
-        correspondante, `error` lève l'exception donnée (panne réseau)."""
-        answer = (_encode(body), status, headers, error)
+        correspondante, `error` lève l'exception donnée (panne réseau). Avec
+        `hold` (un `threading.Event`), la requête reste en vol, déjà visible dans
+        `sent`, jusqu'à ce que l'événement soit levé, au plus le temps
+        qu'attend `settle`."""
+        answer = (_encode(body), status, headers, error, hold)
         for route in self._routes:
             if route[0] == method and route[1] == url_part:
                 route[2].append(answer)
@@ -130,7 +136,10 @@ class FakeNetwork:
         self.sent.append(sent)
         for method, url_part, answers in self._routes:
             if method == sent.method and url_part in sent.url:
-                body, status, headers, error = answers.pop(0) if len(answers) > 1 else answers[0]
+                body, status, headers, error, hold = (
+                    answers.pop(0) if len(answers) > 1 else answers[0])
+                if hold is not None:
+                    hold.wait(timeout=_SETTLE_SECONDS)
                 if error is not None:
                     raise error
                 if status >= 400:

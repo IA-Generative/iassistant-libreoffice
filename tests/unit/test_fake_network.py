@@ -1,6 +1,7 @@
 """Le faux réseau des tests : ce qu'il répond et ce qu'il retient d'une requête."""
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -68,3 +69,19 @@ def test_an_unplanned_request_fails_like_an_offline_host_and_is_remembered(netwo
         urllib.request.urlopen(URL)
     assert [(sent.method, sent.url) for sent in network.unexpected] == [("GET", URL)]
     network.unexpected.clear()
+
+
+def test_a_held_answer_leaves_the_request_in_flight_until_released(network):
+    release = threading.Event()
+    network.on("GET", "/ressource", "réponse", hold=release)
+    received = []
+    worker = threading.Thread(target=lambda: received.append(urllib.request.urlopen(URL).read()))
+    worker.start()
+    deadline = time.monotonic() + 2
+    while not network.sent and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert [sent.url for sent in network.sent] == [URL]
+    assert received == []
+    release.set()
+    worker.join()
+    assert received == [b"r\xc3\xa9ponse"]
