@@ -218,6 +218,18 @@ def test_the_model_chosen_follows_the_list_of_the_ai_service(
     assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
 
 
+@pytest.mark.parametrize("models, local, chosen", [
+    ([], None, "m-dm"),
+    (["modele-premier", "m-dm"], "modele-local", "modele-premier"),
+])
+def test_a_short_model_name_from_the_device_management_is_dropped_from_the_cache_only(
+        tmp_path, network, models, local, chosen):
+    """Sous six caractères, il revient par l'instantané quand l'utilisateur n'a
+    pas choisi de modèle ; sinon il est ignoré, même proposé par le service."""
+    job = _choosing(tmp_path, network, models, local, served="m-dm")
+    assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
+
+
 def test_a_model_replaced_by_the_first_of_the_list_is_not_saved(tmp_path, network):
     job = _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
     assert job.get_config("llm_default_models", "") == "modele-premier"
