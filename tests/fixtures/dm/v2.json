@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "schema_version": 2,
+    "generated_at": "2026-12-01T09:00:00+00:00",
+    "device_type": "libreoffice",
+    "device_name": "libreoffice",
+    "platform_variant": "",
+    "client_uuid": "poste-1",
+    "profile": "prod"
+  },
+  "config": {
+    "api_type": "chat",
+    "llm_base_urls": "https://ia.example/v1",
+    "llm_default_models": "modele-du-dm",
+    "llmToken": "jeton-du-dm"
+  },
+  "update": null,
+  "features": {
+    "suggestions": true
+  },
+  "communications": []
+}

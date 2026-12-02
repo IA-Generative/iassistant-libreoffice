@@ -117,7 +117,7 @@ def install():
 
 
 def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load=False,
-             background_refresh=False):
+             background_refresh=False, extension_version=""):
     """
     Instantiate MainJob with a fully mocked UNO context.
 
@@ -134,6 +134,8 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
         background_refresh: once built, keep the refresh of the Device
                             Management configuration that a read starts in
                             the background.
+        extension_version: version of the installed extension, as LibreOffice's
+                           extension registry gives it; empty, none is known.
     Returns:
         A MainJob instance ready for unit testing.
     """
@@ -148,6 +150,9 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
     configuration_access = path_settings.createInstanceWithArguments.return_value
     configuration_access.ooLocale = ui_locale
     configuration_access.getByName.return_value = lo_version
+    if extension_version:
+        path_settings.getExtensionList.return_value = (
+            ("fr.gouv.interieur.mirai", extension_version),)
 
     service_manager = MagicMock()
     service_manager.createInstanceWithContext.return_value = path_settings
