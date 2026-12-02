@@ -2,6 +2,7 @@
 fil : récupération de la configuration, enrôlement du poste et compte rendu de
 mise à jour."""
 
+import hashlib
 import logging
 import threading
 import time
@@ -19,6 +20,8 @@ CONFIG = "/config/config.json"
 PROXY = "http://proxy.example:3128"
 EMAIL = "agent@ministere.example"
 SIGNUP = "https://inscription.example/enroll"
+PACKAGE = "/catalog/libreoffice/download/libreoffice-1.5.0.oxt"
+STATUS = "/update/status"
 
 
 def _job(tmp_path, bases=(DM_A,), lo_version="26.2.0", extension_version="",
@@ -363,3 +366,80 @@ def test_a_new_pair_without_expiry_keeps_the_expiry_of_the_previous_one(tmp_path
                         **_pair(DM_A, relay_key_expires_at=1000))
     assert job.get_config("relay_client_id", "") == "client-2"
     assert job.get_config("relay_key_expires_at", "") == "1000"
+
+
+def _directed(action="update", **changes):
+    """Une réponse v2 qui demande de passer à la version 1.5.0 du paquet."""
+    served = dm_response("v2")
+    served["update"] = {
+        "action": action, "current_version": "1.4.0", "target_version": "1.5.0",
+        "artifact_url": PACKAGE, "urgency": "normal", "campaign_id": 7,
+        "checksum": "sha256:" + hashlib.sha256(b"paquet").hexdigest()}
+    served.update(changes)
+    return served
+
+
+def _update(tmp_path, network, served, package=None, report=None, **settings):
+    """La reprise d'un poste en 1.4.0, puis ce que le téléchargement lancé en
+    arrière-plan a envoyé."""
+    network.on("GET", CONFIG, served)
+    network.on("GET", PACKAGE, **(package or {"status": 404}))
+    network.on("POST", STATUS, **(report or {}))
+    _recover(_job(tmp_path, extension_version="1.4.0", **settings))
+    network.settle()
+
+
+@pytest.mark.parametrize("action", ["update", "rollback"])
+def test_a_directive_downloads_the_package_without_identifiers(
+        tmp_path, network, fast_clock, action):
+    """Deux passes sur le Device Management qui a répondu, sans jeton ni paire relais."""
+    _update(tmp_path, network, _directed(action), access_token=_session(), **_pair(DM_A))
+    downloads = network.requests("GET", PACKAGE)
+    assert [sent.url for sent in downloads] == [DM_A + PACKAGE] * 2
+    assert [(sent.header("Authorization"), *_presented_pair(sent)) for sent in downloads] == [
+        (None, None, None)] * 2
+
+
+@pytest.mark.parametrize("served, installed", [
+    (_directed(), "1.5.0"),
+    (_directed(meta={"schema_version": 1}), "1.4.0"),
+    (_directed(meta={}), "1.4.0")], ids=["target-installed", "schema-1", "no-schema"])
+def test_no_download_starts(tmp_path, network, fast_clock, served, installed):
+    network.on("GET", CONFIG, served)
+    _recover(_job(tmp_path, extension_version=installed))
+    network.settle()
+    assert network.requests("GET", PACKAGE) == []
+
+
+@pytest.mark.parametrize("package, status", [
+    ({"status": 404}, "download_error"), ({"body": b"autre paquet"}, "checksum_error")])
+def test_a_failed_update_is_reported_to_the_device_management_that_answered(
+        tmp_path, network, fast_clock, package, status):
+    _update(tmp_path, network, _directed(), package=package, plugin_uuid="poste-1")
+    [report] = network.requests("POST", STATUS)
+    assert report.url == DM_A + STATUS
+    sent = report.json()
+    assert sent.pop("error_detail")
+    assert sent == {"campaign_id": 7, "client_uuid": "poste-1", "status": status,
+                    "version_before": "1.4.0", "version_after": ""}
+
+
+def test_a_report_carries_the_session_and_the_pair_even_when_the_session_has_expired(
+        tmp_path, network, fast_clock):
+    expired = _session(expires_in=-60)
+    _update(tmp_path, network, _directed(), access_token=expired, **_pair(DM_A))
+    [report] = network.requests("POST", STATUS)
+    assert report.header("Authorization") == "Bearer " + expired
+    assert _presented_pair(report) == ("client-1", "cle-1")
+    assert report.header("Content-Type") == "application/json"
+
+
+def test_a_report_is_tried_three_times_then_given_up(tmp_path, network, fast_clock, monkeypatch):
+    """Deux secondes après le premier essai, quatre après le deuxième."""
+    waits = []
+    sleep = fast_clock.sleep
+    monkeypatch.setattr(fast_clock, "sleep", lambda seconds: (waits.append(seconds), sleep(seconds)))
+    _update(tmp_path, network, _directed(), package={"body": b"autre paquet"},
+            report={"status": 503})
+    assert len(network.requests("POST", STATUS)) == 3
+    assert waits == [2, 4]
