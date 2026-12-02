@@ -2,12 +2,14 @@
 en tire : page d'autorisation ouverte dans le navigateur, adresse de retour du
 navigateur."""
 
+import os
 import socket
 import urllib.parse
 from unittest.mock import patch
 
 import pytest
 
+from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.i18n import t
 from tests.stubs.dm_responses import dm_response
 from tests.stubs.uno_stubs import make_job, seed_user_config
@@ -16,6 +18,7 @@ DM = "https://dm.example"
 CONFIG = "/config/config.json"
 SSO = "https://sso.example"
 AUTHORIZATION = SSO + "/realms/mirai/protocol/openid-connect/auth"
+CHOSEN = "https://choisi.example"
 
 
 def _job(tmp_path, **settings):
@@ -23,6 +26,20 @@ def _job(tmp_path, **settings):
     seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [DM],
                                      "telemetryEnabled": False, **settings})
     return make_job(config_dir=str(tmp_path))
+
+
+def _recover(tmp_path, network, served, **settings):
+    """La reprise d'un poste qui reçoit `served` du Device Management."""
+    network.on("GET", CONFIG, served)
+    job = _job(tmp_path, **settings)
+    MainJobShell(job).recover_llm_auth()
+    return job
+
+
+def _read(tmp_path, key):
+    """Le réglage tel que le lit l'action suivante : une instance neuve, rien en
+    mémoire, l'instantané du Device Management sur disque."""
+    return make_job(config_dir=str(tmp_path)).get_config(key, None)
 
 
 def _free_port():
@@ -44,6 +61,17 @@ def _keycloak(**changes):
                "keycloak_allowed_redirect_uri": callback, **changes}
     served["config"] = {key: value for key, value in section.items() if value is not None}
     return served
+
+
+def _ranked(names):
+    """Chaque nom de `names` avec ceux qui le suivent : le premier présent l'emporte."""
+    return [(names[index], names[index + 1:]) for index in range(len(names))]
+
+
+def _named(chosen, after):
+    """Le nom retenu porte CHOSEN, chacun des noms suivants une autre valeur."""
+    return {chosen: CHOSEN, **{name: f"https://ecarte-{rank}.example"
+                               for rank, name in enumerate(after)}}
 
 
 class _Login:
@@ -199,3 +227,131 @@ def test_a_return_address_off_the_workstation_is_refused_once_the_user_has_agree
     assert opened.opened == []
     assert opened.boxes == [CONSENT, (t("enroll.failed_conn_title"), t(
         "enroll.error_config_text", error="redirect_uri_invalid"))]
+
+
+_SNAPSHOT_FLAT = {
+    "keycloakIssuerUrl": ("keycloakIssuerUrl", "issuerUrl", "issuerURL", "issuer_url",
+                          "keycloak_base_url", "issuer"),
+    "keycloakRealm": ("keycloakRealm", "keycloak_realm", "realm"),
+    "keycloakClientId": ("keycloakClientId", "keycloak_client_id", "clientId", "client_id"),
+    "keycloakAuthorizationEndpoint": (
+        "keycloakAuthorizationEndpoint", "keycloak_authorization_endpoint",
+        "authorization_endpoint", "authorizationEndpoint", "auth_endpoint", "authEndpoint",
+        "auth_url", "authUrl", "auth"),
+    "keycloakTokenEndpoint": ("keycloakTokenEndpoint", "keycloak_token_endpoint", "token_endpoint",
+                              "tokenEndpoint", "token_url", "tokenUrl", "token"),
+    "keycloakUserinfoEndpoint": (
+        "keycloakUserinfoEndpoint", "keycloak_userinfo_endpoint", "userinfo_endpoint",
+        "userinfoEndpoint", "user_info_endpoint", "userInfoEndpoint", "userinfo"),
+    "keycloak_redirect_uri": ("keycloak_redirect_uri", "redirect_uri", "redirectUri"),
+    "keycloak_allowed_redirect_uri": ("keycloak_allowed_redirect_uri", "allowed_redirect_uri",
+                                      "allowedRedirectUri"),
+}
+
+_SNAPSHOT_NESTED = {
+    "keycloakIssuerUrl": ("issuerUrl", "issuerURL", "keycloakIssuerUrl", "issuer_url",
+                          "issuerUri", "issuerURI", "issuer", "baseUrl", "base_url", "url"),
+    "keycloakRealm": ("realm", "keycloakRealm", "keycloak_realm"),
+    "keycloakClientId": ("client_id", "clientId", "clientID", "keycloakClientId"),
+    "keycloakAuthorizationEndpoint": (
+        "authorization_endpoint", "authorizationEndpoint", "keycloakAuthorizationEndpoint",
+        "auth_endpoint", "authEndpoint", "auth_url", "authUrl", "auth"),
+    "keycloakTokenEndpoint": ("token_endpoint", "tokenEndpoint", "keycloakTokenEndpoint",
+                              "token_url", "tokenUrl", "token"),
+    "keycloakUserinfoEndpoint": ("userinfo_endpoint", "userinfoEndpoint",
+                                 "keycloakUserinfoEndpoint", "user_info_endpoint",
+                                 "userInfoEndpoint", "userinfo"),
+    "keycloak_redirect_uri": ("redirect_uri", "redirectUri", "keycloak_redirect_uri"),
+    "keycloak_allowed_redirect_uri": ("allowed_redirect_uri", "allowedRedirectUri",
+                                      "keycloak_allowed_redirect_uri"),
+}
+
+
+def _name_cases(shape, table):
+    return [pytest.param(shape, key, chosen, after, id=f"{shape}-{key}-{chosen}")
+            for key, names in table.items() for chosen, after in _ranked(names)]
+
+
+@pytest.mark.parametrize("shape, key, chosen, after",
+                         _name_cases("flat", _SNAPSHOT_FLAT)
+                         + _name_cases("nested", _SNAPSHOT_NESTED))
+def test_each_accepted_name_of_a_setting_is_read_before_the_names_after_it(
+        tmp_path, network, shape, key, chosen, after):
+    """Une réponse peut nommer un réglage Keycloak de plusieurs façons, à plat dans
+    sa section ou dans un dictionnaire `keycloak` ; l'action suivante le lit sous
+    son nom à lui."""
+    names = _named(chosen, after)
+    _recover(tmp_path, network, {"config": names if shape == "flat" else {"keycloak": names}})
+    assert _read(tmp_path, key) == CHOSEN
+
+
+_POSITIONS = ("section-keycloak", "section-endpoints-keycloak", "section",
+              "root-keycloak", "root-endpoints-keycloak", "root")
+
+
+def _placed(first, key):
+    """Une réponse où `key` porte CHOSEN à la position `first` et une autre valeur à
+    chacune des positions suivantes."""
+    served = {"config": {"api_type": "chat"}}
+    for rank, position in enumerate(_POSITIONS[_POSITIONS.index(first):]):
+        value = CHOSEN if rank == 0 else f"https://ecarte-{rank}.example"
+        where = served["config"] if position.startswith("section") else served
+        if position.endswith("endpoints-keycloak"):
+            where["endpoints"] = {"keycloak": {key: value}}
+        elif position.endswith("keycloak"):
+            where["keycloak"] = {key: value}
+        else:
+            where[key] = value
+    return served
+
+
+@pytest.mark.parametrize("first", _POSITIONS)
+def test_the_settings_are_looked_for_in_the_section_then_at_the_root(tmp_path, network, first):
+    """Dans la section : le dictionnaire `keycloak`, puis `endpoints.keycloak`, puis
+    les clés à plat ; puis les mêmes à la racine. La première position trouvée
+    l'emporte sur les suivantes."""
+    _recover(tmp_path, network, _placed(first, "keycloakIssuerUrl"))
+    assert _read(tmp_path, "keycloakIssuerUrl") == CHOSEN
+
+
+@pytest.mark.parametrize("section", [
+    "config", "settings", "parameters", "mirai", "mirai_config", "miraiConfig"])
+def test_the_settings_are_read_under_each_section_name(tmp_path, network, section):
+    _recover(tmp_path, network, {section: {"issuer": SSO}})
+    assert _read(tmp_path, "keycloakIssuerUrl") == SSO
+
+
+def test_only_the_first_section_of_the_answer_is_read(tmp_path, network):
+    _recover(tmp_path, network, {"config": {"api_type": "chat"}, "settings": {"issuer": SSO}})
+    assert _read(tmp_path, "keycloakIssuerUrl") is None
+
+
+def test_an_empty_keycloak_dictionary_hides_the_other_names_beside_it(tmp_path, network):
+    """Seuls les réglages déjà sous leur nom à eux restent lus."""
+    _recover(tmp_path, network, {"config": {
+        "keycloak": {}, "keycloakIssuerUrl": SSO, "issuer": "https://ecarte.example",
+        "realm": "mirai"}})
+    assert _read(tmp_path, "keycloakIssuerUrl") == SSO
+    assert _read(tmp_path, "keycloakRealm") is None
+
+
+def test_the_settings_are_kept_trimmed_and_blank_ones_are_dropped(tmp_path, network):
+    _recover(tmp_path, network, {"config": {"issuer": "  https://sso.example/  ", "realm": "   "}})
+    assert _read(tmp_path, "keycloakIssuerUrl") == "https://sso.example/"
+    assert _read(tmp_path, "keycloakRealm") is None
+
+
+@pytest.mark.parametrize("section", [
+    {"keycloak_client_secret": "secret-du-client"}, {"clientSecret": "secret-du-client"},
+    {"client_secret": "secret-du-client"}, {"keycloak": {"client_secret": "secret-du-client"}},
+    {"keycloak": {"clientSecret": "secret-du-client"}},
+    {"keycloak": {"keycloakClientSecret": "secret-du-client"}},
+], ids=["keycloak_client_secret", "clientSecret", "client_secret", "nested-client_secret",
+        "nested-clientSecret", "nested-keycloakClientSecret"])
+def test_the_client_secret_is_never_written_to_disk(tmp_path, network, section):
+    _recover(tmp_path, network, {"config": section})
+    for folder, _, files in os.walk(tmp_path):
+        for name in files:
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                assert "secret-du-client" not in handle.read(), name
+    assert not _read(tmp_path, "keycloak_client_secret")
