@@ -2,6 +2,8 @@
 fil : récupération de la configuration, enrôlement du poste et compte rendu de
 mise à jour."""
 
+import urllib.error
+
 import pytest
 
 from src.mirai.core.shell_facade import MainJobShell
@@ -11,6 +13,7 @@ from tests.stubs.uno_stubs import make_job, seed_user_config
 DM_A = "https://dm-a.example"
 DM_B = "https://dm-b.example"
 CONFIG = "/config/config.json"
+PROXY = "http://proxy.example:3128"
 
 
 def _job(tmp_path, bases=(DM_A,), lo_version="26.2.0", extension_version="", **settings):
@@ -99,3 +102,54 @@ def test_the_device_management_that_mints_a_token_for_a_pair_becomes_its_issuer(
     job = _job(tmp_path, **_pair())
     _recover(job)
     assert job.get_config("relay_dm_base", "") == issuer
+
+
+def _asked(network):
+    """Les Device Management interrogés pour leur configuration, dans l'ordre."""
+    return [sent.url.removesuffix(CONFIG) for sent in network.requests("GET", CONFIG)]
+
+
+def _down_then_up(network):
+    network.on("GET", DM_A + CONFIG, status=503)
+    network.on("GET", DM_B + CONFIG, dm_response("v2"))
+
+
+@pytest.mark.parametrize("enabled, routes", [
+    (True, ["direct", "proxy", "direct", "proxy", "direct"]),
+    (False, ["direct", "direct", "direct"])])
+def test_the_extension_proxy_is_tried_after_the_direct_attempt_when_it_is_enabled(
+        tmp_path, network, enabled, routes):
+    _down_then_up(network)
+    _recover(_job(tmp_path, bases=(DM_A, DM_B), proxy_enabled=enabled, proxy_url=PROXY))
+    taken = ["proxy" if {"http": PROXY, "https": PROXY} in sent.proxies else "direct"
+             for sent in network.requests("GET", CONFIG)]
+    assert taken == routes
+    assert _asked(network)[-1] == DM_B
+
+
+def test_certificates_are_checked_or_not_for_each_device_management_asked(tmp_path, network):
+    _down_then_up(network)
+    _recover(_job(tmp_path, bases=(DM_A, DM_B), bootstrap_insecure_urls=[DM_A]))
+    checked = {sent.url: sent.verifies_certificates for sent in network.requests("GET", CONFIG)}
+    assert checked == {DM_A + CONFIG: False, DM_B + CONFIG: True}
+
+
+@pytest.mark.parametrize("failure", [
+    {"status": 401}, {"status": 403}, {"status": 404}, {"status": 500}, {"status": 503},
+    {"error": urllib.error.URLError("hôte injoignable")},
+    {"body": "pas du json"}, {"body": [1, 2]}],
+    ids=["401", "403", "404", "500", "503", "network", "not-json", "not-an-object"])
+def test_a_device_management_without_a_usable_answer_is_asked_twice_then_passed_over(
+        tmp_path, network, failure):
+    network.on("GET", DM_A + CONFIG, **failure)
+    network.on("GET", DM_B + CONFIG, dm_response("v2"))
+    assert _recover(_job(tmp_path, bases=(DM_A, DM_B))) is True
+    assert _asked(network) == [DM_A, DM_A, DM_B]
+
+
+def test_a_device_management_passed_over_is_asked_last_by_the_next_action(tmp_path, network):
+    _down_then_up(network)
+    _recover(_job(tmp_path, bases=(DM_A, DM_B)))
+    before = len(network.requests("GET", CONFIG))
+    _recover(make_job(config_dir=str(tmp_path)))
+    assert _asked(network)[before:] == [DM_B]
