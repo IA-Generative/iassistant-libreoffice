@@ -209,6 +209,17 @@ def test_a_return_address_outside_the_allowed_list_opens_no_page(login):
     assert opened.boxes == REFUSED
 
 
+@pytest.mark.parametrize("name", [
+    "keycloak_allowed_redirect_uri", "allowed_redirect_uri", "allowedRedirectUri"])
+def test_an_emptied_allowed_list_of_the_workstation_falls_back_to_the_config_section(login, name):
+    """Liste vide sur le poste : la liste de la section `config` s'applique, sous chacun
+    de ses noms, et l'adresse qu'elle ne nomme pas est refusée."""
+    changes = {"keycloak_allowed_redirect_uri": None, name: "http://localhost:1/autre"}
+    opened = login(_keycloak(**changes), keycloak_allowed_redirect_uri="")
+    assert opened.opened == []
+    assert opened.boxes == REFUSED
+
+
 @pytest.mark.parametrize("given, sent", [
     ("http://localhost:{port}", "http://localhost:{port}/"),
     ("http://127.0.0.1:{port}/callback?source=dm", "http://127.0.0.1:{port}/callback"),
@@ -340,6 +351,13 @@ def test_an_empty_keycloak_dictionary_hides_the_other_names_beside_it(tmp_path, 
     assert _read(tmp_path, "keycloakRealm") is None
 
 
+def test_the_snapshot_ignores_a_keycloak_dictionary_at_the_root_beside_the_section_settings(
+        tmp_path, network):
+    _recover(tmp_path, network, {"config": {"issuer": SSO}, "keycloak": {"realm": "autre"}})
+    assert _read(tmp_path, "keycloakIssuerUrl") == SSO
+    assert _read(tmp_path, "keycloakRealm") is None
+
+
 def test_the_settings_are_kept_trimmed_and_blank_ones_are_dropped(tmp_path, network):
     _recover(tmp_path, network, {"config": {"issuer": "  https://sso.example/  ", "realm": "   "}})
     assert _read(tmp_path, "keycloakIssuerUrl") == "https://sso.example/"
@@ -422,6 +440,16 @@ def test_the_renewal_looks_for_the_token_endpoint_in_the_section_then_at_the_roo
         tmp_path, network, first):
     renewals = _renewals(tmp_path, network, _placed(first, "token_endpoint"))
     assert [sent.url for sent in renewals] == [CHOSEN]
+
+
+def test_the_renewal_ignores_a_keycloak_dictionary_at_the_root_beside_the_section_settings(
+        tmp_path, network):
+    """La section porte déjà des réglages Keycloak à plat : le dictionnaire `keycloak`
+    de la racine est laissé de côté, le renouvellement va au point du realm."""
+    served = _keycloak()
+    served["keycloak"] = {"token_endpoint": CHOSEN}
+    [sent] = _renewals(tmp_path, network, served)
+    assert sent.url == REALM_TOKEN
 
 
 @pytest.mark.parametrize("relay", [DM + "/auth/token", DM + "/auth/token/"])
@@ -522,6 +550,13 @@ def test_the_login_reads_the_settings_at_the_root_of_an_answer_without_a_section
     assert opened.page == AUTHORIZATION
 
 
+def test_an_emptied_return_address_of_the_workstation_falls_back_to_the_root_of_an_answer(login):
+    """Sans section, l'adresse de retour se lit à la racine de la réponse reçue."""
+    served = _at_the_root()
+    opened = login(served, keycloak_redirect_uri="")
+    assert opened.query["redirect_uri"] == served["keycloak_redirect_uri"]
+
+
 def test_a_renewal_with_the_settings_at_the_root_goes_to_the_realm_without_the_secret(
         tmp_path, network):
     [sent] = _renewals(tmp_path, network, _at_the_root(keycloak_client_secret="secret-du-client"))
@@ -608,12 +643,15 @@ def test_the_login_reads_the_client_of_the_workstation_under_one_name_only(login
     assert opened.boxes == [_incomplete("msg.kc_client_id_missing")]
 
 
-def test_an_emptied_return_address_of_the_workstation_falls_back_to_the_config_section(login):
+@pytest.mark.parametrize("name", ["keycloak_redirect_uri", "redirect_uri", "redirectUri"])
+def test_an_emptied_return_address_of_the_workstation_falls_back_to_the_config_section(
+        login, name):
     """Le réglage vide du poste masque celui de l'instantané ; la section `config`
-    de la réponse reçue est alors relue."""
-    served = _keycloak()
-    opened = login(served, keycloak_redirect_uri="")
-    assert opened.query["redirect_uri"] == served["config"]["keycloak_redirect_uri"]
+    de la réponse reçue est alors relue, sous chacun de ses noms."""
+    callback = _callback()
+    changes = {"keycloak_redirect_uri": None, "keycloak_allowed_redirect_uri": None, name: callback}
+    opened = login(_keycloak(**changes), keycloak_redirect_uri="")
+    assert opened.query["redirect_uri"] == callback
 
 
 def test_an_emptied_return_address_of_the_workstation_ignores_the_other_sections(login):
