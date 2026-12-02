@@ -510,3 +510,134 @@ def test_the_email_is_looked_up_at_the_userinfo_endpoint_of_the_device_managemen
 
 def test_without_a_userinfo_endpoint_the_email_is_not_looked_up(tmp_path, network):
     assert _email_lookups(tmp_path, network, _keycloak()) == []
+
+
+def _at_the_root(**changes):
+    """La réponse du Device Management, ses réglages à la racine, sans section."""
+    return _keycloak(**changes)["config"]
+
+
+def test_the_login_reads_the_settings_at_the_root_of_an_answer_without_a_section(login):
+    opened = login(_at_the_root())
+    assert opened.page == AUTHORIZATION
+
+
+def test_a_renewal_with_the_settings_at_the_root_goes_to_the_realm_without_the_secret(
+        tmp_path, network):
+    [sent] = _renewals(tmp_path, network, _at_the_root(keycloak_client_secret="secret-du-client"))
+    assert sent.url == REALM_TOKEN
+    assert "client_secret" not in _form(sent)
+
+
+def test_a_userinfo_endpoint_at_the_root_is_not_used(tmp_path, network):
+    assert _email_lookups(tmp_path, network, _at_the_root(userinfo_endpoint=CHOSEN)) == []
+
+
+def _beside_an_empty_root_dictionary():
+    """Une réponse sans section : un dictionnaire `keycloak` vide à la racine, les
+    réglages sous `endpoints.keycloak`."""
+    return {"keycloak": {}, "endpoints": {"keycloak": {
+        "issuerUrl": SSO, "realm": "mirai", "clientId": "bureautique", "token_endpoint": CHOSEN,
+        "redirect_uri": _callback()}}}
+
+
+def test_the_login_ignores_the_settings_beside_an_empty_root_dictionary(login):
+    """La connexion lit l'instantané, que ce dictionnaire vide laisse sans réglage."""
+    opened = login(_beside_an_empty_root_dictionary())
+    assert opened.opened == []
+    assert opened.boxes == [_incomplete("msg.kc_endpoints_missing")]
+
+
+def test_the_renewal_reads_the_settings_beside_an_empty_root_dictionary(tmp_path, network):
+    """Le renouvellement lit la réponse reçue, où ce dictionnaire vide est passé."""
+    [sent] = _renewals(tmp_path, network, _beside_an_empty_root_dictionary())
+    assert sent.url == CHOSEN
+    assert _form(sent)["client_id"] == "bureautique"
+
+
+@pytest.mark.parametrize("from_workstation, renewed_at", [
+    (None, CHOSEN), ("https://sso-local.example/token", "https://sso-local.example/token")])
+def test_a_token_endpoint_under_its_own_name_in_a_keycloak_dictionary_comes_after_the_workstation(
+        tmp_path, network, from_workstation, renewed_at):
+    """Sous ce nom, le dictionnaire ne le donne qu'à travers l'instantané, que le
+    réglage du poste précède ; il l'emporte encore sur le point du realm."""
+    served = _keycloak()
+    served["config"]["keycloak"] = {"keycloakTokenEndpoint": CHOSEN, "clientId": "bureautique"}
+    settings = {} if from_workstation is None else {"keycloakTokenEndpoint": from_workstation}
+    assert [sent.url for sent in _renewals(tmp_path, network, served, **settings)] == [renewed_at]
+
+
+def test_a_userinfo_endpoint_under_its_own_name_in_a_keycloak_dictionary_is_not_used(
+        tmp_path, network):
+    served = _keycloak()
+    served["config"]["keycloak"] = {"keycloakUserinfoEndpoint": CHOSEN}
+    assert _email_lookups(tmp_path, network, served) == []
+
+
+def test_an_allowed_list_sent_as_a_list_is_kept_as_its_text(tmp_path, network):
+    addresses = ["http://localhost:28443/callback", "http://127.0.0.1:28443/callback"]
+    _recover(tmp_path, network, {"config": {"keycloak_allowed_redirect_uri": addresses}})
+    assert _read(tmp_path, "keycloak_allowed_redirect_uri") == str(addresses)
+
+
+def test_an_allowed_list_sent_as_a_list_by_the_device_management_refuses_every_address(login):
+    callback = _callback()
+    opened = login(_keycloak(keycloak_redirect_uri=callback,
+                             keycloak_allowed_redirect_uri=[callback]))
+    assert opened.opened == []
+    assert opened.boxes == REFUSED
+
+
+def test_an_allowed_list_naming_the_return_address_as_written_lets_its_full_form_go(login):
+    written = f"http://localhost:{_free_port()}"
+    opened = login(_keycloak(keycloak_redirect_uri=written, keycloak_allowed_redirect_uri=written))
+    assert opened.query["redirect_uri"] == written + "/"
+
+
+def test_an_allowed_list_naming_only_the_full_form_of_the_return_address_refuses_it(login):
+    written = f"http://localhost:{_free_port()}"
+    opened = login(_keycloak(keycloak_redirect_uri=written,
+                             keycloak_allowed_redirect_uri=written + "/"))
+    assert opened.opened == []
+    assert opened.boxes == REFUSED
+
+
+def test_the_login_reads_the_client_of_the_workstation_under_one_name_only(login):
+    opened = login(_keycloak(keycloakClientId=None), keycloak_client_id="poste")
+    assert opened.opened == []
+    assert opened.boxes == [_incomplete("msg.kc_client_id_missing")]
+
+
+def test_an_emptied_return_address_of_the_workstation_falls_back_to_the_config_section(login):
+    """Le réglage vide du poste masque celui de l'instantané ; la section `config`
+    de la réponse reçue est alors relue."""
+    served = _keycloak()
+    opened = login(served, keycloak_redirect_uri="")
+    assert opened.query["redirect_uri"] == served["config"]["keycloak_redirect_uri"]
+
+
+def test_an_emptied_return_address_of_the_workstation_ignores_the_other_sections(login):
+    opened = login({"settings": _keycloak()["config"]}, keycloak_redirect_uri="")
+    assert opened.opened == []
+    assert opened.boxes == [_incomplete("msg.kc_redirect_missing")]
+
+
+def test_a_blank_name_hides_the_names_after_it(tmp_path, network):
+    _recover(tmp_path, network, {"config": {"issuerUrl": "   ", "issuer": SSO}})
+    assert _read(tmp_path, "keycloakIssuerUrl") is None
+
+
+def test_a_setting_named_token_in_the_section_is_taken_for_the_token_endpoint(tmp_path, network):
+    """Une valeur qui n'est pas une adresse : le renouvellement ne part nulle part."""
+    assert _renewals(tmp_path, network, _keycloak(token="jeton-quelconque")) == []
+
+
+def test_an_issuer_ending_in_realms_gets_a_second_realms_segment(login):
+    opened = login(_keycloak(keycloakIssuerUrl=SSO + "/realms"))
+    assert opened.page == SSO + "/realms/realms/mirai/protocol/openid-connect/auth"
+
+
+def test_a_client_secret_written_in_the_settings_of_the_workstation_is_not_sent(
+        tmp_path, network):
+    [sent] = _renewals(tmp_path, network, _keycloak(), keycloak_client_secret="secret-du-poste")
+    assert "client_secret" not in _form(sent)
