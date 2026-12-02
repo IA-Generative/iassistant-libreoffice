@@ -402,7 +402,7 @@ Outils partagés des tests (`tests/stubs/`, `tests/unit/conftest.py`) :
   collecteur de télémétrie.
 - `dm_responses.dm_response(nom)` : une réponse `/config` du Device Management,
   lue dans `tests/fixtures/dm/` (`v2`, `settings_section`, `flat`,
-  `access_denied`) ; un dict neuf à chaque appel.
+  `access_denied`, `keycloak`) ; un dict neuf à chaque appel.
 - `make_job()` : `MainJob` sur un UNO simulé. `announce_load=True` garde le span
   de télémétrie envoyé au chargement ; `background_refresh=True` garde le
   rafraîchissement en arrière-plan de la configuration du Device Management, que

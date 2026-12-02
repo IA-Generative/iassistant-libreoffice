@@ -1,0 +1,201 @@
+"""Réglages Keycloak que l'extension accepte, et adresses de connexion qu'elle
+en tire : page d'autorisation ouverte dans le navigateur, adresse de retour du
+navigateur."""
+
+import socket
+import urllib.parse
+from unittest.mock import patch
+
+import pytest
+
+from src.mirai.i18n import t
+from tests.stubs.dm_responses import dm_response
+from tests.stubs.uno_stubs import make_job, seed_user_config
+
+DM = "https://dm.example"
+CONFIG = "/config/config.json"
+SSO = "https://sso.example"
+AUTHORIZATION = SSO + "/realms/mirai/protocol/openid-connect/auth"
+
+
+def _job(tmp_path, **settings):
+    """Un poste rattaché au Device Management, sans télémétrie."""
+    seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [DM],
+                                     "telemetryEnabled": False, **settings})
+    return make_job(config_dir=str(tmp_path))
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _callback():
+    return f"http://localhost:{_free_port()}/callback"
+
+
+def _keycloak(**changes):
+    """La réponse du Device Management, avec une adresse de retour libre sur ce
+    poste ; une valeur None retire la clé."""
+    served = dm_response("keycloak")
+    callback = _callback()
+    section = {**served["config"], "keycloak_redirect_uri": callback,
+               "keycloak_allowed_redirect_uri": callback, **changes}
+    served["config"] = {key: value for key, value in section.items() if value is not None}
+    return served
+
+
+class _Login:
+    """Ce que voit l'utilisateur d'un poste enrôlé, sans session ni paire relais,
+    qui lance une action : la page ouverte dans le navigateur et les boîtes
+    affichées. Il accepte la connexion ; le navigateur ne revient jamais."""
+
+    def __init__(self, tmp_path, network, served, settings):
+        network.on("GET", CONFIG, served)
+        job = _job(tmp_path, enrolled=True, **settings)
+        toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+        toolkit.createMessageBox.return_value.execute.return_value = 1
+        with patch("webbrowser.open", return_value=True) as browser:
+            job.trigger("OpenAssistant")
+        self.opened = [call.args[0] for call in browser.call_args_list]
+        self.boxes = [(call.args[4], call.args[5])
+                      for call in toolkit.createMessageBox.call_args_list]
+
+    @property
+    def page(self):
+        [url] = self.opened
+        return url.split("?")[0]
+
+    @property
+    def query(self):
+        [url] = self.opened
+        return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+
+
+@pytest.fixture
+def login(tmp_path, network, fast_clock):
+    """Lance la connexion d'un poste qui reçoit `served` du Device Management."""
+    return lambda served, **settings: _Login(tmp_path, network, served, settings)
+
+
+CONSENT = (t("msg.connection_required_title"), t("msg.connection_required_body"))
+
+
+def _incomplete(message):
+    return t("msg.kc_incomplete_title"), t(message)
+
+
+REFUSED = [(t("msg.kc_invalid_title"), t("msg.kc_invalid_body")),
+           _incomplete("msg.kc_redirect_missing")]
+
+
+def test_the_login_opens_the_authorization_page_of_the_realm(login):
+    served = _keycloak()
+    callback = served["config"]["keycloak_redirect_uri"]
+    opened = login(served)
+    assert opened.page == AUTHORIZATION
+    query = opened.query
+    assert query.pop("code_challenge")
+    assert query.pop("state")
+    assert query == {"response_type": "code", "client_id": "bureautique",
+                     "redirect_uri": callback, "code_challenge_method": "S256"}
+    assert opened.boxes == [CONSENT, (t("msg.kc_expired_title"),
+                                      t("msg.kc_expired_body", redirect_uri=callback))]
+
+
+@pytest.mark.parametrize("issuer, realm, page", [
+    (SSO + "/", "mirai", SSO + "/realms/mirai"),
+    (SSO, "/mirai/", SSO + "/realms/mirai"),
+    (SSO + "/realms/autre", "mirai", SSO + "/realms/autre"),
+    (SSO, None, SSO),
+], ids=["issuer-with-a-slash", "realm-with-slashes", "issuer-naming-a-realm", "no-realm"])
+def test_the_realm_completes_the_issuer_unless_the_issuer_names_one(login, issuer, realm, page):
+    opened = login(_keycloak(keycloakIssuerUrl=issuer, keycloakRealm=realm))
+    assert opened.page == page + "/protocol/openid-connect/auth"
+
+
+def test_the_authorization_page_announced_by_the_device_management_is_not_opened(login):
+    """La page d'autorisation est toujours celle du serveur Keycloak, jamais un relais."""
+    opened = login(_keycloak(keycloakAuthorizationEndpoint="https://relais.example/auth"))
+    assert opened.page == AUTHORIZATION
+
+
+def test_the_login_settings_of_the_workstation_beat_those_of_the_device_management(login):
+    callback = _callback()
+    opened = login(_keycloak(keycloak_allowed_redirect_uri=None),
+                   keycloakIssuerUrl="https://sso-local.example", keycloakRealm="local",
+                   keycloakClientId="poste", keycloak_redirect_uri=callback)
+    assert opened.page == "https://sso-local.example/realms/local/protocol/openid-connect/auth"
+    assert (opened.query["client_id"], opened.query["redirect_uri"]) == ("poste", callback)
+
+
+def test_the_issuer_and_realm_of_the_workstation_may_use_their_snake_case_names(login):
+    opened = login(_keycloak(keycloakIssuerUrl=None, keycloakRealm=None),
+                   keycloak_base_url="https://sso-local.example", keycloak_realm="local")
+    assert opened.page == "https://sso-local.example/realms/local/protocol/openid-connect/auth"
+
+
+@pytest.mark.parametrize("missing, message", [
+    ("keycloakIssuerUrl", "msg.kc_endpoints_missing"),
+    ("keycloakClientId", "msg.kc_client_id_missing"),
+    ("keycloak_redirect_uri", "msg.kc_redirect_missing"),
+])
+def test_without_a_login_setting_no_page_opens_and_the_user_is_told_which(
+        login, missing, message):
+    opened = login(_keycloak(**{missing: None}))
+    assert opened.opened == []
+    assert opened.boxes == [_incomplete(message)]
+
+
+@pytest.mark.parametrize("from_dm, from_workstation", [
+    ("http://localhost:1/autre , {callback}", None),
+    (None, ["http://localhost:1/autre", "{callback}"]),
+    (None, None),
+], ids=["comma-separated", "list-of-the-workstation", "no-list"])
+def test_a_return_address_named_by_the_allowed_list_or_without_a_list_is_sent(
+        login, from_dm, from_workstation):
+    callback = _callback()
+
+    def _fill(allowed):
+        if isinstance(allowed, list):
+            return [_fill(address) for address in allowed]
+        return allowed and allowed.format(callback=callback)
+
+    settings = {} if from_workstation is None else {
+        "keycloak_allowed_redirect_uri": _fill(from_workstation)}
+    opened = login(_keycloak(keycloak_redirect_uri=callback,
+                             keycloak_allowed_redirect_uri=_fill(from_dm)), **settings)
+    assert opened.query["redirect_uri"] == callback
+
+
+def test_a_return_address_outside_the_allowed_list_opens_no_page(login):
+    """Le refus s'affiche, suivi du message d'une adresse de retour manquante."""
+    opened = login(_keycloak(keycloak_allowed_redirect_uri="http://localhost:1/autre"))
+    assert opened.opened == []
+    assert opened.boxes == REFUSED
+
+
+@pytest.mark.parametrize("given, sent", [
+    ("http://localhost:{port}", "http://localhost:{port}/"),
+    ("http://127.0.0.1:{port}/callback?source=dm", "http://127.0.0.1:{port}/callback"),
+], ids=["no-path", "query"])
+def test_a_return_address_on_the_workstation_is_sent_in_its_full_form(login, given, sent):
+    port = _free_port()
+    opened = login(_keycloak(keycloak_redirect_uri=given.format(port=port),
+                             keycloak_allowed_redirect_uri=None))
+    assert opened.query["redirect_uri"] == sent.format(port=port)
+
+
+@pytest.mark.parametrize("address", [
+    "https://sso.example/callback", "https://localhost:{port}/callback",
+    "http://poste.example:{port}/callback"], ids=["remote", "https", "other-host"])
+def test_a_return_address_off_the_workstation_is_refused_once_the_user_has_agreed(
+        login, address):
+    """Le navigateur ne peut revenir que sur ce poste, en http : l'adresse n'est
+    écartée qu'après le consentement, par un message d'erreur de configuration."""
+    opened = login(_keycloak(keycloak_redirect_uri=address.format(port=_free_port()),
+                             keycloak_allowed_redirect_uri=None))
+    assert opened.opened == []
+    assert opened.boxes == [CONSENT, (t("enroll.failed_conn_title"), t(
+        "enroll.error_config_text", error="redirect_uri_invalid"))]
