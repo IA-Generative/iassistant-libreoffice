@@ -112,15 +112,18 @@ def login(tmp_path, network, fast_clock):
     return lambda served, **settings: _Login(tmp_path, network, served, settings)
 
 
-CONSENT = (t("msg.connection_required_title"), t("msg.connection_required_body"))
+def _consent():
+    return t("msg.connection_required_title"), t("msg.connection_required_body")
 
 
 def _incomplete(message):
     return t("msg.kc_incomplete_title"), t(message)
 
 
-REFUSED = [(t("msg.kc_invalid_title"), t("msg.kc_invalid_body")),
-           _incomplete("msg.kc_redirect_missing")]
+def _refused():
+    """Le refus d'une adresse de retour, suivi du message d'une adresse manquante."""
+    return [(t("msg.kc_invalid_title"), t("msg.kc_invalid_body")),
+            _incomplete("msg.kc_redirect_missing")]
 
 
 def test_the_login_opens_the_authorization_page_of_the_realm(login):
@@ -133,7 +136,7 @@ def test_the_login_opens_the_authorization_page_of_the_realm(login):
     assert query.pop("state")
     assert query == {"response_type": "code", "client_id": "bureautique",
                      "redirect_uri": callback, "code_challenge_method": "S256"}
-    assert opened.boxes == [CONSENT, (t("msg.kc_expired_title"),
+    assert opened.boxes == [_consent(), (t("msg.kc_expired_title"),
                                       t("msg.kc_expired_body", redirect_uri=callback))]
 
 
@@ -206,7 +209,7 @@ def test_a_return_address_outside_the_allowed_list_opens_no_page(login):
     """Le refus s'affiche, suivi du message d'une adresse de retour manquante."""
     opened = login(_keycloak(keycloak_allowed_redirect_uri="http://localhost:1/autre"))
     assert opened.opened == []
-    assert opened.boxes == REFUSED
+    assert opened.boxes == _refused()
 
 
 @pytest.mark.parametrize("name", [
@@ -217,7 +220,7 @@ def test_an_emptied_allowed_list_of_the_workstation_falls_back_to_the_config_sec
     changes = {"keycloak_allowed_redirect_uri": None, name: "http://localhost:1/autre"}
     opened = login(_keycloak(**changes), keycloak_allowed_redirect_uri="")
     assert opened.opened == []
-    assert opened.boxes == REFUSED
+    assert opened.boxes == _refused()
 
 
 @pytest.mark.parametrize("given, sent", [
@@ -241,7 +244,7 @@ def test_a_return_address_off_the_workstation_is_refused_once_the_user_has_agree
     opened = login(_keycloak(keycloak_redirect_uri=address.format(port=_free_port()),
                              keycloak_allowed_redirect_uri=None))
     assert opened.opened == []
-    assert opened.boxes == [CONSENT, (t("enroll.failed_conn_title"), t(
+    assert opened.boxes == [_consent(), (t("enroll.failed_conn_title"), t(
         "enroll.error_config_text", error="redirect_uri_invalid"))]
 
 
@@ -337,8 +340,14 @@ def test_the_settings_are_read_under_each_section_name(tmp_path, network, sectio
     assert _read(tmp_path, "keycloakIssuerUrl") == SSO
 
 
-def test_only_the_first_section_of_the_answer_is_read(tmp_path, network):
-    _recover(tmp_path, network, {"config": {"api_type": "chat"}, "settings": {"issuer": SSO}})
+@pytest.mark.parametrize("served", [
+    {"config": {"api_type": "chat"}, "settings": {"issuer": SSO}},
+    {"settings": {"issuer": SSO}, "config": {"api_type": "chat"}},
+], ids=["config-first", "settings-first"])
+def test_a_config_section_hides_the_other_sections_wherever_it_stands(tmp_path, network, served):
+    """Les noms de section se lisent dans un ordre fixe, `config` d'abord, quel que
+    soit leur ordre dans la réponse."""
+    _recover(tmp_path, network, served)
     assert _read(tmp_path, "keycloakIssuerUrl") is None
 
 
@@ -375,8 +384,8 @@ def test_the_client_secret_is_never_written_to_disk(tmp_path, network, section):
     _recover(tmp_path, network, {"config": section})
     for folder, _, files in os.walk(tmp_path):
         for name in files:
-            with open(os.path.join(folder, name), encoding="utf-8") as handle:
-                assert "secret-du-client" not in handle.read(), name
+            with open(os.path.join(folder, name), "rb") as handle:
+                assert b"secret-du-client" not in handle.read(), name
     assert not _read(tmp_path, "keycloak_client_secret")
 
 
@@ -620,7 +629,7 @@ def test_an_allowed_list_sent_as_a_list_by_the_device_management_refuses_every_a
     opened = login(_keycloak(keycloak_redirect_uri=callback,
                              keycloak_allowed_redirect_uri=[callback]))
     assert opened.opened == []
-    assert opened.boxes == REFUSED
+    assert opened.boxes == _refused()
 
 
 def test_an_allowed_list_naming_the_return_address_as_written_lets_its_full_form_go(login):
@@ -634,7 +643,7 @@ def test_an_allowed_list_naming_only_the_full_form_of_the_return_address_refuses
     opened = login(_keycloak(keycloak_redirect_uri=written,
                              keycloak_allowed_redirect_uri=written + "/"))
     assert opened.opened == []
-    assert opened.boxes == REFUSED
+    assert opened.boxes == _refused()
 
 
 def test_the_login_reads_the_client_of_the_workstation_under_one_name_only(login):
