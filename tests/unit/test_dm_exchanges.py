@@ -11,12 +11,14 @@ import pytest
 
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.dm_responses import dm_response
-from tests.stubs.uno_stubs import make_job, read_user_config, seed_user_config
+from tests.stubs.uno_stubs import make_job, make_jwt, read_user_config, seed_user_config
 
 DM_A = "https://dm-a.example"
 DM_B = "https://dm-b.example"
 CONFIG = "/config/config.json"
 PROXY = "http://proxy.example:3128"
+EMAIL = "agent@ministere.example"
+SIGNUP = "https://inscription.example/enroll"
 
 
 def _job(tmp_path, bases=(DM_A,), lo_version="26.2.0", extension_version="",
@@ -228,3 +230,136 @@ def test_an_access_denied_answer_is_taken_as_a_configuration(tmp_path, network, 
     assert job.get_config("api_type", "défaut") == "défaut"
     assert make_job(config_dir=str(tmp_path)).get_config("api_type", "défaut") == "défaut"
     assert job.get_config("llm_api_tokens", "") == "jeton-du-dm"
+
+
+def _session(expires_in=3600):
+    """Le jeton d'accès d'une session ouverte, valable encore `expires_in` secondes."""
+    return make_jwt({"email": EMAIL, "exp": int(time.time()) + expires_in})
+
+
+def _untokened(**config):
+    """Une réponse v2 qui ne porte aucun jeton pour l'IA : la reprise doit enrôler."""
+    served = dm_response("v2")
+    del served["config"]["llmToken"]
+    served["config"].update(config)
+    return served
+
+
+def _enrolling(tmp_path, network, served=None, answer=None, **settings):
+    """Un poste à la session ouverte et sans paire relais, dont la reprise s'enrôle."""
+    network.on("GET", CONFIG, served or _untokened())
+    network.on("GET", CONFIG, dm_response("v2"))
+    network.on("POST", "/enroll", answer or {
+        "relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExpiresAt": 4102444800})
+    job = _job(tmp_path, **{"access_token": _session(), **settings})
+    return job, _recover(job)
+
+
+def _enrollment(network):
+    [sent] = network.requests("POST", "/enroll")
+    return sent
+
+
+def test_a_workstation_without_a_pair_enrolls_then_asks_its_configuration_with_it(
+        tmp_path, network):
+    _, recovered = _enrolling(tmp_path, network)
+    assert recovered is True
+    assert [(sent.method, sent.url) for sent in network.sent] == [
+        ("GET", DM_A + CONFIG), ("POST", DM_A + "/enroll"), ("GET", DM_A + CONFIG)]
+    assert _presented_pair(network.sent[-1]) == ("client-2", "cle-2")
+
+
+def test_the_enrollment_names_the_user_and_the_workstation(tmp_path, network):
+    session = _session()
+    _enrolling(tmp_path, network, served=_untokened(device_name="poste-du-dm"),
+               access_token=session, extensionUUID="poste-e")
+    sent = _enrollment(network)
+    assert sent.header("Authorization") == "Bearer " + session
+    assert sent.header("Content-Type") == "application/json"
+    assert sent.header("User-Agent") == "MIrAI-LibreOffice LibreOffice/26.2.0"
+    assert sent.json() == {"device_name": "poste-du-dm", "plugin_uuid": "poste-e", "email": EMAIL}
+
+
+def _root(**extra):
+    served = _untokened()
+    served.update(extra)
+    return served
+
+
+@pytest.mark.parametrize("served, url", [
+    (_untokened(), DM_A + "/enroll"),
+    (_untokened(endpoints={"enroll": "/v2/enroll"}), DM_A + "/v2/enroll"),
+    (_untokened(endpoints={"enroll_endpoint": SIGNUP}), SIGNUP),
+    (_untokened(endpoints={"enrollEndpoint": SIGNUP}), SIGNUP),
+    (_untokened(enroll="/inscription/enroll"), DM_A + "/inscription/enroll"),
+    (_untokened(enroll_endpoint=SIGNUP), SIGNUP),
+    (_untokened(enrollEndpoint=SIGNUP), SIGNUP),
+    (_root(endpoints={"enroll": "/racine/enroll"}), DM_A + "/racine/enroll"),
+], ids=["default", "endpoints.enroll", "endpoints.enroll_endpoint", "endpoints.enrollEndpoint",
+        "enroll", "enroll_endpoint", "enrollEndpoint", "outside-the-section"])
+def test_the_enrollment_goes_where_the_device_management_says(tmp_path, network, served, url):
+    """Un chemin s'ajoute au Device Management qui a répondu ; une adresse complète
+    est prise telle quelle."""
+    _enrolling(tmp_path, network, served=served)
+    assert _enrollment(network).url == url
+
+
+def test_an_enrollment_path_without_a_leading_slash_sends_nothing(tmp_path, network):
+    _, recovered = _enrolling(tmp_path, network, served=_untokened(endpoints={"enroll": "enroll"}))
+    assert recovered is False
+    assert network.requests("POST", "/enroll") == []
+
+
+@pytest.mark.parametrize("answer", [
+    {"relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExpiresAt": 4102444800},
+    {"relay": {"client_id": "client-2", "client_key": "cle-2", "expires_at": 4102444800}}],
+    ids=["flat", "under-relay"])
+def test_the_pair_received_at_enrollment_is_kept(tmp_path, network, answer):
+    job, _ = _enrolling(tmp_path, network, answer=answer)
+    pair = [job.get_config(key, "") for key in (
+        "relay_client_id", "relay_client_key", "relay_key_expires_at", "relay_dm_base")]
+    assert pair == ["client-2", "cle-2", "4102444800", DM_A]
+    assert read_user_config(str(tmp_path))["enrolled"] is True
+
+
+def test_an_expired_session_is_renewed_before_the_enrollment(tmp_path, network):
+    renewed = _session()
+    network.on("POST", "https://sso.example/token", {"access_token": renewed})
+    _enrolling(tmp_path, network, access_token=_session(expires_in=-60),
+               refresh_token="jeton-de-renouvellement",
+               keycloakTokenEndpoint="https://sso.example/token")
+    assert [sent.url for sent in network.sent if sent.method == "POST"] == [
+        "https://sso.example/token", DM_A + "/enroll"]
+    assert _enrollment(network).header("Authorization") == "Bearer " + renewed
+
+
+def test_a_workstation_with_a_valid_pair_does_not_enroll(tmp_path, network):
+    _, recovered = _enrolling(tmp_path, network, **_pair(DM_A, relay_key_expires_at=4102444800))
+    assert recovered is False
+    assert network.requests("POST", "/enroll") == []
+
+
+def test_the_configuration_and_the_enrollment_name_the_workstation_by_different_keys(
+        tmp_path, network):
+    """`X-Client-UUID` vient de `plugin_uuid`, le corps de l'enrôlement d'`extensionUUID`."""
+    _enrolling(tmp_path, network, plugin_uuid="poste-p", extensionUUID="poste-e")
+    assert network.requests("GET", CONFIG)[0].header("X-Client-UUID") == "poste-p"
+    assert _enrollment(network).json()["plugin_uuid"] == "poste-e"
+
+
+@pytest.mark.parametrize("insecure, checked", [
+    ([DM_A], False), (["https://inscription.example"], True)])
+def test_the_enrollment_checks_certificates_as_for_the_device_management_that_answered(
+        tmp_path, network, insecure, checked):
+    """Même quand l'adresse d'enrôlement désigne un autre hôte."""
+    _enrolling(tmp_path, network, served=_untokened(endpoints={"enroll": SIGNUP}),
+               bootstrap_insecure_urls=insecure)
+    assert _enrollment(network).verifies_certificates is checked
+
+
+def test_a_new_pair_without_expiry_keeps_the_expiry_of_the_previous_one(tmp_path, network):
+    job, _ = _enrolling(tmp_path, network,
+                        answer={"relayClientId": "client-2", "relayClientKey": "cle-2"},
+                        **_pair(DM_A, relay_key_expires_at=1000))
+    assert job.get_config("relay_client_id", "") == "client-2"
+    assert job.get_config("relay_key_expires_at", "") == "1000"
