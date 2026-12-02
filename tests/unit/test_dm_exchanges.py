@@ -2,13 +2,16 @@
 fil : récupération de la configuration, enrôlement du poste et compte rendu de
 mise à jour."""
 
+import logging
+import threading
+import time
 import urllib.error
 
 import pytest
 
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.dm_responses import dm_response
-from tests.stubs.uno_stubs import make_job, seed_user_config
+from tests.stubs.uno_stubs import make_job, read_user_config, seed_user_config
 
 DM_A = "https://dm-a.example"
 DM_B = "https://dm-b.example"
@@ -16,12 +19,13 @@ CONFIG = "/config/config.json"
 PROXY = "http://proxy.example:3128"
 
 
-def _job(tmp_path, bases=(DM_A,), lo_version="26.2.0", extension_version="", **settings):
+def _job(tmp_path, bases=(DM_A,), lo_version="26.2.0", extension_version="",
+         background_refresh=False, **settings):
     """Un poste rattaché aux Device Management `bases`, sans télémétrie."""
     seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": list(bases),
                                      "telemetryEnabled": False, **settings})
     return make_job(config_dir=str(tmp_path), lo_version=lo_version,
-                    extension_version=extension_version)
+                    extension_version=extension_version, background_refresh=background_refresh)
 
 
 def _recover(job):
@@ -153,3 +157,74 @@ def test_a_device_management_passed_over_is_asked_last_by_the_next_action(tmp_pa
     before = len(network.requests("GET", CONFIG))
     _recover(make_job(config_dir=str(tmp_path)))
     assert _asked(network)[before:] == [DM_B]
+
+
+def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network, caplog):
+    """Le journal de la coquille dit pourquoi : le garde-fou de la récupération."""
+    caplog.set_level(logging.INFO)
+    release = threading.Event()
+    network.on("GET", CONFIG, dm_response("v2"), hold=release)
+    job = _job(tmp_path, background_refresh=True)
+    job.get_config("api_type", None)
+    deadline = time.monotonic() + 2
+    while not network.requests("GET", CONFIG) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    recovered = _recover(job)
+    release.set()
+    network.settle()
+    assert recovered is False
+    assert len(network.requests("GET", CONFIG)) == 1
+    assert "recursion guard" in caplog.text
+
+
+def test_the_device_management_that_answered_is_remembered(tmp_path, network):
+    _down_then_up(network)
+    _recover(_job(tmp_path, bases=(DM_A, DM_B)))
+    assert read_user_config(str(tmp_path))["last_bootstrap_url"] == DM_B
+
+
+@pytest.mark.parametrize("packaged, recorded", [
+    ((DM_A,), [DM_A, "https://dm-c.example"]),
+    ((DM_A, "http://dm-local.example"), [DM_A, "https://dm-c.example", "http://dm-d.example"])])
+def test_the_bases_the_device_management_announces_are_recorded(
+        tmp_path, network, packaged, recorded):
+    """Une base en clair n'est gardée que si l'extension en embarque une."""
+    served = dm_response("v2")
+    served["config"]["bootstrapUrls"] = [DM_A, "https://dm-c.example/", "http://dm-d.example"]
+    network.on("GET", CONFIG, served)
+    _recover(_job(tmp_path, bases=packaged))
+    assert read_user_config(str(tmp_path))["dm_bootstrap_urls"] == recorded
+
+
+@pytest.mark.parametrize("shape, read", [
+    ("v2", "chat"), ("settings_section", "chat"), ("flat", "défaut")])
+def test_what_each_shape_of_answer_gives_to_a_read(tmp_path, network, shape, read):
+    """Une réponse à plat, d'un ancien Device Management, ne donne aucun réglage :
+    ni tout de suite, ni à l'action suivante."""
+    network.on("GET", CONFIG, dm_response(shape))
+    job = _job(tmp_path)
+    _recover(job)
+    assert job.get_config("api_type", "défaut") == read
+    assert make_job(config_dir=str(tmp_path)).get_config("api_type", "défaut") == read
+
+
+@pytest.mark.parametrize("shape, kept", [("v2", True), ("settings_section", False)])
+def test_only_a_token_under_the_config_section_is_kept(tmp_path, network, shape, kept):
+    network.on("GET", CONFIG, dm_response(shape))
+    job = _job(tmp_path)
+    assert _recover(job) is kept
+    assert job.get_config("llm_api_tokens", "") == ("jeton-du-dm" if kept else "")
+
+
+def test_an_access_denied_answer_is_taken_as_a_configuration(tmp_path, network, fast_clock):
+    """Le refus d'accès n'est pas lu : la réponse remplace la configuration
+    précédente, et le jeton déjà reçu sert toujours."""
+    network.on("GET", CONFIG, dm_response("v2"))
+    network.on("GET", CONFIG, dm_response("access_denied"))
+    job = _job(tmp_path)
+    _recover(job)
+    fast_clock.sleep(31)
+    assert _recover(job) is True
+    assert job.get_config("api_type", "défaut") == "défaut"
+    assert make_job(config_dir=str(tmp_path)).get_config("api_type", "défaut") == "défaut"
+    assert job.get_config("llm_api_tokens", "") == "jeton-du-dm"
