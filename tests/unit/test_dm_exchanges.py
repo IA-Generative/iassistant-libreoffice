@@ -63,3 +63,39 @@ def test_the_configuration_waits_the_configured_time(tmp_path, network, configur
     """Quatre secondes par défaut, et quand le réglage est illisible, nul ou négatif."""
     settings = {} if configured is None else {"config_fetch_timeout_seconds": configured}
     assert _fetch(network, tmp_path, **settings).timeout == timeout
+
+
+def _pair(issuer="", **extra):
+    """Une paire relais déjà reçue, émise par `issuer` (vide : émetteur inconnu)."""
+    return {"relay_client_id": "client-1", "relay_client_key": "cle-1",
+            "relay_dm_base": issuer, **extra}
+
+
+def _presented_pair(sent):
+    return sent.header("X-Relay-Client"), sent.header("X-Relay-Key")
+
+
+@pytest.mark.parametrize("issuer, presented", [
+    (DM_A, ("client-1", "cle-1")), (DM_B, (None, None)), ("", ("client-1", "cle-1"))])
+def test_the_relay_pair_goes_only_to_the_device_management_that_issued_it(
+        tmp_path, network, issuer, presented):
+    """Une paire dont l'émetteur n'est pas connu vaut pour tout Device Management."""
+    assert _presented_pair(_fetch(network, tmp_path, **_pair(issuer))) == presented
+
+
+def test_an_expired_pair_is_still_presented(tmp_path, network):
+    """Le Device Management reste seul juge de sa validité."""
+    sent = _fetch(network, tmp_path, **_pair(DM_A, relay_key_expires_at=1))
+    assert _presented_pair(sent) == ("client-1", "cle-1")
+
+
+@pytest.mark.parametrize("minted, issuer", [(True, DM_A), (False, "")])
+def test_the_device_management_that_mints_a_token_for_a_pair_becomes_its_issuer(
+        tmp_path, network, minted, issuer):
+    served = dm_response("v2")
+    if not minted:
+        del served["config"]["llmToken"]
+    network.on("GET", CONFIG, served)
+    job = _job(tmp_path, **_pair())
+    _recover(job)
+    assert job.get_config("relay_dm_base", "") == issuer
