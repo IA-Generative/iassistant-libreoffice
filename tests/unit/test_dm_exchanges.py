@@ -137,8 +137,10 @@ def test_the_extension_proxy_is_tried_after_the_direct_attempt_when_it_is_enable
 
 
 def test_certificates_are_checked_or_not_for_each_device_management_asked(tmp_path, network):
+    """Le Device Management du dernier échange ne décide pas pour les autres."""
     _down_then_up(network)
-    _recover(_job(tmp_path, bases=(DM_A, DM_B), bootstrap_insecure_urls=[DM_A]))
+    _recover(_job(tmp_path, bases=(DM_A, DM_B), bootstrap_insecure_urls=[DM_A],
+                  last_bootstrap_url=DM_B))
     checked = {sent.url: sent.verifies_certificates for sent in network.requests("GET", CONFIG)}
     assert checked == {DM_A + CONFIG: False, DM_B + CONFIG: True}
 
@@ -248,10 +250,11 @@ def _untokened(**config):
     return served
 
 
-def _enrolling(tmp_path, network, served=None, answer=None, **settings):
-    """Un poste à la session ouverte et sans paire relais, dont la reprise s'enrôle."""
+def _enrolling(tmp_path, network, served=None, answer=None, after=None, **settings):
+    """Un poste à la session ouverte et sans paire relais, dont la reprise s'enrôle ;
+    `after` est la configuration servie une fois le poste enrôlé."""
     network.on("GET", CONFIG, served or _untokened())
-    network.on("GET", CONFIG, dm_response("v2"))
+    network.on("GET", CONFIG, after or dm_response("v2"))
     network.on("POST", "/enroll", answer or {
         "relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExpiresAt": 4102444800})
     job = _job(tmp_path, **{"access_token": _session(), **settings})
@@ -318,7 +321,8 @@ def test_an_enrollment_path_without_a_leading_slash_sends_nothing(tmp_path, netw
     {"relay": {"client_id": "client-2", "client_key": "cle-2", "expires_at": 4102444800}}],
     ids=["flat", "under-relay"])
 def test_the_pair_received_at_enrollment_is_kept(tmp_path, network, answer):
-    job, _ = _enrolling(tmp_path, network, answer=answer)
+    """Avec le Device Management qui l'a émise, avant même qu'il délivre un jeton."""
+    job, _ = _enrolling(tmp_path, network, answer=answer, after=_untokened())
     pair = [job.get_config(key, "") for key in (
         "relay_client_id", "relay_client_key", "relay_key_expires_at", "relay_dm_base")]
     assert pair == ["client-2", "cle-2", "4102444800", DM_A]
