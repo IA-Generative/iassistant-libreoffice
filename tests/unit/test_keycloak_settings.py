@@ -1,9 +1,12 @@
 """Réglages Keycloak que l'extension accepte, et adresses de connexion qu'elle
 en tire : page d'autorisation ouverte dans le navigateur, adresse de retour du
-navigateur."""
+navigateur, point de jeton qui renouvelle la session, point userinfo qui en
+donne l'adresse électronique."""
 
+import base64
 import os
 import socket
+import time
 import urllib.parse
 from unittest.mock import patch
 
@@ -12,12 +15,14 @@ import pytest
 from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.i18n import t
 from tests.stubs.dm_responses import dm_response
-from tests.stubs.uno_stubs import make_job, seed_user_config
+from tests.stubs.uno_stubs import make_job, make_jwt, seed_user_config
 
 DM = "https://dm.example"
 CONFIG = "/config/config.json"
 SSO = "https://sso.example"
 AUTHORIZATION = SSO + "/realms/mirai/protocol/openid-connect/auth"
+REALM_TOKEN = SSO + "/realms/mirai/protocol/openid-connect/token"
+EMAIL = "agent@ministere.example"
 CHOSEN = "https://choisi.example"
 
 
@@ -355,3 +360,153 @@ def test_the_client_secret_is_never_written_to_disk(tmp_path, network, section):
             with open(os.path.join(folder, name), encoding="utf-8") as handle:
                 assert "secret-du-client" not in handle.read(), name
     assert not _read(tmp_path, "keycloak_client_secret")
+
+
+def _renewals(tmp_path, network, served, **settings):
+    """Les demandes de renouvellement qu'envoie la reprise d'un poste dont la
+    session a expiré ; Keycloak les refuse, la reprise s'arrête là."""
+    network.on("POST", "", status=400)
+    _recover(tmp_path, network, served, refresh_token="jeton-de-renouvellement",
+             access_token=make_jwt({"email": EMAIL, "exp": int(time.time()) - 60}), **settings)
+    return network.requests("POST", "")
+
+
+def _form(sent):
+    return dict(urllib.parse.parse_qsl(sent.body.decode("utf-8"), keep_blank_values=True))
+
+
+def test_an_expired_session_is_renewed_at_the_token_endpoint_of_the_realm(tmp_path, network):
+    [sent] = _renewals(tmp_path, network, _keycloak())
+    assert sent.url == REALM_TOKEN
+    assert sent.header("Content-Type") == "application/x-www-form-urlencoded"
+    assert _form(sent) == {"grant_type": "refresh_token",
+                           "refresh_token": "jeton-de-renouvellement", "client_id": "bureautique"}
+
+
+_TOKEN_FROM_DM = ("token_endpoint", "tokenEndpoint", "keycloakTokenEndpoint",
+                  "keycloak_token_endpoint", "token_url", "tokenUrl", "token")
+_TOKEN_FROM_DM_NESTED = ("token_endpoint", "tokenEndpoint", "token_url", "tokenUrl", "token")
+_TOKEN_FROM_WORKSTATION = ("keycloakTokenEndpoint", "keycloak_token_endpoint",
+                           "token_endpoint", "tokenEndpoint")
+
+
+def _source_cases(**tables):
+    return [pytest.param(source, chosen, after, id=f"{source}-{chosen}")
+            for source, names in tables.items() for chosen, after in _ranked(names)]
+
+
+def _with_names(source, chosen, after, served=None):
+    """La réponse et les réglages du poste où `source` porte les noms donnés."""
+    served = served or _keycloak()
+    names = _named(chosen, after)
+    if source == "workstation":
+        return served, names
+    if source == "nested":
+        served["config"]["keycloak"] = names
+    else:
+        served["config"].update(names)
+    return served, {}
+
+
+@pytest.mark.parametrize("source, chosen, after", _source_cases(
+    flat=_TOKEN_FROM_DM, nested=_TOKEN_FROM_DM_NESTED, workstation=_TOKEN_FROM_WORKSTATION))
+def test_a_named_token_endpoint_replaces_that_of_the_realm(tmp_path, network, source, chosen, after):
+    """Celui que nomme le Device Management l'emporte sur celui du poste."""
+    served, settings = _with_names(source, chosen, after)
+    settings = settings or {"keycloakTokenEndpoint": "https://sso-local.example/token"}
+    assert [sent.url for sent in _renewals(tmp_path, network, served, **settings)] == [CHOSEN]
+
+
+@pytest.mark.parametrize("first", _POSITIONS)
+def test_the_renewal_looks_for_the_token_endpoint_in_the_section_then_at_the_root(
+        tmp_path, network, first):
+    renewals = _renewals(tmp_path, network, _placed(first, "token_endpoint"))
+    assert [sent.url for sent in renewals] == [CHOSEN]
+
+
+@pytest.mark.parametrize("relay", [DM + "/auth/token", DM + "/auth/token/"])
+def test_a_token_endpoint_behind_the_relay_receives_the_form_wrapped(tmp_path, network, relay):
+    """Un pare-feu applicatif bloque les formulaires vers /openid-connect/token : le
+    relais du Device Management les reçoit en JSON, encodés en base64."""
+    [sent] = _renewals(tmp_path, network, _keycloak(keycloakTokenEndpoint=relay))
+    assert sent.url == relay
+    assert sent.header("Content-Type") == "application/json"
+    form = urllib.parse.parse_qsl(base64.b64decode(sent.json()["p"]).decode("utf-8"),
+                                  keep_blank_values=True)
+    assert dict(form) == {"grant_type": "refresh_token",
+                          "refresh_token": "jeton-de-renouvellement", "client_id": "bureautique"}
+
+
+def test_without_a_token_endpoint_the_session_is_not_renewed(tmp_path, network):
+    assert _renewals(tmp_path, network, _keycloak(keycloakIssuerUrl=None)) == []
+
+
+_CLIENT_ID_FROM_DM = ("keycloakClientId", "keycloak_client_id", "clientId", "client_id")
+_CLIENT_ID_FROM_DM_NESTED = ("client_id", "clientId", "clientID", "keycloakClientId")
+_CLIENT_ID_FROM_WORKSTATION = ("keycloakClientId", "keycloak_client_id", "client_id")
+
+
+@pytest.mark.parametrize("source, chosen, after", _source_cases(
+    flat=_CLIENT_ID_FROM_DM, nested=_CLIENT_ID_FROM_DM_NESTED,
+    workstation=_CLIENT_ID_FROM_WORKSTATION))
+def test_the_renewal_names_the_client_under_each_accepted_name(
+        tmp_path, network, source, chosen, after):
+    served, settings = _with_names(source, chosen, after, _keycloak(keycloakClientId=None))
+    [sent] = _renewals(tmp_path, network, served, **settings)
+    assert _form(sent)["client_id"] == CHOSEN
+
+
+@pytest.mark.parametrize("source, chosen", [
+    *[("flat", name) for name in _CLIENT_ID_FROM_DM],
+    ("nested", "client_id"), ("nested", "clientId")])
+def test_the_renewal_prefers_the_client_of_the_device_management(
+        tmp_path, network, source, chosen):
+    """À l'inverse de la connexion, où le réglage du poste l'emporte."""
+    served, _ = _with_names(source, chosen, (), _keycloak(keycloakClientId=None))
+    [sent] = _renewals(tmp_path, network, served, keycloakClientId="poste")
+    assert _form(sent)["client_id"] == CHOSEN
+
+
+@pytest.mark.parametrize("chosen", ["clientID", "keycloakClientId"])
+def test_a_client_named_otherwise_in_a_keycloak_dictionary_comes_after_the_workstation(
+        tmp_path, network, chosen):
+    """Sous ces noms, le dictionnaire ne le donne qu'à travers l'instantané."""
+    served, _ = _with_names("nested", chosen, (), _keycloak(keycloakClientId=None))
+    [sent] = _renewals(tmp_path, network, served, keycloakClientId="poste")
+    assert _form(sent)["client_id"] == "poste"
+
+
+@pytest.mark.parametrize("source, chosen, after", _source_cases(
+    flat=("keycloak_client_secret", "clientSecret", "client_secret"),
+    nested=("client_secret", "clientSecret")))
+def test_the_renewal_sends_the_client_secret_of_the_device_management(
+        tmp_path, network, source, chosen, after):
+    served, _ = _with_names(source, chosen, after)
+    [sent] = _renewals(tmp_path, network, served)
+    assert _form(sent)["client_secret"] == CHOSEN
+
+
+def _email_lookups(tmp_path, network, served):
+    """Les adresses où la reprise d'un poste va chercher l'adresse électronique que
+    sa session ne porte pas, et le jeton qu'elle y présente."""
+    network.on("GET", CONFIG, served)
+    network.on("GET", "", status=401)
+    session = make_jwt({"exp": int(time.time()) + 3600})
+    MainJobShell(_job(tmp_path, access_token=session)).recover_llm_auth()
+    return [(sent.url, sent.header("Authorization") == "Bearer " + session)
+            for sent in network.requests("GET", "") if CONFIG not in sent.url]
+
+
+@pytest.mark.parametrize("source, chosen, after", _source_cases(
+    flat=("userinfo_endpoint", "userinfoEndpoint", "keycloakUserinfoEndpoint",
+          "keycloak_userinfo_endpoint", "user_info_endpoint", "userInfoEndpoint", "userinfo"),
+    nested=("userinfo_endpoint", "userinfoEndpoint", "user_info_endpoint", "userInfoEndpoint",
+            "userinfo")))
+def test_the_email_is_looked_up_at_the_userinfo_endpoint_of_the_device_management(
+        tmp_path, network, source, chosen, after):
+    served, _ = _with_names(source, chosen, after)
+    assert _email_lookups(tmp_path, network, served) == [(CHOSEN, True)]
+
+
+def test_without_a_userinfo_endpoint_the_email_is_not_looked_up(tmp_path, network):
+    assert _email_lookups(tmp_path, network, _keycloak()) == []
