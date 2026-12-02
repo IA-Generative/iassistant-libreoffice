@@ -443,3 +443,23 @@ def test_a_report_is_tried_three_times_then_given_up(tmp_path, network, fast_clo
             report={"status": 503})
     assert len(network.requests("POST", STATUS)) == 3
     assert waits == [2, 4]
+
+
+def test_a_recovery_asks_the_configuration_even_when_the_device_management_is_off(
+        tmp_path, network):
+    network.on("GET", CONFIG, dm_response("v2"))
+    assert _recover(_job(tmp_path, enabled=False)) is True
+    assert _asked(network) == [DM_A]
+
+
+@pytest.mark.parametrize("shape, section, enrollments", [
+    ("v2", "config", 1), ("settings_section", "settings", 0)])
+def test_a_missing_relay_notice_is_read_only_under_the_config_section(
+        tmp_path, network, shape, section, enrollments):
+    """Sous `config`, l'avis fait ré-enrôler le poste en arrière-plan, même quand sa
+    paire est encore valide."""
+    served = dm_response(shape)
+    served[section].update({"_auth_notice": "relay-missing", "llmToken": ""})
+    _enrolling(tmp_path, network, served=served, **_pair(DM_A, relay_key_expires_at=4102444800))
+    network.settle()
+    assert len(network.requests("POST", "/enroll")) == enrollments
