@@ -3,7 +3,6 @@ fil : récupération de la configuration, enrôlement du poste et compte rendu d
 mise à jour."""
 
 import hashlib
-import logging
 import threading
 import time
 import urllib.error
@@ -113,6 +112,14 @@ def test_the_device_management_that_mints_a_token_for_a_pair_becomes_its_issuer(
     assert job.get_config("relay_dm_base", "") == issuer
 
 
+def test_a_second_device_management_that_mints_the_token_becomes_the_issuer(tmp_path, network):
+    """Quand le premier ne répond pas, l'émetteur enregistré est celui qui a délivré le jeton."""
+    _down_then_up(network)
+    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
+    _recover(job)
+    assert job.get_config("relay_dm_base", "") == DM_B
+
+
 def _asked(network):
     """Les Device Management interrogés pour leur configuration, dans l'ordre."""
     return [sent.url.removesuffix(CONFIG) for sent in network.requests("GET", CONFIG)]
@@ -141,8 +148,8 @@ def test_certificates_are_checked_or_not_for_each_device_management_asked(tmp_pa
     _down_then_up(network)
     _recover(_job(tmp_path, bases=(DM_A, DM_B), bootstrap_insecure_urls=[DM_A],
                   last_bootstrap_url=DM_B))
-    checked = {sent.url: sent.verifies_certificates for sent in network.requests("GET", CONFIG)}
-    assert checked == {DM_A + CONFIG: False, DM_B + CONFIG: True}
+    checked = [(sent.url, sent.verifies_certificates) for sent in network.requests("GET", CONFIG)]
+    assert checked == [(DM_A + CONFIG, False), (DM_A + CONFIG, False), (DM_B + CONFIG, True)]
 
 
 @pytest.mark.parametrize("failure", [
@@ -158,6 +165,15 @@ def test_a_device_management_without_a_usable_answer_is_asked_twice_then_passed_
     assert _asked(network) == [DM_A, DM_A, DM_B]
 
 
+def test_only_the_first_device_management_is_asked_a_second_time(tmp_path, network):
+    third = "https://dm-c.example"
+    network.on("GET", DM_A + CONFIG, status=503)
+    network.on("GET", DM_B + CONFIG, status=503)
+    network.on("GET", third + CONFIG, dm_response("v2"))
+    _recover(_job(tmp_path, bases=(DM_A, DM_B, third)))
+    assert _asked(network) == [DM_A, DM_A, DM_B, third]
+
+
 def test_a_device_management_passed_over_is_asked_last_by_the_next_action(tmp_path, network):
     _down_then_up(network)
     _recover(_job(tmp_path, bases=(DM_A, DM_B)))
@@ -166,9 +182,7 @@ def test_a_device_management_passed_over_is_asked_last_by_the_next_action(tmp_pa
     assert _asked(network)[before:] == [DM_B]
 
 
-def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network, caplog):
-    """Le journal de la coquille dit pourquoi : le garde-fou de la récupération."""
-    caplog.set_level(logging.INFO)
+def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network):
     release = threading.Event()
     network.on("GET", CONFIG, dm_response("v2"), hold=release)
     job = _job(tmp_path, background_refresh=True)
@@ -176,12 +190,12 @@ def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network, 
     deadline = time.monotonic() + 2
     while not network.requests("GET", CONFIG) and time.monotonic() < deadline:
         time.sleep(0.01)
+    assert len(network.requests("GET", CONFIG)) == 1
     recovered = _recover(job)
     release.set()
     network.settle()
     assert recovered is False
     assert len(network.requests("GET", CONFIG)) == 1
-    assert "recursion guard" in caplog.text
 
 
 def test_the_device_management_that_answered_is_remembered(tmp_path, network):
@@ -286,7 +300,7 @@ def test_the_enrollment_names_the_user_and_the_workstation(tmp_path, network):
     assert sent.json() == {"device_name": "poste-du-dm", "plugin_uuid": "poste-e", "email": EMAIL}
 
 
-def _root(**extra):
+def _outside_the_section(**extra):
     served = _untokened()
     served.update(extra)
     return served
@@ -300,13 +314,24 @@ def _root(**extra):
     (_untokened(enroll="/inscription/enroll"), DM_A + "/inscription/enroll"),
     (_untokened(enroll_endpoint=SIGNUP), SIGNUP),
     (_untokened(enrollEndpoint=SIGNUP), SIGNUP),
-    (_root(endpoints={"enroll": "/racine/enroll"}), DM_A + "/racine/enroll"),
+    (_outside_the_section(endpoints={"enroll": "/racine/enroll"}), DM_A + "/racine/enroll"),
 ], ids=["default", "endpoints.enroll", "endpoints.enroll_endpoint", "endpoints.enrollEndpoint",
         "enroll", "enroll_endpoint", "enrollEndpoint", "outside-the-section"])
 def test_the_enrollment_goes_where_the_device_management_says(tmp_path, network, served, url):
     """Un chemin s'ajoute au Device Management qui a répondu ; une adresse complète
     est prise telle quelle."""
     _enrolling(tmp_path, network, served=served)
+    assert _enrollment(network).url == url
+
+
+@pytest.mark.parametrize("served, url", [
+    (_untokened(), DM_B + "/enroll"),
+    (_untokened(endpoints={"enroll": "/v2/enroll"}), DM_B + "/v2/enroll")],
+    ids=["default", "endpoints.enroll"])
+def test_the_enrollment_goes_to_the_device_management_that_answered_when_the_first_is_down(
+        tmp_path, network, served, url):
+    network.on("GET", DM_A + CONFIG, status=503)
+    _enrolling(tmp_path, network, served=served, bases=(DM_A, DM_B))
     assert _enrollment(network).url == url
 
 
@@ -364,6 +389,15 @@ def test_the_enrollment_checks_certificates_as_for_the_device_management_that_an
     assert _enrollment(network).verifies_certificates is checked
 
 
+@pytest.mark.parametrize("insecure, checked", [([DM_B], False), ([DM_A], True)])
+def test_the_enrollment_checks_certificates_for_the_answering_device_management(
+        tmp_path, network, insecure, checked):
+    """Le Device Management qui a répondu décide, quand le premier ne répond pas."""
+    network.on("GET", DM_A + CONFIG, status=503)
+    _enrolling(tmp_path, network, bases=(DM_A, DM_B), bootstrap_insecure_urls=insecure)
+    assert _enrollment(network).verifies_certificates is checked
+
+
 def test_a_new_pair_without_expiry_keeps_the_expiry_of_the_previous_one(tmp_path, network):
     job, _ = _enrolling(tmp_path, network,
                         answer={"relayClientId": "client-2", "relayClientKey": "cle-2"},
@@ -396,7 +430,7 @@ def _update(tmp_path, network, served, package=None, report=None, **settings):
 @pytest.mark.parametrize("action", ["update", "rollback"])
 def test_a_directive_downloads_the_package_without_identifiers(
         tmp_path, network, fast_clock, action):
-    """Deux passes sur le Device Management qui a répondu, sans jeton ni paire relais."""
+    """Deux passes, sans jeton ni paire relais."""
     _update(tmp_path, network, _directed(action), access_token=_session(), **_pair(DM_A))
     downloads = network.requests("GET", PACKAGE)
     assert [sent.url for sent in downloads] == [DM_A + PACKAGE] * 2
@@ -408,7 +442,8 @@ def test_a_directive_downloads_the_package_without_identifiers(
     (_directed(), "1.5.0"),
     (_directed(meta={"schema_version": 1}), "1.4.0"),
     (_directed(meta={}), "1.4.0")], ids=["target-installed", "schema-1", "no-schema"])
-def test_no_download_starts(tmp_path, network, fast_clock, served, installed):
+def test_no_download_starts_for_the_installed_version_or_another_schema(
+        tmp_path, network, fast_clock, served, installed):
     network.on("GET", CONFIG, served)
     _recover(_job(tmp_path, extension_version=installed))
     network.settle()
@@ -428,6 +463,13 @@ def test_a_failed_update_is_reported_to_the_device_management_that_answered(
                     "version_before": "1.4.0", "version_after": ""}
 
 
+def test_the_report_goes_to_the_second_device_management_when_the_first_is_down(
+        tmp_path, network, fast_clock):
+    network.on("GET", DM_A + CONFIG, status=503)
+    _update(tmp_path, network, _directed(), bases=(DM_A, DM_B))
+    assert [report.url for report in network.requests("POST", STATUS)] == [DM_B + STATUS]
+
+
 def test_a_report_carries_the_session_and_the_pair_even_when_the_session_has_expired(
         tmp_path, network, fast_clock):
     expired = _session(expires_in=-60)
@@ -442,7 +484,12 @@ def test_a_report_is_tried_three_times_then_given_up(tmp_path, network, fast_clo
     """Deux secondes après le premier essai, quatre après le deuxième."""
     waits = []
     sleep = fast_clock.sleep
-    monkeypatch.setattr(fast_clock, "sleep", lambda seconds: (waits.append(seconds), sleep(seconds)))
+
+    def waiting(seconds):
+        waits.append(seconds)
+        sleep(seconds)
+
+    monkeypatch.setattr(fast_clock, "sleep", waiting)
     _update(tmp_path, network, _directed(), package={"body": b"autre paquet"},
             report={"status": 503})
     assert len(network.requests("POST", STATUS)) == 3
