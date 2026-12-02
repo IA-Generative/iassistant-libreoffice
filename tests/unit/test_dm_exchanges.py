@@ -112,14 +112,6 @@ def test_the_device_management_that_mints_a_token_for_a_pair_becomes_its_issuer(
     assert job.get_config("relay_dm_base", "") == issuer
 
 
-def test_a_second_device_management_that_mints_the_token_becomes_the_issuer(tmp_path, network):
-    """Quand le premier ne répond pas, l'émetteur enregistré est celui qui a délivré le jeton."""
-    _down_then_up(network)
-    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
-    _recover(job)
-    assert job.get_config("relay_dm_base", "") == DM_B
-
-
 def _asked(network):
     """Les Device Management interrogés pour leur configuration, dans l'ordre."""
     return [sent.url.removesuffix(CONFIG) for sent in network.requests("GET", CONFIG)]
@@ -128,6 +120,14 @@ def _asked(network):
 def _down_then_up(network):
     network.on("GET", DM_A + CONFIG, status=503)
     network.on("GET", DM_B + CONFIG, dm_response("v2"))
+
+
+def test_a_second_device_management_that_mints_the_token_becomes_the_issuer(tmp_path, network):
+    """Quand le premier ne répond pas, l'émetteur enregistré est celui qui a délivré le jeton."""
+    _down_then_up(network)
+    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
+    _recover(job)
+    assert job.get_config("relay_dm_base", "") == DM_B
 
 
 @pytest.mark.parametrize("enabled, routes", [
@@ -150,6 +150,18 @@ def test_certificates_are_checked_or_not_for_each_device_management_asked(tmp_pa
                   last_bootstrap_url=DM_B))
     checked = [(sent.url, sent.verifies_certificates) for sent in network.requests("GET", CONFIG)]
     assert checked == [(DM_A + CONFIG, False), (DM_A + CONFIG, False), (DM_B + CONFIG, True)]
+
+
+def test_a_recovery_asking_several_device_managements_presents_the_pair_only_to_its_issuer(
+        tmp_path, network):
+    """Pendant une reprise qui interroge plusieurs Device Management, la paire ne part
+    que vers celui qui l'a émise."""
+    _down_then_up(network)
+    _recover(_job(tmp_path, bases=(DM_A, DM_B), last_bootstrap_url=DM_B, **_pair(DM_B)))
+    presented = [(sent.url, _presented_pair(sent)) for sent in network.requests("GET", CONFIG)]
+    assert presented == [
+        (DM_A + CONFIG, (None, None)), (DM_A + CONFIG, (None, None)),
+        (DM_B + CONFIG, ("client-1", "cle-1"))]
 
 
 @pytest.mark.parametrize("failure", [
@@ -175,11 +187,15 @@ def test_only_the_first_device_management_is_asked_a_second_time(tmp_path, netwo
 
 
 def test_a_device_management_passed_over_is_asked_last_by_the_next_action(tmp_path, network):
-    _down_then_up(network)
+    """Une base écartée reste dans la liste : quand tous les Device Management échouent,
+    celle qu'on a laissée de côté est interrogée en dernier."""
+    network.on("GET", DM_A + CONFIG, status=503)
+    network.on("GET", DM_B + CONFIG, dm_response("v2"))
+    network.on("GET", DM_B + CONFIG, status=503)
     _recover(_job(tmp_path, bases=(DM_A, DM_B)))
     before = len(network.requests("GET", CONFIG))
     _recover(make_job(config_dir=str(tmp_path)))
-    assert _asked(network)[before:] == [DM_B]
+    assert _asked(network)[before:] == [DM_B, DM_B, DM_A]
 
 
 def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network):
@@ -190,7 +206,8 @@ def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network):
     deadline = time.monotonic() + 2
     while not network.requests("GET", CONFIG) and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert len(network.requests("GET", CONFIG)) == 1
+    assert len(network.requests("GET", CONFIG)) == 1, \
+        "la récupération en arrière-plan n'est pas partie"
     recovered = _recover(job)
     release.set()
     network.settle()
@@ -229,12 +246,23 @@ def test_what_each_shape_of_answer_gives_to_a_read(tmp_path, network, shape, rea
     assert make_job(config_dir=str(tmp_path)).get_config("api_type", "défaut") == read
 
 
-@pytest.mark.parametrize("shape, kept", [("v2", True), ("settings_section", False)])
-def test_only_a_token_under_the_config_section_is_kept(tmp_path, network, shape, kept):
-    network.on("GET", CONFIG, dm_response(shape))
+@pytest.mark.parametrize("section, recovered, token", [
+    ("config", True, "jeton-du-dm"),
+    ("settings", False, ""),
+    ("parameters", False, ""),
+    ("mirai", False, ""),
+    ("mirai_config", False, ""),
+    ("miraiConfig", False, "")])
+def test_every_settings_section_gives_its_settings_and_only_config_its_token(
+        tmp_path, network, section, recovered, token):
+    """Une réponse peut ranger ses réglages sous six noms de section ; le jeton n'est
+    gardé que sous `config`."""
+    network.on("GET", CONFIG, {section: dm_response("settings_section")["settings"]})
     job = _job(tmp_path)
-    assert _recover(job) is kept
-    assert job.get_config("llm_api_tokens", "") == ("jeton-du-dm" if kept else "")
+    assert _recover(job) is recovered
+    assert job.get_config("api_type", "défaut") == "chat"
+    assert make_job(config_dir=str(tmp_path)).get_config("api_type", "défaut") == "chat"
+    assert job.get_config("llm_api_tokens", "") == token
 
 
 def test_an_access_denied_answer_is_taken_as_a_configuration(tmp_path, network, fast_clock):
@@ -381,7 +409,7 @@ def test_the_configuration_and_the_enrollment_name_the_workstation_by_different_
 
 @pytest.mark.parametrize("insecure, checked", [
     ([DM_A], False), (["https://inscription.example"], True)])
-def test_the_enrollment_checks_certificates_as_for_the_device_management_that_answered(
+def test_an_enrollment_address_on_another_host_is_checked_as_the_device_management_that_answered(
         tmp_path, network, insecure, checked):
     """Même quand l'adresse d'enrôlement désigne un autre hôte."""
     _enrolling(tmp_path, network, served=_untokened(endpoints={"enroll": SIGNUP}),
@@ -390,7 +418,7 @@ def test_the_enrollment_checks_certificates_as_for_the_device_management_that_an
 
 
 @pytest.mark.parametrize("insecure, checked", [([DM_B], False), ([DM_A], True)])
-def test_the_enrollment_checks_certificates_for_the_answering_device_management(
+def test_the_enrollment_checks_certificates_as_the_second_device_management_when_the_first_is_down(
         tmp_path, network, insecure, checked):
     """Le Device Management qui a répondu décide, quand le premier ne répond pas."""
     network.on("GET", DM_A + CONFIG, status=503)
