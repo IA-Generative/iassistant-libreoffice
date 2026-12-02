@@ -400,10 +400,14 @@ Outils partagés des tests (`tests/stubs/`, `tests/unit/conftest.py`) :
   secondes au plus : un test peut observer un envoi encore en cours. `network.settle()` attend les envois
   faits en arrière-plan, et `helpers.spans_sent` rend les spans reçus par le
   collecteur de télémétrie.
+- `dm_responses.dm_response(nom)` : une réponse `/config` du Device Management,
+  lue dans `tests/fixtures/dm/` (`v2`, `settings_section`, `flat`,
+  `access_denied`) ; un dict neuf à chaque appel.
 - `make_job()` : `MainJob` sur un UNO simulé. `announce_load=True` garde le span
   de télémétrie envoyé au chargement ; `background_refresh=True` garde le
   rafraîchissement en arrière-plan de la configuration du Device Management, que
-  remplace un mock par défaut.
+  remplace un mock par défaut ; `extension_version="1.4.0"` donne la version
+  installée de l'extension, inconnue sinon.
 - `thread_guard` : enveloppe un faux document ou ServiceManager dans un
   `ThreadGuard` ; tout accès hors du thread propriétaire fait échouer le test.
 
