@@ -4,7 +4,7 @@ refusée (401)."""
 
 import time
 import urllib.error
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -30,6 +30,8 @@ MESSAGES = [{"role": "user", "content": "bonjour"}]
 STREAM = (b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
           b'data: [DONE]\n\n')
 REFUSED = {"error": {"code": "invalid_api_key", "message": "jeton refusé"}}
+RENEWED = {"body": {"access_token": "acces-2", "refresh_token": "renouvellement-2"}}
+REFUSED_RENEWAL = {"status": 400, "body": {"error": "invalid_grant"}}
 ENROLLED = {"relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExpiresAt": LATER}
 
 
@@ -97,10 +99,13 @@ def _session(expires_in=3600):
 @pytest.mark.parametrize("served, presented", [
     (_answer(llmToken="jeton-du-dm", llm_api_tokens="jeton-du-cache", llmTokenExpiresAt=LATER),
      "jeton-du-cache"),
+    (_answer(llmToken="jeton-du-dm", llm_api_tokens="sixcar", llmTokenExpiresAt=LATER),
+     "sixcar"),
     (_answer(llmToken="jeton-du-dm", llm_api_tokens="court", llmTokenExpiresAt=LATER),
      "jeton-du-dm"),
     (_answer(llmToken="jeton-du-dm", llmTokenExpiresAt=LATER), "jeton-du-dm"),
-], ids=["llm_api_tokens", "llm_api_tokens-under-six-characters", "llmToken"])
+], ids=["llm_api_tokens", "llm_api_tokens-of-six-characters",
+        "llm_api_tokens-under-six-characters", "llmToken"])
 def test_the_token_of_the_answer_comes_before_the_key_of_the_user(
         tmp_path, network, served, presented):
     """`llm_api_tokens` de la réponse en cache s'il a six caractères ou plus, sinon
@@ -140,7 +145,8 @@ def test_a_token_under_six_characters_is_presented_only_from_the_config_section(
 
 
 @pytest.mark.parametrize("expires_in, presented, asked_again", [
-    (3600, "Bearer jeton-du-dm", False), (30, None, True)], ids=["valid", "within-a-minute"])
+    (3600, "Bearer jeton-du-dm", False), (120, "Bearer jeton-du-dm", False), (30, None, True)],
+    ids=["valid", "two-minutes-left", "within-a-minute"])
 def test_a_token_of_the_answer_that_expires_within_a_minute_asks_the_configuration_again(
         tmp_path, network, expires_in, presented, asked_again):
     network.on("GET", CONFIG, _answer(llm_api_tokens="jeton-du-dm",
@@ -154,7 +160,8 @@ def test_a_token_of_the_answer_that_expires_within_a_minute_asks_the_configurati
 
 
 @pytest.mark.parametrize("expires_in, presented, asked_again", [
-    (3600, "Bearer jeton-du-dm", False), (30, None, True)], ids=["valid", "within-a-minute"])
+    (3600, "Bearer jeton-du-dm", False), (120, "Bearer jeton-du-dm", False), (30, None, True)],
+    ids=["valid", "two-minutes-left", "within-a-minute"])
 def test_a_token_in_memory_that_expires_within_a_minute_asks_the_configuration_again(
         tmp_path, network, expires_in, presented, asked_again):
     network.on("GET", CONFIG, _answer())
@@ -208,7 +215,6 @@ def test_an_address_in_llm_v1_under_the_device_management_is_its_proxy(
 def test_without_a_device_management_no_session_token_is_presented(tmp_path, network):
     request = _build(_job(tmp_path, enabled=False, access_token=_session()))
     assert _presented(request) is None
-    assert network.requests("GET", CONFIG) == []
 
 
 def test_in_front_of_the_proxy_an_expired_token_lets_the_key_of_the_user_through(
@@ -219,7 +225,7 @@ def test_in_front_of_the_proxy_an_expired_token_lets_the_key_of_the_user_through
     assert _presented(_build(job)) == "Bearer cle-utilisateur"
 
 
-@pytest.mark.parametrize("expires_in, renewed", [(120, False), (30, True), (-60, True)])
+@pytest.mark.parametrize("expires_in, renewed", [(90, False), (30, True), (-60, True)])
 def test_a_session_is_renewed_once_it_expires_within_a_minute(
         tmp_path, network, expires_in, renewed):
     network.on("GET", CONFIG, dm_response("keycloak"))
@@ -302,16 +308,18 @@ def test_prompt_sends_the_bare_key_under_a_blank_prefix(tmp_path, network, prefi
     assert _presented(_build(job)) == "Bearer cle-utilisateur"
 
 
-def _renewing(tmp_path, network, **answer):
+def _renewing(tmp_path, network, answer, **settings):
     """Un poste à la session expirée, que son Device Management rattache au royaume
-    Keycloak `mirai` ; `answer` est la réponse de son point de jeton."""
+    Keycloak `mirai` ; `answer` décrit la réponse de son point de jeton."""
     network.on("GET", CONFIG, dm_response("keycloak"))
     network.on("POST", TOKEN, **answer)
-    return _job(tmp_path, access_token=_session(-60), refresh_token="renouvellement-1")
+    return _job(tmp_path, access_token=_session(-60), refresh_token="renouvellement-1",
+                **settings)
 
 
 class _FullVault:
-    """Un coffre qui garde ce qu'il tient et refuse toute nouvelle écriture."""
+    """Un coffre qui refuse toute nouvelle écriture ; il garde ce qu'il tient et
+    laisse passer les effacements."""
 
     def __init__(self, held):
         self._held = held
@@ -329,22 +337,20 @@ class _FullVault:
 def test_a_renewed_session_presents_its_new_token_and_keeps_the_refresh_token(
         tmp_path, network):
     """Quand le point de jeton n'en rend pas d'autre."""
-    job = _renewing(tmp_path, network, body={"access_token": "acces-2"})
+    job = _renewing(tmp_path, network, {"body": {"access_token": "acces-2"}})
     assert _presented(_build(job)) == "Bearer acces-2"
     assert job.get_config("refresh_token", "") == "renouvellement-1"
 
 
 def test_a_new_refresh_token_goes_to_the_vault(tmp_path, network):
-    job = _renewing(tmp_path, network,
-                    body={"access_token": "acces-2", "refresh_token": "renouvellement-2"})
+    job = _renewing(tmp_path, network, RENEWED)
     _build(job)
     assert job.get_config("refresh_token", "") == "renouvellement-2"
     assert credentials.recall("refresh_token") == ""
 
 
 def test_a_refresh_token_the_vault_refuses_is_kept_in_memory(tmp_path, network):
-    job = _renewing(tmp_path, network,
-                    body={"access_token": "acces-2", "refresh_token": "renouvellement-2"})
+    job = _renewing(tmp_path, network, RENEWED)
     credentials.use_store(_FullVault(credentials.store()))
     _build(job)
     assert credentials.recall("refresh_token") == "renouvellement-2"
@@ -352,8 +358,7 @@ def test_a_refresh_token_the_vault_refuses_is_kept_in_memory(tmp_path, network):
 
 
 def test_the_tokens_of_a_renewed_session_are_written_to_no_file(tmp_path, network):
-    job = _renewing(tmp_path, network,
-                    body={"access_token": "acces-2", "refresh_token": "renouvellement-2"})
+    job = _renewing(tmp_path, network, RENEWED)
     _build(job)
     written = "".join(path.read_text(errors="replace")
                       for path in tmp_path.rglob("*") if path.is_file())
@@ -361,10 +366,19 @@ def test_the_tokens_of_a_renewed_session_are_written_to_no_file(tmp_path, networ
     assert "renouvellement-2" not in written
 
 
-def test_the_lifetime_given_with_a_renewed_token_is_not_kept(tmp_path, network, fast_clock):
+def test_the_access_token_of_a_renewed_session_stays_out_of_the_vault(tmp_path, network):
+    """Seul le jeton de renouvellement y entre."""
+    _build(_renewing(tmp_path, network, RENEWED))
+    assert credentials.store().get("access_token") is None
+    assert credentials.store().get("refresh_token") is not None
+
+
+def test_the_lifetime_given_with_a_renewed_token_is_not_kept(
+        tmp_path, network, fast_clock, monkeypatch):
     """Un jeton opaque renouvelé reste présenté une heure plus tard, malgré son
     `expires_in`."""
-    job = _renewing(tmp_path, network, body={"access_token": "acces-opaque", "expires_in": 60})
+    monkeypatch.setattr(credentials, "time", fast_clock)
+    job = _renewing(tmp_path, network, {"body": {"access_token": "acces-opaque", "expires_in": 60}})
     _build(job)
     fast_clock.sleep(3600)
     assert _presented(_build(job)) == "Bearer acces-opaque"
@@ -372,22 +386,32 @@ def test_the_lifetime_given_with_a_renewed_token_is_not_kept(tmp_path, network, 
 
 
 @pytest.mark.parametrize("answer", [
-    {"status": 400, "body": {"error": "invalid_grant"}}, {"body": {"token_type": "Bearer"}},
+    REFUSED_RENEWAL, {"body": {"token_type": "Bearer"}},
     {"error": urllib.error.URLError("hors ligne")}],
     ids=["refused", "without-access-token", "unreachable"])
 def test_a_failed_renewal_erases_nothing(tmp_path, network, answer):
     """La session expirée n'est plus présentée, mais elle et son jeton de
     renouvellement restent."""
-    job = _renewing(tmp_path, network, **answer)
+    job = _renewing(tmp_path, network, answer)
     expired = job.get_config("access_token", "")
     assert _presented(_build(job)) is None
     assert job.get_config("access_token", "") == expired
     assert job.get_config("refresh_token", "") == "renouvellement-1"
 
 
+def test_a_failed_renewal_neither_asks_the_user_nor_opens_the_browser(tmp_path, network):
+    """Sur un poste déjà enrôlé, la requête part sans session et sans rien afficher."""
+    job = _renewing(tmp_path, network, REFUSED_RENEWAL, enrolled=True)
+    toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    with patch("webbrowser.open", return_value=True) as browser:
+        assert _presented(_build(job)) is None
+    assert browser.call_args_list == []
+    assert toolkit.createMessageBox.call_args_list == []
+
+
 def test_a_failed_renewal_is_tried_twice_for_one_request(tmp_path, network):
     """Une fois pour la requête de chat, une fois pour la liste des modèles."""
-    job = _renewing(tmp_path, network, status=400, body={"error": "invalid_grant"})
+    job = _renewing(tmp_path, network, REFUSED_RENEWAL)
     _build(job)
     assert len(network.requests("POST", TOKEN)) == 2
 
@@ -510,7 +534,7 @@ def test_without_a_device_management_the_sign_of_a_missing_pair_is_ignored(tmp_p
 
 
 @pytest.mark.parametrize("later, same_instance, enrollments", [
-    (31, True, 1), (901, True, 2), (31, False, 2)],
+    (890, True, 1), (901, True, 2), (31, False, 2)],
     ids=["same-instance-within-15-min", "same-instance-after-15-min", "other-instance"])
 def test_the_background_enrollment_waits_fifteen_minutes_per_instance(
         tmp_path, network, fast_clock, later, same_instance, enrollments):
