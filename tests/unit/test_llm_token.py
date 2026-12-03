@@ -10,14 +10,17 @@ import pytest
 
 from src.mirai import credentials
 from src.mirai.calc_prompt_function import PromptFunction
+from src.mirai.core import orchestrator
 from src.mirai.core.llm_client import LLMClient
 from src.mirai.core.shell_facade import MainJobShell
+from src.mirai.i18n import t
 from tests.stubs.dm_responses import dm_response
 from tests.stubs.uno_stubs import make_job, make_jwt, seed_user_config
 
 DM = "https://dm-a.example"
 CONFIG = "/config/config.json"
 LLM = "https://ia.example/v1"
+CHAT = LLM + "/chat/completions"
 TOKEN = "https://sso.example/realms/mirai/protocol/openid-connect/token"
 EMAIL = "agent@ministere.example"
 LATER = 4102444800
@@ -26,6 +29,8 @@ PAIR = {"relay_client_id": "client-1", "relay_client_key": "cle-1", "relay_dm_ba
 MESSAGES = [{"role": "user", "content": "bonjour"}]
 STREAM = (b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
           b'data: [DONE]\n\n')
+REFUSED = {"error": {"code": "invalid_api_key", "message": "jeton refusé"}}
+ENROLLED = {"relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExpiresAt": LATER}
 
 
 @pytest.fixture(autouse=True)
@@ -385,3 +390,121 @@ def test_a_failed_renewal_is_tried_twice_for_one_request(tmp_path, network):
     job = _renewing(tmp_path, network, status=400, body={"error": "invalid_grant"})
     _build(job)
     assert len(network.requests("POST", TOKEN)) == 2
+
+
+def _llm(network, *statuses):
+    """Les réponses successives de l'IA à la requête de chat : le flux pour 200."""
+    for status in statuses:
+        network.on("POST", "/chat/completions", STREAM if status == 200 else REFUSED,
+                   status=status)
+
+
+def test_a_refused_request_is_replayed_with_the_token_the_configuration_gives(
+        tmp_path, network):
+    network.on("GET", CONFIG, dm_response("v2"))
+    _llm(network, 401, 200)
+    job = _job(tmp_path)
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-refuse")
+    step = _step(job)
+    assert (step.error, step.text) == ("", "ok")
+    assert _chats(network) == ["Bearer jeton-refuse", "Bearer jeton-du-dm"]
+    assert [sent.url for sent in network.sent if "/models" not in sent.url] == [
+        CHAT, DM + CONFIG, CHAT]
+
+
+def test_without_a_token_nor_a_valid_pair_the_workstation_enrolls_before_the_replay(
+        tmp_path, network):
+    for served in (_answer(), _answer(), dm_response("v2")):
+        network.on("GET", CONFIG, served)
+    network.on("POST", "/enroll", ENROLLED)
+    _llm(network, 401, 200)
+    job = _job(tmp_path, paired=False, access_token=_session())
+    assert _step(job).text == "ok"
+    assert [sent.url for sent in network.sent if sent.method == "POST"] == [
+        CHAT, DM + "/enroll", CHAT]
+    assert _chats(network)[-1] == "Bearer jeton-du-dm"
+
+
+def test_a_request_refused_twice_ends_on_the_authentication_message(tmp_path, network):
+    network.on("GET", CONFIG, dm_response("v2"))
+    _llm(network, 401)
+    job = _job(tmp_path)
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-refuse")
+    step = _step(job)
+    assert step.error == "http_401"
+    assert orchestrator.error_message(step.error) == t("run.err_401")
+    assert len(network.requests("POST", "/chat/completions")) == 2
+
+
+def test_the_request_is_replayed_even_when_no_token_is_recovered(tmp_path, network):
+    """Elle repart sans en-tête."""
+    network.on("GET", CONFIG, status=503)
+    _llm(network, 401, 200)
+    assert _step(_job(tmp_path)).text == "ok"
+    assert _chats(network) == [None, None]
+
+
+def test_a_key_of_the_user_counts_as_a_recovered_token(tmp_path, network):
+    """Même refusée par l'IA : le poste sans paire ne s'enrôle pas et la requête
+    repart avec elle."""
+    network.on("GET", CONFIG, _answer())
+    _llm(network, 401)
+    job = _job(tmp_path, paired=False, llm_api_tokens="cle-refusee", access_token=_session())
+    assert _step(job).error == "http_401"
+    assert _chats(network) == ["Bearer cle-refusee"] * 2
+    assert network.requests("POST", "/enroll") == []
+
+
+@pytest.mark.parametrize("later, same_instance, recovered", [
+    (29, True, False), (31, True, True), (0, False, True)],
+    ids=["same-instance-within-30-s", "same-instance-after-30-s", "other-instance"])
+def test_a_refusal_is_recovered_at_most_once_in_thirty_seconds_per_instance(
+        tmp_path, network, fast_clock, later, same_instance, recovered):
+    """Pendant la pause, la requête refusée repart quand même, sans reprise."""
+    network.on("GET", CONFIG, dm_response("v2"))
+    _llm(network, 401, 200, 401, 200)
+    job = _job(tmp_path)
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-refuse")
+    _step(job)
+    fast_clock.sleep(later)
+    asked = len(network.requests("GET", CONFIG))
+    assert _step(job if same_instance else make_job(config_dir=str(tmp_path))).text == "ok"
+    assert (len(network.requests("GET", CONFIG)) > asked) is recovered
+
+
+def _notified(tmp_path, network, notice, **settings):
+    """Un poste à la session ouverte et à la paire valide, dont la reprise reçoit une
+    réponse /config portant `notice` sous `config`."""
+    network.on("GET", CONFIG, _answer(**notice))
+    network.on("POST", "/enroll", ENROLLED)
+    job = _job(tmp_path, access_token=_session(), **settings)
+    _warm(job)
+    network.settle()
+    return job
+
+
+@pytest.mark.parametrize("notice", [{"_auth_notice": "relay-missing"}, {"llmToken": ""}],
+                         ids=["notice", "empty-llmToken"])
+def test_either_sign_of_a_missing_pair_enrolls_the_workstation_in_the_background(
+        tmp_path, network, notice):
+    """Même quand sa paire est encore valide."""
+    _notified(tmp_path, network, notice)
+    assert len(network.requests("POST", "/enroll")) == 1
+
+
+def test_without_a_device_management_the_sign_of_a_missing_pair_is_ignored(tmp_path, network):
+    _notified(tmp_path, network, {"_auth_notice": "relay-missing", "llmToken": ""},
+              enabled=False)
+    assert network.requests("POST", "/enroll") == []
+
+
+@pytest.mark.parametrize("later, same_instance, enrollments", [
+    (31, True, 1), (901, True, 2), (31, False, 2)],
+    ids=["same-instance-within-15-min", "same-instance-after-15-min", "other-instance"])
+def test_the_background_enrollment_waits_fifteen_minutes_per_instance(
+        tmp_path, network, fast_clock, later, same_instance, enrollments):
+    job = _notified(tmp_path, network, {"_auth_notice": "relay-missing", "llmToken": ""})
+    fast_clock.sleep(later)
+    _warm(job if same_instance else make_job(config_dir=str(tmp_path)))
+    network.settle()
+    assert len(network.requests("POST", "/enroll")) == enrollments
