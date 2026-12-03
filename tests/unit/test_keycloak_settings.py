@@ -4,6 +4,7 @@ navigateur, point de jeton qui renouvelle la session, point userinfo qui en
 donne l'adresse électronique."""
 
 import base64
+import json
 import os
 import socket
 import time
@@ -367,26 +368,41 @@ def test_the_snapshot_ignores_a_keycloak_dictionary_at_the_root_beside_the_secti
     assert _read(tmp_path, "keycloakRealm") is None
 
 
+def test_a_section_with_only_a_return_address_hides_the_root_keycloak_dictionary(tmp_path, network):
+    """Dans l'instantané, cette section porte la seule adresse de retour : le
+    dictionnaire `keycloak` de la racine n'est pas lu."""
+    callback = _callback()
+    _recover(tmp_path, network, {"config": {"keycloak_redirect_uri": callback},
+                                 "keycloak": {"issuer": SSO}})
+    assert _read(tmp_path, "keycloak_redirect_uri") == callback
+    assert _read(tmp_path, "keycloakIssuerUrl") is None
+
+
 def test_the_settings_are_kept_trimmed_and_blank_ones_are_dropped(tmp_path, network):
     _recover(tmp_path, network, {"config": {"issuer": "  https://sso.example/  ", "realm": "   "}})
     assert _read(tmp_path, "keycloakIssuerUrl") == "https://sso.example/"
     assert _read(tmp_path, "keycloakRealm") is None
 
 
-@pytest.mark.parametrize("section", [
-    {"keycloak_client_secret": "secret-du-client"}, {"clientSecret": "secret-du-client"},
-    {"client_secret": "secret-du-client"}, {"keycloak": {"client_secret": "secret-du-client"}},
-    {"keycloak": {"clientSecret": "secret-du-client"}},
-    {"keycloak": {"keycloakClientSecret": "secret-du-client"}},
+@pytest.mark.parametrize("section, kept", [
+    ({"keycloak_client_secret": "secret-du-client"}, {"keycloak_client_secret": ""}),
+    ({"clientSecret": "secret-du-client"}, {"clientSecret": ""}),
+    ({"client_secret": "secret-du-client"}, {"client_secret": ""}),
+    ({"keycloak": {"client_secret": "secret-du-client"}}, {"keycloak": {"client_secret": ""}}),
+    ({"keycloak": {"clientSecret": "secret-du-client"}}, {"keycloak": {"clientSecret": ""}}),
+    ({"keycloak": {"keycloakClientSecret": "secret-du-client"}},
+     {"keycloak": {"keycloakClientSecret": ""}}),
 ], ids=["keycloak_client_secret", "clientSecret", "client_secret", "nested-client_secret",
         "nested-clientSecret", "nested-keycloakClientSecret"])
-def test_the_client_secret_is_never_written_to_disk(tmp_path, network, section):
+def test_the_client_secret_is_never_written_to_disk(tmp_path, network, section, kept):
+    """Le secret ne reste sur disque que sous sa clé, vidée, dans l'instantané."""
     _recover(tmp_path, network, {"config": section})
     for folder, _, files in os.walk(tmp_path):
         for name in files:
             with open(os.path.join(folder, name), "rb") as handle:
                 assert b"secret-du-client" not in handle.read(), name
-    assert not _read(tmp_path, "keycloak_client_secret")
+    with open(os.path.join(tmp_path, "mirai", "dm_snapshot.json"), encoding="utf-8") as handle:
+        assert json.load(handle)["config_data"] == {"config": kept}
 
 
 def _renewals(tmp_path, network, served, **settings):
@@ -459,6 +475,24 @@ def test_the_renewal_ignores_a_keycloak_dictionary_at_the_root_beside_the_sectio
     served["keycloak"] = {"token_endpoint": CHOSEN}
     [sent] = _renewals(tmp_path, network, served)
     assert sent.url == REALM_TOKEN
+
+
+def test_an_empty_keycloak_dictionary_hides_the_flat_token_url_from_the_renewal(tmp_path, network):
+    """Le dictionnaire `keycloak` vide masque le point de jeton posé à plat : le
+    renouvellement va au point du realm."""
+    [sent] = _renewals(tmp_path, network, _keycloak(keycloak={}, token_url=CHOSEN))
+    assert sent.url == REALM_TOKEN
+
+
+def test_a_section_holding_only_a_return_address_leaves_the_renewal_to_the_root_keycloak_dictionary(
+        tmp_path, network):
+    """Une section qui ne porte qu'une adresse de retour ne compte pas comme réglages
+    Keycloak : le renouvellement lit le dictionnaire `keycloak` de la racine."""
+    served = {"config": {"keycloak_redirect_uri": _callback()},
+              "keycloak": {"token_endpoint": CHOSEN, "clientId": "c"}}
+    renewals = _renewals(tmp_path, network, served)
+    assert [sent.url for sent in renewals] == [CHOSEN]
+    assert _form(renewals[0])["client_id"] == "c"
 
 
 @pytest.mark.parametrize("relay", [DM + "/auth/token", DM + "/auth/token/"])
