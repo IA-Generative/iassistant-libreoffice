@@ -3,6 +3,7 @@ quand il expire, comment la session se renouvelle et ce que fait une requête
 refusée (401)."""
 
 import time
+import urllib.error
 from unittest.mock import MagicMock
 
 import pytest
@@ -294,3 +295,93 @@ def test_prompt_sends_the_bare_key_under_a_blank_prefix(tmp_path, network, prefi
     assert _addin(tmp_path).prompt("bonjour") == "ok"
     assert _chats(network) == [prompt]
     assert _presented(_build(job)) == "Bearer cle-utilisateur"
+
+
+def _renewing(tmp_path, network, **answer):
+    """Un poste à la session expirée, que son Device Management rattache au royaume
+    Keycloak `mirai` ; `answer` est la réponse de son point de jeton."""
+    network.on("GET", CONFIG, dm_response("keycloak"))
+    network.on("POST", TOKEN, **answer)
+    return _job(tmp_path, access_token=_session(-60), refresh_token="renouvellement-1")
+
+
+class _FullVault:
+    """Un coffre qui garde ce qu'il tient et refuse toute nouvelle écriture."""
+
+    def __init__(self, held):
+        self._held = held
+
+    def get(self, name):
+        return self._held.get(name)
+
+    def set(self, name, value):
+        return False
+
+    def delete(self, name):
+        self._held.delete(name)
+
+
+def test_a_renewed_session_presents_its_new_token_and_keeps_the_refresh_token(
+        tmp_path, network):
+    """Quand le point de jeton n'en rend pas d'autre."""
+    job = _renewing(tmp_path, network, body={"access_token": "acces-2"})
+    assert _presented(_build(job)) == "Bearer acces-2"
+    assert job.get_config("refresh_token", "") == "renouvellement-1"
+
+
+def test_a_new_refresh_token_goes_to_the_vault(tmp_path, network):
+    job = _renewing(tmp_path, network,
+                    body={"access_token": "acces-2", "refresh_token": "renouvellement-2"})
+    _build(job)
+    assert job.get_config("refresh_token", "") == "renouvellement-2"
+    assert credentials.recall("refresh_token") == ""
+
+
+def test_a_refresh_token_the_vault_refuses_is_kept_in_memory(tmp_path, network):
+    job = _renewing(tmp_path, network,
+                    body={"access_token": "acces-2", "refresh_token": "renouvellement-2"})
+    credentials.use_store(_FullVault(credentials.store()))
+    _build(job)
+    assert credentials.recall("refresh_token") == "renouvellement-2"
+    assert job.get_config("refresh_token", "") == "renouvellement-2"
+
+
+def test_the_tokens_of_a_renewed_session_are_written_to_no_file(tmp_path, network):
+    job = _renewing(tmp_path, network,
+                    body={"access_token": "acces-2", "refresh_token": "renouvellement-2"})
+    _build(job)
+    written = "".join(path.read_text(errors="replace")
+                      for path in tmp_path.rglob("*") if path.is_file())
+    assert "acces-2" not in written
+    assert "renouvellement-2" not in written
+
+
+def test_the_lifetime_given_with_a_renewed_token_is_not_kept(tmp_path, network, fast_clock):
+    """Un jeton opaque renouvelé reste présenté une heure plus tard, malgré son
+    `expires_in`."""
+    job = _renewing(tmp_path, network, body={"access_token": "acces-opaque", "expires_in": 60})
+    _build(job)
+    fast_clock.sleep(3600)
+    assert _presented(_build(job)) == "Bearer acces-opaque"
+    assert len(network.requests("POST", TOKEN)) == 1
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": 400, "body": {"error": "invalid_grant"}}, {"body": {"token_type": "Bearer"}},
+    {"error": urllib.error.URLError("hors ligne")}],
+    ids=["refused", "without-access-token", "unreachable"])
+def test_a_failed_renewal_erases_nothing(tmp_path, network, answer):
+    """La session expirée n'est plus présentée, mais elle et son jeton de
+    renouvellement restent."""
+    job = _renewing(tmp_path, network, **answer)
+    expired = job.get_config("access_token", "")
+    assert _presented(_build(job)) is None
+    assert job.get_config("access_token", "") == expired
+    assert job.get_config("refresh_token", "") == "renouvellement-1"
+
+
+def test_a_failed_renewal_is_tried_twice_for_one_request(tmp_path, network):
+    """Une fois pour la requête de chat, une fois pour la liste des modèles."""
+    job = _renewing(tmp_path, network, status=400, body={"error": "invalid_grant"})
+    _build(job)
+    assert len(network.requests("POST", TOKEN)) == 2
