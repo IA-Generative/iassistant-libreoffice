@@ -7,16 +7,22 @@ import time
 import pytest
 
 from src.mirai import credentials
+from src.mirai.core.llm_client import LLMClient
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.dm_responses import dm_response
-from tests.stubs.uno_stubs import make_job, seed_user_config
+from tests.stubs.uno_stubs import make_job, make_jwt, seed_user_config
 
 DM = "https://dm-a.example"
 CONFIG = "/config/config.json"
 LLM = "https://ia.example/v1"
+TOKEN = "https://sso.example/realms/mirai/protocol/openid-connect/token"
+EMAIL = "agent@ministere.example"
 LATER = 4102444800
 PAIR = {"relay_client_id": "client-1", "relay_client_key": "cle-1", "relay_dm_base": DM,
         "relay_key_expires_at": LATER}
+MESSAGES = [{"role": "user", "content": "bonjour"}]
+STREAM = (b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+          b'data: [DONE]\n\n')
 
 
 @pytest.fixture(autouse=True)
@@ -49,11 +55,27 @@ def _warm(job):
 
 def _build(job):
     """La requête de chat que le moteur enverrait."""
-    return MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    return MainJobShell(job).build_chat_request(MESSAGES)
 
 
 def _presented(request, name="Authorization"):
     return {key.lower(): value for key, value in request.header_items()}.get(name.lower())
+
+
+def _step(job):
+    """Un aller du moteur vers l'IA, sur le faux réseau."""
+    return LLMClient(MainJobShell(job)).step(MESSAGES)
+
+
+def _chats(network):
+    """L'en-tête `Authorization` de chaque requête de chat partie, dans l'ordre."""
+    return [sent.header("Authorization")
+            for sent in network.requests("POST", "/chat/completions")]
+
+
+def _session(expires_in=3600):
+    """Le jeton d'accès d'une session ouverte, valable encore `expires_in` secondes."""
+    return make_jwt({"email": EMAIL, "exp": int(time.time()) + expires_in})
 
 
 @pytest.mark.parametrize("served, presented", [
@@ -134,3 +156,87 @@ def test_reading_the_token_asks_the_configuration_when_none_is_held(tmp_path, ne
     _job(tmp_path, background_refresh=True).get_config("llm_api_tokens", "")
     network.settle()
     assert len(network.requests("GET", CONFIG)) == 1
+
+
+@pytest.mark.parametrize("served, session_presented", [
+    (_answer(llmToken="jeton-expire", llmTokenExpiresAt=1), False), (_answer(), True)],
+    ids=["proxy", "direct"])
+def test_without_a_token_the_proxy_of_the_device_management_gets_no_session(
+        tmp_path, network, served, session_presented):
+    """Le proxy du Device Management, que signale la clé `llmToken` de la réponse, ne
+    reçoit pas le jeton de la session ; la requête part quand même, sans en-tête."""
+    network.on("GET", CONFIG, served)
+    network.on("POST", "/chat/completions", STREAM)
+    session = _session()
+    job = _job(tmp_path, access_token=session)
+    _warm(job)
+    assert _step(job).text == "ok"
+    assert _chats(network) == ["Bearer " + session if session_presented else None]
+
+
+@pytest.mark.parametrize("llm, proxy", [
+    (DM + "/llm/v1", True), ("https://dm-a.example.autre.example/llm/v1", True),
+    ("https://ia.example/llm/v1", False), (DM + "/v1", False)],
+    ids=["under-the-device-management", "other-host-with-the-same-start", "other-host",
+         "other-path"])
+def test_an_address_in_llm_v1_under_the_device_management_is_its_proxy(
+        tmp_path, network, llm, proxy):
+    """L'adresse de l'IA est comparée à celle du Device Management comme un texte
+    qui commence pareil."""
+    network.on("GET", CONFIG, {"config": {}})
+    session = _session()
+    request = _build(_job(tmp_path, llm_base_urls=llm, access_token=session))
+    assert _presented(request) == (None if proxy else "Bearer " + session)
+
+
+def test_without_a_device_management_no_session_token_is_presented(tmp_path, network):
+    request = _build(_job(tmp_path, enabled=False, access_token=_session()))
+    assert _presented(request) is None
+    assert network.requests("GET", CONFIG) == []
+
+
+def test_in_front_of_the_proxy_an_expired_token_lets_the_key_of_the_user_through(
+        tmp_path, network):
+    network.on("GET", CONFIG, _answer(llmToken="jeton-expire", llmTokenExpiresAt=1))
+    job = _job(tmp_path, llm_api_tokens="cle-utilisateur")
+    _warm(job)
+    assert _presented(_build(job)) == "Bearer cle-utilisateur"
+
+
+@pytest.mark.parametrize("expires_in, renewed", [(120, False), (30, True), (-60, True)])
+def test_a_session_is_renewed_once_it_expires_within_a_minute(
+        tmp_path, network, expires_in, renewed):
+    network.on("GET", CONFIG, dm_response("keycloak"))
+    network.on("POST", TOKEN, {"access_token": "acces-renouvele"})
+    session = _session(expires_in)
+    job = _job(tmp_path, access_token=session, refresh_token="renouvellement-1")
+    assert _presented(_build(job)) == "Bearer " + ("acces-renouvele" if renewed else session)
+
+
+@pytest.mark.parametrize("session", [
+    make_jwt({"email": EMAIL}), make_jwt({"email": EMAIL, "exp": "demain"}), "jeton-opaque"],
+    ids=["without-exp", "exp-not-a-number", "not-a-jwt"])
+def test_a_session_without_a_readable_expiry_is_never_renewed(tmp_path, network, session):
+    network.on("GET", CONFIG, dm_response("keycloak"))
+    job = _job(tmp_path, access_token=session, refresh_token="renouvellement-1")
+    assert _presented(_build(job)) == "Bearer " + session
+    assert network.requests("POST", TOKEN) == []
+
+
+def test_a_session_whose_content_is_not_an_object_stops_the_request_before_it_leaves(
+        tmp_path, network):
+    """Le moteur rapporte une panne réseau."""
+    network.on("GET", CONFIG, dm_response("keycloak"))
+    job = _job(tmp_path, access_token=make_jwt([1]))
+    assert _step(job).error == "network_error"
+    assert network.requests("POST", "/chat/completions") == []
+
+
+def test_the_token_of_the_device_management_expires_only_by_the_date_given_with_it(
+        tmp_path, network):
+    """Le jeton n'est pas lu : une échéance qu'il porterait ne compte pas."""
+    token = make_jwt({"exp": int(time.time()) - 3600})
+    network.on("GET", CONFIG, _answer(llmToken=token))
+    job = _job(tmp_path)
+    _warm(job)
+    assert _presented(_build(job)) == "Bearer " + token
