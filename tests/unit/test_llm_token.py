@@ -3,10 +3,12 @@ quand il expire, comment la session se renouvelle et ce que fait une requête
 refusée (401)."""
 
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
 from src.mirai import credentials
+from src.mirai.calc_prompt_function import PromptFunction
 from src.mirai.core.llm_client import LLMClient
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.dm_responses import dm_response
@@ -71,6 +73,14 @@ def _chats(network):
     """L'en-tête `Authorization` de chaque requête de chat partie, dans l'ordre."""
     return [sent.header("Authorization")
             for sent in network.requests("POST", "/chat/completions")]
+
+
+def _addin(config_dir):
+    """L'add-in =PROMPT() d'un LibreOffice dont le profil est `config_dir`."""
+    ctx = MagicMock()
+    ctx.getServiceManager.return_value.createInstanceWithContext.return_value.UserConfig = (
+        str(config_dir))
+    return PromptFunction(ctx)
 
 
 def _session(expires_in=3600):
@@ -240,3 +250,47 @@ def test_the_token_of_the_device_management_expires_only_by_the_date_given_with_
     job = _job(tmp_path)
     _warm(job)
     assert _presented(_build(job)) == "Bearer " + token
+
+
+@pytest.mark.parametrize("settings, name, value", [
+    ({}, "Authorization", "Bearer jeton-du-dm"),
+    ({"authHeaderName": "X-Api-Key"}, "X-Api-Key", "Bearer jeton-du-dm"),
+    ({"authHeaderName": "  "}, "Authorization", "Bearer jeton-du-dm"),
+    ({"authHeaderPrefix": "Token"}, "Authorization", "Token jeton-du-dm"),
+    ({"authHeaderPrefix": "Token "}, "Authorization", "Token jeton-du-dm"),
+    ({"authHeaderPrefix": ""}, "Authorization", "Bearer jeton-du-dm"),
+    ({"authHeaderPrefix": "   "}, "Authorization", "Bearer jeton-du-dm"),
+], ids=["default", "name", "blank-name", "prefix", "prefix-ending-in-a-space", "empty-prefix",
+        "blank-prefix"])
+def test_the_token_goes_under_the_configured_header_and_prefix(
+        tmp_path, network, settings, name, value):
+    """Sur la requête de chat comme sur la liste des modèles. Une espace sépare
+    toujours le préfixe du jeton, et un préfixe vide ou blanc devient `Bearer`."""
+    job = _job(tmp_path, **settings)
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+    assert _presented(_build(job), name) == value
+    [models] = network.requests("GET", "/models")
+    assert models.header(name) == value
+
+
+def test_the_header_of_the_device_management_wins_over_the_one_of_the_workstation(
+        tmp_path, network):
+    network.on("GET", CONFIG, _answer(llmToken="jeton-du-dm", authHeaderName="X-Dm-Key",
+                                      authHeaderPrefix="Dm"))
+    job = _job(tmp_path, authHeaderName="X-Poste-Key", authHeaderPrefix="Poste")
+    _warm(job)
+    request = _build(job)
+    assert _presented(request, "X-Dm-Key") == "Dm jeton-du-dm"
+    assert _presented(request, "X-Poste-Key") is None
+
+
+@pytest.mark.parametrize("prefix, prompt", [
+    ("   ", "cle-utilisateur"), ("", "Bearer cle-utilisateur")], ids=["blank", "empty"])
+def test_prompt_sends_the_bare_key_under_a_blank_prefix(tmp_path, network, prefix, prompt):
+    """L'assistant, lui, garde `Bearer`."""
+    network.on("POST", "/chat/completions",
+               {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    job = _job(tmp_path, llm_api_tokens="cle-utilisateur", authHeaderPrefix=prefix)
+    assert _addin(tmp_path).prompt("bonjour") == "ok"
+    assert _chats(network) == [prompt]
+    assert _presented(_build(job)) == "Bearer cle-utilisateur"
