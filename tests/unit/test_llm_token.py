@@ -455,6 +455,17 @@ def test_a_key_of_the_user_counts_as_a_recovered_token(tmp_path, network):
     assert network.requests("POST", "/enroll") == []
 
 
+def test_a_refused_token_the_configuration_gives_again_counts_as_recovered(tmp_path, network):
+    """Le poste sans paire ne s'enrôle pas et la requête repart avec le même jeton."""
+    network.on("GET", CONFIG, _answer(llmToken="jeton-refuse"))
+    _llm(network, 401)
+    job = _job(tmp_path, paired=False, access_token=_session())
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-refuse")
+    assert _step(job).error == "http_401"
+    assert _chats(network) == ["Bearer jeton-refuse"] * 2
+    assert network.requests("POST", "/enroll") == []
+
+
 @pytest.mark.parametrize("later, same_instance, recovered", [
     (29, True, False), (31, True, True), (0, False, True)],
     ids=["same-instance-within-30-s", "same-instance-after-30-s", "other-instance"])
