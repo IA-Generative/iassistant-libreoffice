@@ -18,6 +18,7 @@ from tests.stubs.dm_responses import dm_response
 from tests.stubs.uno_stubs import make_job, make_jwt, seed_user_config
 
 DM = "https://dm-a.example"
+SECOND_DM = "https://dm-b.example"
 CONFIG = "/config/config.json"
 LLM = "https://ia.example/v1"
 CHAT = LLM + "/chat/completions"
@@ -144,13 +145,17 @@ def test_a_token_under_six_characters_is_presented_only_from_the_config_section(
     assert _presented(_build(job)) == presented
 
 
+@pytest.mark.parametrize("section", ["config", "settings"])
 @pytest.mark.parametrize("expires_in, presented, asked_again", [
     (3600, "Bearer jeton-du-dm", False), (120, "Bearer jeton-du-dm", False), (30, None, True)],
     ids=["valid", "two-minutes-left", "within-a-minute"])
 def test_a_token_of_the_answer_that_expires_within_a_minute_asks_the_configuration_again(
-        tmp_path, network, expires_in, presented, asked_again):
-    network.on("GET", CONFIG, _answer(llm_api_tokens="jeton-du-dm",
-                                      llmTokenExpiresAt=int(time.time()) + expires_in))
+        tmp_path, network, section, expires_in, presented, asked_again):
+    """Sous `config`, la réponse remplit aussi la mémoire ; ailleurs, la réponse seule
+    décide."""
+    network.on("GET", CONFIG, {section: {
+        "llm_base_urls": LLM, "llm_api_tokens": "jeton-du-dm",
+        "llmTokenExpiresAt": int(time.time()) + expires_in}})
     job = _job(tmp_path, background_refresh=True)
     _warm(job)
     request = _build(job)
@@ -210,6 +215,22 @@ def test_an_address_in_llm_v1_under_the_device_management_is_its_proxy(
     session = _session()
     request = _build(_job(tmp_path, llm_base_urls=llm, access_token=session))
     assert _presented(request) == (None if proxy else "Bearer " + session)
+
+
+@pytest.mark.parametrize("llm, proxy", [
+    (SECOND_DM + "/llm/v1", True), (DM + "/llm/v1", False)],
+    ids=["under-the-device-management-in-use", "under-the-first-one-configured"])
+def test_after_a_failover_the_proxy_is_the_one_of_the_device_management_in_use(
+        tmp_path, network, llm, proxy):
+    """Le premier Device Management configuré ne répond pas, le second sert la
+    configuration."""
+    network.on("GET", DM + CONFIG, status=503)
+    network.on("GET", SECOND_DM + CONFIG, {"config": {}})
+    session = _session()
+    job = _job(tmp_path, bootstrap_urls=[DM, SECOND_DM], relay_dm_base=SECOND_DM,
+               llm_base_urls=llm, access_token=session)
+    _warm(job)
+    assert _presented(_build(job)) == (None if proxy else "Bearer " + session)
 
 
 def test_without_a_device_management_no_session_token_is_presented(tmp_path, network):
