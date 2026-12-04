@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.mirai import credentials
+from src.mirai import credentials, entrypoint, local_config
 from src.mirai.calc_prompt_function import PromptFunction
 from src.mirai.core import orchestrator
 from src.mirai.core.llm_client import LLMClient
@@ -400,7 +400,7 @@ def test_a_failed_renewal_erases_nothing(tmp_path, network, answer):
 def test_a_failed_renewal_neither_asks_the_user_nor_opens_the_browser(tmp_path, network):
     """Sur un poste déjà enrôlé, la requête part sans session et sans rien afficher."""
     job = _renewing(tmp_path, network, REFUSED_RENEWAL, enrolled=True)
-    # make_job répond à chaque service UNO par le même objet : c'est aussi la boîte à outils.
+    # make_job rend le même objet pour tout createInstanceWithContext : la boîte à outils aussi.
     toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
     with patch("webbrowser.open", return_value=True) as browser:
         assert _presented(_build(job)) is None
@@ -506,6 +506,21 @@ def test_a_refusal_is_recovered_at_most_once_in_thirty_seconds_per_instance(
     assert (len(network.requests("GET", CONFIG)) > asked) is recovered
 
 
+class _ShiftedClock:
+    """Module `time` vu par la coquille, en avance de `ahead` secondes. Ses attentes
+    restent réelles : le travail de fond attend vraiment la fin de la récupération
+    de /config, au lieu de voir son échéance passer d'un coup."""
+
+    def __init__(self):
+        self.ahead = 0.0
+
+    def time(self):
+        return time.time() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def _notified(tmp_path, network, notice, **settings):
     """Un poste à la session ouverte et à la paire valide, dont la reprise reçoit une
     réponse /config portant `notice` sous `config`."""
@@ -533,15 +548,15 @@ def test_without_a_device_management_the_sign_of_a_missing_pair_is_ignored(tmp_p
 
 
 @pytest.mark.parametrize("later, same_instance, enrollments", [
-    (880, True, 1), (901, True, 2), (31, False, 2)],
+    (899, True, 1), (901, True, 2), (31, False, 2)],
     ids=["same-instance-within-15-min", "same-instance-after-15-min", "other-instance"])
 def test_the_background_enrollment_waits_fifteen_minutes_per_instance(
-        tmp_path, network, fast_clock, later, same_instance, enrollments):
-    """Le travail de fond peut avancer l'horloge de 15 s en attendant la fin de la
-    récupération de /config : après 880 s, la reprise suivante tombe encore avant les
-    quinze minutes."""
+        tmp_path, network, monkeypatch, later, same_instance, enrollments):
+    clock = _ShiftedClock()
+    monkeypatch.setattr(entrypoint, "time", clock)
+    monkeypatch.setattr(local_config, "time", clock)
     job = _notified(tmp_path, network, {"_auth_notice": "relay-missing", "llmToken": ""})
-    fast_clock.sleep(later)
+    clock.ahead += later
     _warm(job if same_instance else make_job(config_dir=str(tmp_path)))
     network.settle()
     assert len(network.requests("POST", "/enroll")) == enrollments
