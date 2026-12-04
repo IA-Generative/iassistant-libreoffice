@@ -550,6 +550,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         "_schedule_native_feed_check",
         "_schedule_feed_rewrite",
         "_schedule_enrollment_check",
+        "_schedule_session_keepalive",
     )
     runtime = property(lambda self: _shell_runtime.get())
     _EXTENSION_MANAGER = "/singletons/com.sun.star.deployment.ExtensionManager"
@@ -667,6 +668,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             self._schedule_enrollment_check()
         except Exception as e:
             log_to_file(f"Failed to schedule enrollment check: {str(e)}")
+        self._schedule_session_keepalive()
 
     def _log(self, message):
         log_to_file(message)
@@ -3276,46 +3278,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         return auth_endpoint, token_endpoint
 
     def _request_token(self, token_endpoint, data):
-        if not token_endpoint:
-            return None
-        try:
-            log_to_file(
-                "Keycloak token request: "
-                f"url={token_endpoint} "
-                f"grant_type={data.get('grant_type','')} "
-                f"client_id={data.get('client_id','')} "
-                f"redirect_uri={data.get('redirect_uri','')}"
-            )
-            encoded = urllib.parse.urlencode(data).encode("utf-8")
-
-            # WAF-safe mode: if token_endpoint is the /auth/token proxy,
-            # wrap the form payload in a JSON envelope with base64 encoding.
-            # This avoids the WAF blocking POST to URLs containing
-            # /openid-connect/token.
-            if token_endpoint.rstrip("/").endswith("/auth/token"):
-                envelope = json.dumps({
-                    "p": base64.b64encode(encoded).decode("ascii")
-                }).encode("utf-8")
-                request = urllib.request.Request(
-                    token_endpoint,
-                    data=envelope,
-                    headers=_with_user_agent({"Content-Type": "application/json"})
-                )
-                log_to_file("Using WAF-safe /auth/token envelope")
-            else:
-                request = urllib.request.Request(
-                    token_endpoint,
-                    data=encoded,
-                    headers=_with_user_agent({"Content-Type": "application/x-www-form-urlencoded"})
-                )
-
-            with self._urlopen(request, context=self.get_ssl_context(),
-                              timeout=token_refresh.TOKEN_TIMEOUT_SECONDS) as response:
-                payload = response.read().decode("utf-8")
-            return json.loads(payload)
-        except Exception as e:
-            log_to_file(f"Token request failed: {str(e)}")
-            return None
+        return token_refresh.request_token(
+            lambda request: self._urlopen(request, context=self.get_ssl_context(),
+                                          timeout=token_refresh.TOKEN_TIMEOUT_SECONDS),
+            token_endpoint, data, _with_user_agent, log_to_file)
 
     def _store_tokens(self, token_response):
         if not isinstance(token_response, dict):
@@ -3834,7 +3800,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             return access_token
         return None
 
-    def _ensure_access_token(self, config_data, interactive=True):
+    def _ensure_access_token(self, config_data, interactive=True, force=False):
         def stored_token():
             token = str(self._get_config_from_file("access_token", "")).strip()
             return token if token and not self._token_is_expired(token) else ""
@@ -3851,10 +3817,17 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             if isinstance(token_response, dict) and token_response.get("access_token"):
                 self._store_tokens(token_response)
                 return token_response.get("access_token")
+            if token_refresh.session_ended(token_response):
+                # Un jeton refusé pour de bon n'est pas rejoué : ni à la
+                # prochaine action, ni par le fil qui garde la session en vie.
+                self.set_config("refresh_token", "")
+                log_to_file("SSO session ended: refresh token dropped, sign-in required")
             return None
 
-        access_token = stored_token() or token_refresh.refresh_once(
-            self.runtime.token_refresh_lock, stored_token, refresh)
+        # `force` : échanger même si le jeton d'accès est encore valide.
+        current = (lambda: "") if force else stored_token
+        access_token = current() or token_refresh.refresh_once(
+            self.runtime.token_refresh_lock, current, refresh)
         if access_token:
             return access_token
         if not interactive:
@@ -3878,6 +3851,21 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
 
         log_to_file("Authentication aborted: no token obtained from browser SSO flow")
         return None
+
+    def _schedule_session_keepalive(self):
+        """Garde la session SSO en vie tant que LibreOffice est ouvert : un fil
+        par processus (token_refresh.start_keepalive). Sans session, il ne fait
+        rien ; le client SSO vient du dernier instantané du DM, sans réseau."""
+        if self.runtime.session_keepalive_started:
+            return
+        self.runtime.session_keepalive_started = True
+
+        def renew():
+            if self._get_config_from_file("refresh_token", ""):
+                config_data = self._local_config().snapshot().get("config_data") or {}
+                self._ensure_access_token(config_data, interactive=False, force=True)
+
+        token_refresh.start_keepalive(renew, log_to_file)
 
     def _ensure_device_management_state_async(self):
         def _worker():

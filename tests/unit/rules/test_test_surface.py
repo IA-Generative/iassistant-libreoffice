@@ -43,7 +43,9 @@ PRIVATE_MEMBERS_BUDGET = {
     "tests/unit/test_telemetry_defaults.py": 1,
     # +2 : _ensure_access_token et _request_token, le seul endroit où se voit
     # qu'un renouvellement concurrent n'échange le jeton qu'une fois.
-    "tests/unit/test_token_logic.py": 6,
+    # +2 : le renouvellement forcé et l'abandon d'un jeton refusé se jouent
+    # entre le coffre et _ensure_access_token.
+    "tests/unit/test_token_logic.py": 8,
     "tests/unit/test_uninstall_wipe.py": 4,
     "tests/unit/test_update_blocked.py": 14,
     "tests/unit/test_update_features.py": 15,

@@ -137,3 +137,43 @@ def test_the_shell_exchanges_the_refresh_token_once_for_concurrent_callers():
         assert job.get_config("refresh_token", "") == "rt-2"
     finally:
         shutil.rmtree(config_dir, ignore_errors=True)
+
+
+def _job_with_session(config_dir, access_expires_in):
+    job = make_job(config_dir=config_dir)
+    seed_user_config(config_dir, {
+        "access_token": make_jwt({"exp": int(time.time()) + access_expires_in}),
+        "refresh_token": "rt-1",
+        "keycloakTokenEndpoint": "https://dm.example.test/auth/token",
+    })
+    return job
+
+
+def test_a_forced_renewal_exchanges_the_refresh_token_while_the_access_token_is_valid():
+    config_dir = tempfile.mkdtemp()
+    try:
+        job = _job_with_session(config_dir, access_expires_in=600)
+        renewed = {"access_token": make_jwt({"exp": int(time.time()) + 900}),
+                   "refresh_token": "rt-2"}
+        with patch.object(job, "_request_token", return_value=renewed) as exchange:
+            job._ensure_access_token({}, interactive=False)
+            assert exchange.call_count == 0
+            token = job._ensure_access_token({}, interactive=False, force=True)
+        assert token == renewed["access_token"]
+        assert job.get_config("refresh_token", "") == "rt-2"
+    finally:
+        shutil.rmtree(config_dir, ignore_errors=True)
+
+
+def test_a_refresh_token_the_sso_declares_dead_is_not_sent_again():
+    config_dir = tempfile.mkdtemp()
+    try:
+        job = _job_with_session(config_dir, access_expires_in=-10)
+        refused = {"error": "invalid_grant", "error_description": "Token is not active"}
+        with patch.object(job, "_request_token", return_value=refused) as exchange:
+            assert job._ensure_access_token({}, interactive=False) is None
+            assert job._ensure_access_token({}, interactive=False) is None
+        assert exchange.call_count == 1
+        assert job.get_config("refresh_token", "") == ""
+    finally:
+        shutil.rmtree(config_dir, ignore_errors=True)
