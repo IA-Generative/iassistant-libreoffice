@@ -17,9 +17,6 @@ try:
 except Exception:
     _EXT_MGR_SINGLETON = None
 
-# Extension identifier (matches oxt/description.xml <identifier>).
-_EXTENSION_IDENTIFIER = "fr.gouv.interieur.mirai"
-
 # Mise à jour : refus mémorisé, seconde lecture du registre au démarrage,
 # fermeture de LibreOffice après l'installation.
 _UPDATE_POSTPONE_SECONDS = 24 * 3600
@@ -146,7 +143,7 @@ import platform
 import shutil
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import credentials, local_config, log_setup
+from . import credentials, identity, local_config, log_setup
 from .i18n import t as _t
 from .i18n import (
     get_locale as _i18n_get_locale,
@@ -159,6 +156,9 @@ from .shell.settings_result import apply_settings_result
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
 
+
+# Identifiant de l'extension : celui du description.xml installé (voir identity.py).
+_EXTENSION_IDENTIFIER = identity.IDENTIFIER
 
 PLUGIN_NAME = "MIrAI-LibreOffice"
 _DEFAULT_USER_AGENT = PLUGIN_NAME
@@ -5851,6 +5851,6 @@ log_to_file("=== Loading mirai extension module ===")
 g_ImplementationHelper = unohelper.ImplementationHelper()
 g_ImplementationHelper.addImplementation(
     MainJob,  # UNO object class
-    "fr.gouv.interieur.mirai.do",  # implementation name
+    identity.implementation_name("do"),  # implementation name, déclaré par Jobs.xcu et Addons.xcu
     ("com.sun.star.task.JobExecutor", "com.sun.star.task.Job"), )  # implemented services
 log_to_file("=== mirai extension registered successfully ===")
