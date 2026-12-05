@@ -31,7 +31,7 @@ _EXTENSION_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", 
 if _EXTENSION_ROOT not in sys.path:
     sys.path.insert(0, _EXTENSION_ROOT)
 
-from src.mirai import credentials, local_config, log_setup
+from src.mirai import credentials, identity, local_config, log_setup
 
 
 def _log(message: str) -> None:
@@ -301,7 +301,7 @@ class PromptFunction(unohelper.Base):
     The UNO service name matches the node declared in CalcAddIn.xcu.
     """
 
-    IMPLEMENTATION_NAME = "fr.gouv.interieur.mirai.PromptFunction"
+    IMPLEMENTATION_NAME = identity.implementation_name("PromptFunction")
     SUPPORTED_SERVICES = ("com.sun.star.sheet.AddIn",)
 
     def __init__(self, ctx):

@@ -14,6 +14,8 @@ import threading
 import time
 import urllib.parse
 
+from . import identity
+
 # Clés de la réponse /config qui portent un secret. La valeur est vidée avant
 # toute écriture sur disque ; la clé reste, car sa présence est un signal
 # (« llmToken » présent = proxy LLM du DM actif, cf. MainJob._llm_proxy_mode).
@@ -121,7 +123,12 @@ def read_json(path):
         return {}
 
 
-DATA_DIR_NAME = "mirai"
+# Une variante servie sous un autre identifiant a son propre dossier : la retirer
+# n'efface pas les données de l'extension générale.
+DATA_DIR_NAME = "mirai" + identity.STORAGE_SUFFIX
+# L'ancienne disposition (fichiers à la racine du profil) n'a été écrite que par
+# l'extension générale : une variante ne la reprend ni ne l'efface.
+OWNS_LEGACY_LAYOUT = not identity.STORAGE_SUFFIX
 SETTINGS_FILE = "settings.json"
 SNAPSHOT_FILE = "dm_snapshot.json"
 INSTALL_STATE_FILE = "install_state.json"
@@ -311,7 +318,7 @@ class LocalConfig:
         la migration suivante le reprend sans écraser les réglages plus récents.
         Rend les actions effectuées, pour le journal. Rien après un effacement
         (gel) : l'add-in =PROMPT() recréerait sinon le dossier."""
-        if not self.dir or _frozen:
+        if not self.dir or _frozen or not OWNS_LEGACY_LAYOUT:
             return []
         actions = []
         with _migration_lock:
@@ -464,6 +471,8 @@ def wipe(user_config_dir):
     if not user_config_dir:
         return
     shutil.rmtree(data_dir(user_config_dir), ignore_errors=True)
+    if not OWNS_LEGACY_LAYOUT:
+        return
     legacy = os.path.join(user_config_dir, LEGACY_CONFIG_FILE)
     if any(key in read_json(legacy) for key in IDENTITY_KEYS):
         try:

@@ -4,6 +4,7 @@
   "description": "Extension LibreOffice intégrant un assistant IA dans Writer et Calc. Génération, modification, résumé, reformulation, ajustement de longueur, formules IA et analyse de données.",
   "intent": "Assister les rédacteurs dans la production de documents professionnels en intégrant l'IA directement dans LibreOffice.",
   "device_type": "libreoffice",
+  "identity_rewritable": true,
   "category": "productivity",
   "publisher": "DTNUM",
   "visibility": "public",

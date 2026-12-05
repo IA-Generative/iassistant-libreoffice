@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 
+from . import identity
+
 DM_LLM_TOKEN = "dm_llm_token"
 DM_TELEMETRY_KEY = "dm_telemetry_key"
 
@@ -105,7 +107,8 @@ def remember_dm_tokens(settings):
                  settings.get("telemetryKeyExpiresAt"))
 
 
-SERVICE = "MIrAI-LibreOffice"
+# Entrée du coffre propre à l'identifiant : une variante ne partage pas les secrets.
+SERVICE = "MIrAI-LibreOffice" + identity.STORAGE_SUFFIX
 STORED_KEYS = ("relay_client_id", "relay_client_key", "relay_key_expires_at",
                "relay_dm_base", "refresh_token", "proxy_password", "llm_api_tokens")
 # Émis par un DM : liés à l'empreinte du transport (LocalConfig.transport_scope).
