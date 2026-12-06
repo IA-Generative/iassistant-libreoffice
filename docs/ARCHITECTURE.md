@@ -364,7 +364,9 @@ chaque `POST /enroll`.
   l'add-in `=PROMPT()` sous le même nom de module.
 - `log_setup.py` : journal `mirai/mirai.log`, rotation 1 Mo × 1. Ni jeton, ni réponse `/config`
   brute du DM, ni corps de requête envoyé au modèle, ni texte du document (les lignes `[journal]`
-  n'y portent que la taille des extraits, affichés dans l'onglet « Actions »).
+  n'y portent que la taille des extraits, affichés dans l'onglet « Actions »). Porte aussi le
+  User-Agent commun à tous les appels HTTP de l'extension et le masquage des en-têtes sensibles
+  (Authorization, clés d'API, relais, proxy) avant qu'ils n'atteignent le journal.
 
 ## Ajouter un tool en 5 étapes
 
