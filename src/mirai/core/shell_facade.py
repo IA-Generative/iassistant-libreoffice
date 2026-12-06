@@ -1,13 +1,16 @@
 """Façade coquille → moteur.
 
 Seul module autorisé à connaître l'objet MainJob (par duck-typing, sans
-import). Le moteur (registry, orchestrateur, LLM, UI) ne voit que
-ShellServices : transport HTTP authentifié, config, télémétrie, journal.
+import). Le moteur (registry, orchestrateur, LLM, UI) ne voit que le contrat
+ShellServices : configuration et liens, dossier de données et garde
+d'écriture, transport HTTP authentifié, compte rendu des erreurs de l'IA,
+télémétrie, journal, boîtes de message et contexte UNO.
 Invariant : aucune logique métier ici — uniquement de l'adaptation.
 """
 
 import json
 import urllib.request
+from typing import Protocol
 
 from .links import find_link
 
@@ -32,8 +35,73 @@ def clamp_max_tokens(model, max_tokens):
     return max_tokens
 
 
+class ShellServices(Protocol):
+    """Ce que le moteur et la palette demandent à la coquille.
+
+    MainJobShell le remplit au-dessus du MainJob, FakeShell
+    (tests/stubs/fake_shell.py) dans les tests. Tous deux offrent ces membres,
+    avec ces paramètres, et aucune autre méthode publique :
+    tests/unit/rules/test_shell_contract.py le vérifie.
+    """
+
+    def get_config(self, key, default=None):
+        ...
+
+    def set_config(self, key, value):
+        ...
+
+    def data_dir(self):
+        """Dossier des fichiers de l'utilisateur, dont la conversation."""
+
+    def can_write(self):
+        """Faux une fois l'extension désinstallée : plus rien ne doit s'écrire."""
+
+    def get_link(self, link_id):
+        """Lien distribué par le DM pour ce rôle ({label, url, hint?, hintUrl?}) ou None."""
+
+    def open_link(self, url):
+        ...
+
+    def build_chat_request(self, messages, max_tokens=2000, extra_body=None):
+        """Requête chat/completions authentifiée, à ouvrir par urlopen."""
+
+    def recover_llm_auth(self):
+        """Vrai si un credential LLM valide est restauré après un 401.
+
+        Bloquant : à n'appeler que depuis le thread réseau.
+        """
+
+    def urlopen(self, request, timeout=None):
+        ...
+
+    def request_timeout(self):
+        """Délai d'une requête à l'IA, en secondes."""
+
+    def report_llm_error(self, status_code, body, headers=None):
+        """Rend (code d'erreur, délai avant de réessayer ou None)."""
+
+    def report_llm_network_error(self, reason):
+        ...
+
+    def telemetry(self, span_name, attributes=None):
+        """Compteurs, statuts, durées et noms de tools ; jamais de contenu."""
+
+    def log(self, message):
+        ...
+
+    def show_message(self, title, message):
+        """Affiche une boîte de message avant de rendre la main."""
+
+    @property
+    def uno_ctx(self):
+        """Contexte UNO de LibreOffice."""
+
+    def toolkit(self):
+        ...
+
+
 class MainJobShell:
-    """Adaptateur concret au-dessus d'une instance MainJob (duck-typée)."""
+    """ShellServices au-dessus d'une instance MainJob (duck-typée)."""
 
     def __init__(self, job):
         self._job = job
