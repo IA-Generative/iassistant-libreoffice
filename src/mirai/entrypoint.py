@@ -147,10 +147,8 @@ import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import credentials, local_config, log_setup
 from .log_setup import curl_headers_for_log as _curl_headers_for_log
-from .log_setup import log_to_file, set_user_agent
+from .log_setup import get_user_agent, log_to_file, set_user_agent
 from .log_setup import with_user_agent as _with_user_agent
-# Les tests importent encore ces noms d'ici.
-from .log_setup import PLUGIN_NAME, build_user_agent, get_user_agent  # noqa: F401
 from .i18n import t as _t
 from .i18n import (
     get_locale as _i18n_get_locale,

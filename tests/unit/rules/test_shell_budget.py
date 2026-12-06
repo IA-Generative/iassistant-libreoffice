@@ -16,7 +16,7 @@ _ENTRYPOINT = os.path.abspath(os.path.join(
     os.path.dirname(__file__), "..", "..", "..", "src", "mirai", "entrypoint.py"))
 
 BUDGET = {
-    "lines": 5807,
+    "lines": 5805,
     "mainjob_methods": 117,
     "class_state_attributes": 0,
     "threads_and_timers": 11,
