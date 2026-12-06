@@ -31,9 +31,7 @@ UNO_IMPORTS_IN_FUNCTIONS = {
     ("calc_prompt_function", "_user_config_path"): "appelée par LibreOffice sur le thread principal",
 }
 # Accès directs au MainJob depuis le moteur ou la palette, hors de la façade.
-FACADE_BYPASS = {
-    "core/entry.py": {"_show_message", "ctx"},
-}
+FACADE_BYPASS = {}
 
 
 def _modules():

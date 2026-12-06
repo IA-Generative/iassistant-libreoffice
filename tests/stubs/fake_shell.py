@@ -107,6 +107,8 @@ class FakeShell:
         self.llm_errors = []         # (status, body)
         self.logs = []
         self.opened_urls = []        # URL ouvertes dans le navigateur
+        self.message_boxes = []      # (titre, texte) des boîtes affichées
+        self.uno_ctx = MagicMock()
         self._config_dir = config_dir
         self.recover_auth_calls = 0
         self._recover_auth_result = recover_auth_result
@@ -173,5 +175,8 @@ class FakeShell:
         self.logs.append(str(message))
 
     # UNO
+    def show_message(self, title, message):
+        self.message_boxes.append((title, message))
+
     def toolkit(self):
         return MagicMock()
