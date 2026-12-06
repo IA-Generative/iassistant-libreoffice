@@ -47,6 +47,9 @@ class MainJobShell:
     def data_dir(self):
         return self._job._data_dir()
 
+    def can_write(self):
+        return not self._job._local_config().is_frozen()
+
     def get_link(self, link_id):
         """Lien distribué par le DM pour ce rôle ({label, url, hint?, hintUrl?}) ou None."""
         return find_link(self.get_config("links", []), link_id)

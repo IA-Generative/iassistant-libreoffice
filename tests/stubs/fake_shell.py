@@ -109,6 +109,7 @@ class FakeShell:
         self.opened_urls = []        # URL ouvertes dans le navigateur
         self.message_boxes = []      # (titre, texte) des boîtes affichées
         self.uno_ctx = MagicMock()
+        self.writes_allowed = True
         self._config_dir = config_dir
         self.recover_auth_calls = 0
         self._recover_auth_result = recover_auth_result
@@ -122,6 +123,9 @@ class FakeShell:
 
     def data_dir(self):
         return self._config_dir
+
+    def can_write(self):
+        return self.writes_allowed
 
     def get_link(self, link_id):
         from src.mirai.core.links import find_link

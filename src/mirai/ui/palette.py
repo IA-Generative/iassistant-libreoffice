@@ -536,7 +536,7 @@ class AssistantPalette:
         self._laying_out = False       # garde anti-réentrance (_layout → setPosSize)
         self._window_closer = None
         self.registry = register_all(ToolRegistry())
-        self.conversation = ConversationStore(shell.data_dir())
+        self.conversation = ConversationStore(shell.data_dir(), can_write=shell.can_write)
         self.dialog = None
         self._models = {}
         self._handlers = []                 # garde les listeners vivants (GC)
