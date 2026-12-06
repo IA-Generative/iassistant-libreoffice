@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import urllib.error
 from unittest.mock import MagicMock, patch
 
@@ -27,18 +28,17 @@ def _http_error(status, body=ECHO):
                                   io.BytesIO(body.encode("utf-8")))
 
 
-def _entrypoint_log(action):
-    lines = []
-    with patch("src.mirai.entrypoint.log_to_file", side_effect=lines.append):
+def _logged(caplog, action):
+    with caplog.at_level(logging.INFO):
         action()
-    return [str(line) for line in lines]
+    return caplog.messages
 
 
 def _leaks(lines):
     return [line for line in lines if SECRET in line or DOCUMENT in line]
 
 
-def test_dm_response_is_not_logged(tmp_path):
+def test_dm_response_is_not_logged(tmp_path, caplog):
     job = make_job(config_dir=str(tmp_path))
     job._failover_ordered_urls = lambda: ["https://dm.example"]
     payload = json.dumps({"config": {
@@ -46,19 +46,17 @@ def test_dm_response_is_not_logged(tmp_path):
         "telemetryKey": SECRET, "llm_base_urls": "https://dm.example/llm/v1",
     }}).encode("utf-8")
     job._urlopen = MagicMock(return_value=http_response(payload))
-    lines = []
-    with patch("src.mirai.entrypoint.log_to_file", side_effect=lines.append):
-        job._fetch_config(force=True)
+    lines = _logged(caplog, lambda: job._fetch_config(force=True))
     assert lines
-    assert [line for line in lines if SECRET in str(line)] == []
+    assert [line for line in lines if SECRET in line] == []
 
 
-def test_llm_request_logs_neither_the_document_nor_the_token(tmp_path):
+def test_llm_request_logs_neither_the_document_nor_the_token(tmp_path, caplog):
     job = make_job(config_dir=str(tmp_path))
     job.set_config("llm_base_urls", "https://llm.example/v1")
     job.set_config("llm_api_tokens", SECRET)
     job._urlopen = MagicMock(return_value=http_response({"data": [{"id": "model-a"}]}))
-    lines = _entrypoint_log(lambda: job.make_chat_request(
+    lines = _logged(caplog, lambda: job.make_chat_request(
         [{"role": "system", "content": "Consigne"}, {"role": "user", "content": DOCUMENT}],
         max_tokens=100))
     assert [line for line in lines if line.startswith("Models fetch curl")]
@@ -77,11 +75,11 @@ def test_journal_detail_shows_in_actions_tab_but_only_size_is_logged(palette_mod
     assert any("Titre conservé" in line and "car.)" in line for line in lines)
 
 
-def test_dm_error_body_is_not_logged(tmp_path):
+def test_dm_error_body_is_not_logged(tmp_path, caplog):
     job = make_job(config_dir=str(tmp_path))
     job._failover_ordered_urls = lambda: ["https://dm.example"]
     job._urlopen = MagicMock(side_effect=_http_error(500))
-    lines = _entrypoint_log(lambda: job._fetch_config(force=True))
+    lines = _logged(caplog, lambda: job._fetch_config(force=True))
     assert any("HTTP 500" in line for line in lines)
     assert _leaks(lines) == []
 
@@ -101,15 +99,15 @@ def _enrolling_job(tmp_path, email="a@b.c"):
     return job
 
 
-def test_enroll_error_body_is_not_logged(tmp_path):
-    lines = _entrypoint_log(_enrolling_job(tmp_path)._ensure_device_management_state)
+def test_enroll_error_body_is_not_logged(tmp_path, caplog):
+    lines = _logged(caplog, _enrolling_job(tmp_path)._ensure_device_management_state)
     assert any("enroll failed" in line for line in lines)
     assert _leaks(lines) == []
 
 
-def test_enroll_payload_does_not_log_the_user_email(tmp_path):
+def test_enroll_payload_does_not_log_the_user_email(tmp_path, caplog):
     job = _enrolling_job(tmp_path, email="jeanne.martin@exemple.gouv.fr")
-    lines = _entrypoint_log(job._ensure_device_management_state)
+    lines = _logged(caplog, job._ensure_device_management_state)
     assert any("enroll payload" in line for line in lines)
     assert [line for line in lines if "jeanne.martin" in line] == []
 
@@ -121,10 +119,10 @@ def test_palette_stream_error_body_is_not_logged():
     assert _leaks(shell.logs) == []
 
 
-def test_telemetry_error_body_is_not_logged(tmp_path):
+def test_telemetry_error_body_is_not_logged(tmp_path, caplog):
     job = make_job(config_dir=str(tmp_path))
     job._urlopen = MagicMock(side_effect=_http_error(400))
-    lines = _entrypoint_log(lambda: _send_telemetry_trace_impl(job, "Span"))
+    lines = _logged(caplog, lambda: _send_telemetry_trace_impl(job, "Span"))
     assert any("Status: 400" in line for line in lines)
     assert _leaks(lines) == []
 

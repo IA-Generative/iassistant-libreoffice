@@ -12,7 +12,7 @@ import pytest
 
 from src.mirai import local_config
 from src.mirai.core.shell_facade import MainJobShell
-from src.mirai.entrypoint import get_user_agent
+from src.mirai.log_setup import get_user_agent
 from tests.stubs.helpers import otlp_values, spans_sent
 from tests.stubs.uno_stubs import make_job, read_user_config, seed_user_config
 

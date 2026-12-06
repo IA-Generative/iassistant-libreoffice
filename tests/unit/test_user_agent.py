@@ -7,12 +7,12 @@ from tests.stubs.uno_stubs import install
 
 install()
 
-from src.mirai.entrypoint import (
+from src.mirai.log_setup import (
     PLUGIN_NAME,
-    _with_user_agent,
     build_user_agent,
     get_user_agent,
     set_user_agent,
+    with_user_agent,
 )
 
 
@@ -61,28 +61,28 @@ class TestSetGetUserAgent(unittest.TestCase):
 
 
 class TestWithUserAgent(unittest.TestCase):
-    """Test _with_user_agent() header injection."""
+    """Test with_user_agent() header injection."""
 
     def tearDown(self):
         set_user_agent()
 
     def test_adds_user_agent_when_missing(self):
         set_user_agent("1.0.0", "24.8.0")
-        headers = _with_user_agent({"Content-Type": "application/json"})
+        headers = with_user_agent({"Content-Type": "application/json"})
         self.assertEqual(headers["User-Agent"], "MIrAI-LibreOffice/1.0.0 LibreOffice/24.8.0")
         self.assertEqual(headers["Content-Type"], "application/json")
 
     def test_does_not_overwrite_existing(self):
-        headers = _with_user_agent({"User-Agent": "custom/1.0"})
+        headers = with_user_agent({"User-Agent": "custom/1.0"})
         self.assertEqual(headers["User-Agent"], "custom/1.0")
 
     def test_none_headers(self):
         set_user_agent("1.0.0")
-        headers = _with_user_agent(None)
+        headers = with_user_agent(None)
         self.assertEqual(headers["User-Agent"], "MIrAI-LibreOffice/1.0.0")
 
     def test_empty_headers(self):
-        headers = _with_user_agent({})
+        headers = with_user_agent({})
         self.assertIn("User-Agent", headers)
 
 
