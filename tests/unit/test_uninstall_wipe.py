@@ -167,9 +167,11 @@ def test_nothing_is_written_after_the_wipe(tmp_path):
     assert not (tmp_path / "mirai").exists()
 
 
-def test_a_conversation_opened_before_the_wipe_writes_nothing_after_it(tmp_path):
+def test_a_conversation_opened_before_the_wipe_is_kept_until_it_and_not_after(tmp_path):
     job = _populated(tmp_path)
     store = ConversationStore(str(tmp_path / "mirai"), can_write=MainJobShell(job).can_write)
+    store.append("user", "bonjour", "writer")
+    assert (tmp_path / "mirai" / "assistant_conversation.json").exists()
     _watch(tmp_path, None).wipe("test")
     store.append("user", "salut", "writer")
     assert not (tmp_path / "mirai").exists()
