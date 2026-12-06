@@ -133,7 +133,6 @@ except ImportError:
     PropertyValue = _S8
 import uno
 import os
-import logging
 import re
 import uuid
 import time
@@ -147,6 +146,11 @@ import shutil
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import credentials, local_config, log_setup
+from .log_setup import curl_headers_for_log as _curl_headers_for_log
+from .log_setup import log_to_file, set_user_agent
+from .log_setup import with_user_agent as _with_user_agent
+# Les tests importent encore ces noms d'ici.
+from .log_setup import PLUGIN_NAME, build_user_agent, get_user_agent  # noqa: F401
 from .i18n import t as _t
 from .i18n import (
     get_locale as _i18n_get_locale,
@@ -159,31 +163,6 @@ from .shell.settings_result import apply_settings_result
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
 
-
-PLUGIN_NAME = "MIrAI-LibreOffice"
-_DEFAULT_USER_AGENT = PLUGIN_NAME
-_current_user_agent = _DEFAULT_USER_AGENT
-
-
-def build_user_agent(plugin_version="", lo_version=""):
-    """Build a User-Agent string: MIrAI-LibreOffice/<plugin_ver> LibreOffice/<lo_ver>."""
-    parts = [PLUGIN_NAME]
-    if plugin_version:
-        parts[0] = f"{PLUGIN_NAME}/{plugin_version}"
-    if lo_version:
-        parts.append(f"LibreOffice/{lo_version}")
-    return " ".join(parts)
-
-
-def set_user_agent(plugin_version="", lo_version=""):
-    """Set the module-level User-Agent used by all HTTP helpers."""
-    global _current_user_agent
-    _current_user_agent = build_user_agent(plugin_version, lo_version)
-
-
-def get_user_agent():
-    """Return the current User-Agent string."""
-    return _current_user_agent
 
 _UI = {
     "bg":              0xFFFFFF,   # white background
@@ -223,34 +202,6 @@ _PROXY_DISABLED = {
     "password": "",
     "allow_insecure_ssl": False,
 }
-
-def _with_user_agent(headers=None):
-    result = dict(headers) if headers else {}
-    if "User-Agent" not in result:
-        result["User-Agent"] = get_user_agent()
-    return result
-
-def _redact_header_value(name, value):
-    key = str(name or "").strip().lower()
-    if key in ("authorization", "x-api-key", "api-key", "proxy-authorization", "x-relay-key"):
-        return "<redacted>"
-    return value
-
-def _curl_headers_for_log(headers):
-    parts = []
-    for key, value in (headers or {}).items():
-        safe_value = _redact_header_value(key, value)
-        parts.append(f"-H '{key}: {safe_value}'")
-    return " ".join(parts)
-
-def log_to_file(message):
-    """Journalise sans jamais lever : une panne de journalisation (handler
-    fermé, disque plein) ne doit pas interrompre un chemin critique."""
-    try:
-        logging.info(message)
-    except Exception:
-        pass
-
 
 credentials.set_log(log_to_file)
 
