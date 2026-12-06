@@ -141,6 +141,9 @@ class MainJobShell:
         except Exception:
             pass
 
+    def show_message(self, title, message):
+        self._job._show_message(title, message)
+
     @property
     def uno_ctx(self):
         return self._job.ctx

@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import threading
 
 from tests.stubs.uno_stubs import install, make_job
 
@@ -106,3 +107,20 @@ def test_open_link_hands_the_url_to_the_browser():
     with patch("webbrowser.open", return_value=True) as opened:
         shell.open_link("https://portail.fake-domain.name")
     opened.assert_called_once_with("https://portail.fake-domain.name")
+
+
+def test_a_message_is_shown_in_a_box_before_the_call_returns():
+    job = _job_with_config()
+    toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    shown_on = []
+    toolkit.createMessageBox.return_value.execute.side_effect = (
+        lambda: shown_on.append(threading.current_thread()))
+    MainJobShell(job).show_message("Tester le modèle", "Le modèle enchaîne.")
+    assert [call.args[4:6] for call in toolkit.createMessageBox.call_args_list] == [
+        ("Tester le modèle", "Le modèle enchaîne.")]
+    assert shown_on == [threading.current_thread()]
+
+
+def test_the_engine_works_on_the_libreoffice_context_of_the_job():
+    job = _job_with_config()
+    assert MainJobShell(job).uno_ctx is job.ctx
