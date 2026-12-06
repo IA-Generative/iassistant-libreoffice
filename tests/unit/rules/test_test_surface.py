@@ -20,7 +20,6 @@ PRIVATE_MEMBERS_BUDGET = {
     # Le routage vit encore dans des privés de MainJob ; ce test suivra son
     # extraction dans un module de dispatch.
     "tests/unit/rules/test_dispatch_routes.py": 9,
-    "tests/unit/rules/test_import_graph.py": 1,
     "tests/unit/test_action_dispatch.py": 9,
     "tests/unit/test_config_fetch.py": 27,
     "tests/unit/test_credentials.py": 1,

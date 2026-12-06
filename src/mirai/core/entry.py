@@ -29,7 +29,7 @@ def test_model_capabilities(job):
         verdict = caps.probe(LLMClient(shell), model=model_name)
     except Exception as exc:
         shell.log(f"[capabilities] sonde impossible : {exc}")
-        job._show_message(
+        shell.show_message(
             _t("entry.test_title"),
             _t("entry.test_failed", detail=exc))
         return None
@@ -47,13 +47,13 @@ def test_model_capabilities(job):
     # Une sonde interrompue ne dit rien du modèle. Ni verdict annoncé, ni
     # verdict mémorisé : il écraserait le précédent.
     if verdict.error:
-        job._show_message(
+        shell.show_message(
             _t("entry.test_title"),
             _t("entry.test_failed", detail=verdict.detail))
         return verdict
 
     caps.save_cached(shell, endpoint, model_name, verdict)
-    job._show_message(
+    shell.show_message(
         _t("entry.test_title"),
         _t("entry.model_line", model=model_name or _t("entry.model_undefined"))
         + "\n\n" + verdict.summary() + "\n\n"
@@ -108,7 +108,7 @@ def open_palette(job, model):
     else:
         shell.log(f"[palette] composant courant sans Text/Sheets : {type(model)}")
         try:
-            job._show_message(_t("palette.title"), _t("entry.need_document"))
+            shell.show_message(_t("palette.title"), _t("entry.need_document"))
         except Exception:
             pass
         return None
@@ -118,7 +118,7 @@ def open_palette(job, model):
 
     try:
         from ..ui.palette import open_or_focus
-        palette = open_or_focus(job.ctx, shell, app)
+        palette = open_or_focus(shell.uno_ctx, shell, app)
         shell.log("[palette] ouverte")
         return palette
     except Exception:
