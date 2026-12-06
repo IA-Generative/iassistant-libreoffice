@@ -269,7 +269,7 @@ def test_network_failure_is_reported_as_unreachable():
 def test_conversation_recorded_and_injected():
     shell = FakeShell()
     ctx = _Ctx(shell)
-    store = ConversationStore(tempfile.mkdtemp())
+    store = ConversationStore(tempfile.mkdtemp(), can_write=lambda: True)
     store.append("user", "question précédente", "writer")
     store.append("assistant", "réponse précédente", "writer")
     llm = FakeLLM([StepResult(text="Nouvelle réponse.")])
@@ -296,7 +296,7 @@ def _run_and_read_context(store, app, prompt, answer):
 
 @pytest.mark.parametrize("app, other", [("writer", "calc"), ("calc", "writer")])
 def test_conversation_context_stays_within_its_application(app, other):
-    store = ConversationStore(tempfile.mkdtemp())
+    store = ConversationStore(tempfile.mkdtemp(), can_write=lambda: True)
     _run_and_read_context(store, other, f"question {other}", f"réponse {other}")
     _run_and_read_context(store, app, f"question {app}", f"réponse {app}")
 
@@ -310,7 +310,7 @@ def test_conversation_context_stays_within_its_application(app, other):
 def test_conversation_not_polluted_by_failed_run():
     shell = FakeShell()
     ctx = _Ctx(shell)
-    store = ConversationStore(tempfile.mkdtemp())
+    store = ConversationStore(tempfile.mkdtemp(), can_write=lambda: True)
     orchestrator = Orchestrator(FakeLLM([StepResult(error="network_error")]),
                                 _registry(), ctx, conversation=store)
     orchestrator.run_agentic("x", PaletteSink())
@@ -357,7 +357,7 @@ def test_empty_response_notifies_observer():
 def test_empty_response_does_not_pollute_conversation():
     shell = FakeShell()
     ctx = _Ctx(shell)
-    store = ConversationStore(tempfile.mkdtemp())
+    store = ConversationStore(tempfile.mkdtemp(), can_write=lambda: True)
     orchestrator = Orchestrator(FakeLLM([StepResult(text="")]),
                                 _registry(), ctx, conversation=store)
     orchestrator.run_agentic("x", PaletteSink())

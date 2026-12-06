@@ -22,9 +22,7 @@ ADDIN = "calc_prompt_function"
 # (configuration, coffres) passe par la façade.
 COMMON_FOR_ENGINE = {"log_setup", "i18n"}
 
-TOLERATED_EDGES = {
-    ("core.conversation", "local_config"): "le gel de l'écriture passera par la façade",
-}
+TOLERATED_EDGES = {}
 # Un import UNO paresseux échoue hors du thread principal : seules ces fonctions,
 # appelées sur le thread principal, y ont droit.
 UNO_IMPORTS_IN_FUNCTIONS = {

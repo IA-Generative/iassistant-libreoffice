@@ -189,6 +189,9 @@ class LocalConfig:
     def _path(self, name):
         return os.path.join(self.dir, name) if self.dir else ""
 
+    def is_frozen(self):
+        return _frozen
+
     def package(self):
         for path in self._package_candidates:
             data = read_json(path)
