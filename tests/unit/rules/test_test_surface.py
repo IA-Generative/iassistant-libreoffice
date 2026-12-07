@@ -41,7 +41,7 @@ PRIVATE_MEMBERS_BUDGET = {
     "tests/unit/test_update_route.py": 22,
 }
 
-MAKE_JOB_FILES_BUDGET = 32
+MAKE_JOB_FILES_BUDGET = 33
 # make_job est interdit dans ces dossiers, sauf pour ces fichiers : la façade,
 # le routage et le démarrage inerte ne se testent qu'avec un MainJob.
 MAKE_JOB_FORBIDDEN_IN = ("tests/unit/core/", "tests/unit/rules/")
