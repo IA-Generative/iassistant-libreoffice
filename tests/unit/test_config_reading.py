@@ -254,7 +254,7 @@ def test_the_list_of_models_is_asked_once_a_minute(tmp_path, network, fast_clock
     assert len(network.requests("GET", MODELS)) == 1
     fast_clock.sleep(2)
     job.get_config("llm_default_models", "")
-    assert len(network.requests("GET", MODELS)) == 2
+    assert [sent.timeout for sent in network.requests("GET", MODELS)] == [10, 10]
 
 
 @LISTS
