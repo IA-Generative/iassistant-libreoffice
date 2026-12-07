@@ -1,6 +1,7 @@
 """Plus aucun secret dans les fichiers du profil ; les appelants ne changent pas."""
 
 import json
+import logging
 import os
 
 from src.mirai import credentials, local_config
@@ -149,30 +150,37 @@ class _OsStore(credentials.MemoryStore):
     persistent = True
 
 
-def _startup_secrets_line(tmp_path, monkeypatch):
-    logged = []
-    monkeypatch.setattr("src.mirai.entrypoint.log_to_file", logged.append)
+def _startup_secrets_line(tmp_path, caplog):
     local_config.write_json_atomic(
         os.path.join(str(tmp_path), "mirai", "settings.json"),
         {"plugin_uuid": "u", "relay_client_key": "rk"})
-    make_job(config_dir=str(tmp_path))
-    return next(line for line in logged if line.startswith("[secrets]"))
+    with caplog.at_level(logging.INFO):
+        make_job(config_dir=str(tmp_path))
+    return next(line for line in caplog.messages if line.startswith("[secrets]"))
 
 
-def test_startup_line_says_memory_without_an_os_store(tmp_path, monkeypatch):
-    line = _startup_secrets_line(tmp_path, monkeypatch)
+def test_startup_line_says_memory_without_an_os_store(tmp_path, caplog):
+    line = _startup_secrets_line(tmp_path, caplog)
     assert "en mémoire pour la session" in line
     assert "dans le coffre" not in line
 
 
-def test_startup_line_names_the_os_store_when_there_is_one(tmp_path, monkeypatch):
+def test_startup_line_names_the_os_store_when_there_is_one(tmp_path, caplog):
     credentials.use_store(_OsStore())
-    assert "dans le coffre" in _startup_secrets_line(tmp_path, monkeypatch)
+    assert "dans le coffre" in _startup_secrets_line(tmp_path, caplog)
 
 
-def test_shell_routes_store_diagnostics_to_its_log():
-    from src.mirai import entrypoint
-    assert credentials._log is entrypoint.log_to_file
+class _LockedStore(credentials.MemoryStore):
+    def get(self, name):
+        raise OSError("coffre verrouillé")
+
+
+def test_shell_routes_store_diagnostics_to_its_log(tmp_path, caplog):
+    make_job(config_dir=str(tmp_path))
+    credentials.use_store(_LockedStore())
+    with caplog.at_level(logging.INFO):
+        assert credentials.get_secret("relay_client_key", "scope") == ""
+    assert "[secrets] coffre : get(relay_client_key) a échoué (OSError)" in caplog.messages
 
 
 class _SpyStore(credentials.MemoryStore):
