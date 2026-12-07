@@ -4261,7 +4261,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
     def _get_cached_models(self, endpoint, api_key):
         key = (endpoint, api_key)
         now = time.time()
-        if self._models_cache and self._models_cache_key == key:
+        if self._models_cache_key == key:
             if (now - self._models_cache_loaded_at) < self._models_cache_ttl:
                 return self._models_cache
         models = self._fetch_models(endpoint, api_key)
