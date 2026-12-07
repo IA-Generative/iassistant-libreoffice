@@ -3,8 +3,8 @@ depuis quel thread.
 
 À l'ouverture, l'assistant lit l'adresse et le modèle de l'IA pour la mesure
 d'ouverture, sur le thread principal de LibreOffice, avant d'afficher la
-fenêtre. Ces tests disent ce que cette lecture envoie aujourd'hui : sortir les
-requêtes de la lecture les fera changer de sens.
+fenêtre. Ces tests disent quelles requêtes cette lecture envoie, avec quel
+délai, depuis quel thread, et si l'ouverture attend leur réponse.
 """
 
 import threading
@@ -40,6 +40,19 @@ class _WriterDocument:
             return _Selection()
 
 
+class _HeldAnswer(threading.Event):
+    """Retient en vol la réponse d'une requête jusqu'à `set()`. `timed_out` dit
+    si le faux réseau a dû la lâcher seul, faute d'un `set()` à temps : celui
+    qui l'attendait n'a pas rendu la main avant."""
+
+    timed_out = False
+
+    def wait(self, timeout=None):
+        released = super().wait(timeout)
+        self.timed_out = self.timed_out or not released
+        return released
+
+
 def _job(tmp_path, **settings):
     """Un poste rattaché au Device Management `DM`, sans télémétrie, dont le
     rafraîchissement de fond de la configuration part comme dans LibreOffice."""
@@ -56,20 +69,21 @@ def _warm(job):
 def _proxy_answer(**config):
     """Une réponse /config qui annonce le proxy du Device Management."""
     served = dm_response("v2")
-    served["config"].update({"llm_base_urls": PROXY, **config})
+    served["config"].update({"llm_base_urls": PROXY,
+                             "llmTokenExpiresAt": int(time.time()) + 3600, **config})
     return served
 
 
-def _opening(job, network, release=None):
+def _opening(job, network, held=None):
     """Ouvre la palette sur un document Writer ; rend, dans l'ordre d'envoi, les
     requêtes de l'ouverture, celles qu'elle lance en arrière-plan comprises :
-    (méthode, chemin, délai, partie du thread principal). `release` libère, une
-    fois la palette ouverte, la configuration retenue en vol."""
+    (méthode, chemin, délai, partie du thread principal). `held` libère, une
+    fois la palette ouverte, la réponse retenue en vol."""
     network.settle()
     network.sent.clear()
     palette = entry.open_palette(job, _WriterDocument())
-    if release is not None:
-        release.set()
+    if held is not None:
+        held.set()
     network.settle()
     assert palette is not None
     return [(sent.method, urllib.parse.urlparse(sent.url).path, sent.timeout,
@@ -88,25 +102,28 @@ def test_with_a_fresh_configuration_the_opening_asks_the_list_of_models(
 def test_without_a_configuration_the_opening_fetches_it_in_the_background(
         tmp_path, network, palette_module):
     """La liste des modèles part sans attendre la configuration, encore en vol."""
-    release = threading.Event()
-    network.on("GET", CONFIG, _proxy_answer(), hold=release)
+    config = _HeldAnswer()
+    network.on("GET", CONFIG, _proxy_answer(), hold=config)
     network.on("GET", "/models", LIST)
     job = _job(tmp_path, llm_base_urls=PROXY)
-    assert sorted(_opening(job, network, release)) == [
+    assert sorted(_opening(job, network, config)) == [
         ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, True)]
+    assert not config.timed_out, "l'ouverture a attendu la configuration"
 
 
 def test_an_expired_token_of_the_device_management_is_renewed_in_the_background(
         tmp_path, network, palette_module):
     """La liste des modèles part sans jeton, sans attendre le renouvellement."""
-    release = threading.Event()
+    renewal = _HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer(llmTokenExpiresAt=1))
-    network.on("GET", CONFIG, _proxy_answer(), hold=release)
+    network.on("GET", CONFIG, _proxy_answer(), hold=renewal)
     network.on("GET", "/models", LIST)
     job = _job(tmp_path)
     _warm(job)
-    assert sorted(_opening(job, network, release)) == [
+    assert sorted(_opening(job, network, renewal)) == [
         ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, True)]
+    assert not renewal.timed_out, "l'ouverture a attendu le renouvellement"
+    assert network.requests("GET", "/models")[0].header("Authorization") is None
 
 
 def test_outside_the_proxy_an_expired_session_is_renewed_on_the_main_thread(
