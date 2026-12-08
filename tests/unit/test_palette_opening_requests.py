@@ -93,11 +93,14 @@ def _opening(job, network, held=None):
 
 def test_with_a_fresh_configuration_the_opening_asks_the_list_of_models_in_the_background(
         tmp_path, network, palette_module):
+    """La palette s'affiche sans attendre la liste, encore en vol."""
+    models = _HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer())
-    network.on("GET", "/models", LIST)
+    network.on("GET", "/models", LIST, hold=models)
     job = _job(tmp_path)
     _warm(job)
-    assert _opening(job, network) == [("GET", "/llm/v1/models", 10, False)]
+    assert _opening(job, network, models) == [("GET", "/llm/v1/models", 10, False)]
+    assert not models.timed_out, "l'ouverture a attendu la liste des modèles"
 
 
 def test_without_a_configuration_the_opening_fetches_it_in_the_background(
@@ -131,16 +134,18 @@ def test_outside_the_proxy_an_expired_session_is_renewed_in_the_background(
         tmp_path, network, palette_module):
     """Hors proxy, la liste des modèles demande une session : le renouvellement
     Keycloak part avant elle, en arrière-plan comme elle."""
+    renewal = _HeldAnswer()
     network.on("GET", CONFIG, dm_response("keycloak"))
-    network.on("POST", TOKEN, {"access_token": "acces-renouvele"})
+    network.on("POST", TOKEN, {"access_token": "acces-renouvele"}, hold=renewal)
     network.on("GET", "/models", LIST)
     session = make_jwt({"email": "agent@ministere.example", "exp": int(time.time()) - 60})
     job = _job(tmp_path, llm_base_urls="https://ia.example/v1", access_token=session,
                refresh_token="renouvellement-1")
     _warm(job)
-    assert _opening(job, network) == [
+    assert _opening(job, network, renewal) == [
         ("POST", "/realms/mirai/protocol/openid-connect/token", 20, False),
         ("GET", "/v1/models", 10, False)]
+    assert not renewal.timed_out, "l'ouverture a attendu le renouvellement"
 
 
 def test_a_failing_list_of_models_is_asked_once_and_the_palette_still_opens(
@@ -173,4 +178,5 @@ def test_two_openings_in_a_row_ask_the_list_once(tmp_path, network, palette_modu
     entry.open_palette(job, _WriterDocument())
     answer.set()
     network.settle()
+    assert not answer.timed_out, "la première ouverture a attendu la liste"
     assert len(network.requests("GET", "/models")) == 1

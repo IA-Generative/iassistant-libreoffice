@@ -38,7 +38,7 @@ ENROLLED = {"relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExp
 
 @pytest.fixture(autouse=True)
 def _models(network):
-    """La liste des modèles, que chaque requête de chat consulte avec le même jeton."""
+    """La liste des modèles du service d'IA, pour les tests qui la demandent."""
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
 
 
@@ -456,7 +456,7 @@ def test_a_refused_request_is_replayed_with_the_token_the_configuration_gives(
     step = _step(job)
     assert (step.error, step.text) == ("", "ok")
     assert _chats(network) == ["Bearer jeton-refuse", "Bearer jeton-du-dm"]
-    assert [sent.url for sent in network.sent if "/models" not in sent.url] == [
+    assert [sent.url for sent in network.sent] == [
         CHAT, DM + CONFIG, CHAT]
 
 
