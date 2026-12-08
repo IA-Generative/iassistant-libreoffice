@@ -301,7 +301,13 @@ def test_the_list_is_asked_again_five_minutes_after_the_last_attempt(
     assert len(network.requests("GET", MODELS)) == 1
     fast_clock.sleep(2)
     _refreshed(job, network)
-    assert [sent.timeout for sent in network.requests("GET", MODELS)] == [10, 10]
+    # 299 s après la deuxième tentative, 600 s après la première.
+    fast_clock.sleep(299)
+    _refreshed(job, network)
+    assert len(network.requests("GET", MODELS)) == 2
+    fast_clock.sleep(2)
+    _refreshed(job, network)
+    assert [sent.timeout for sent in network.requests("GET", MODELS)] == [10, 10, 10]
 
 
 def test_another_token_does_not_ask_the_list_again(tmp_path, network, fast_clock):
