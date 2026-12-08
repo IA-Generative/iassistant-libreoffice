@@ -121,6 +121,9 @@ class FakeShell:
     def set_config(self, key, value):
         self.config[key] = value
 
+    def refresh_models(self):
+        pass
+
     def data_dir(self):
         return self._config_dir
 

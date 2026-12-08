@@ -91,9 +91,11 @@ def fast_clock(monkeypatch):
     """Les attentes de la coquille et des fichiers locaux ne coûtent plus de
     temps réel."""
     from src.mirai import entrypoint, local_config
+    from src.mirai.shell import model_list
     clock = _FastClock()
     monkeypatch.setattr(entrypoint, "time", clock)
     monkeypatch.setattr(local_config, "time", clock)
+    monkeypatch.setattr(model_list, "time", clock)
     return clock
 
 

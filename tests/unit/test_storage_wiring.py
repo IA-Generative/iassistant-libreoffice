@@ -11,6 +11,8 @@ from tests.stubs.uno_stubs import install, make_job, read_user_config, seed_user
 
 install()
 
+from src.mirai.core.shell_facade import MainJobShell
+
 
 def _fetch(job, config):
     job._failover_ordered_urls = lambda: ["https://dm.example"]
@@ -106,33 +108,36 @@ def _package(tmp_path, model):
     return str(path)
 
 
-def _models(job, models):
+def _models(job, network, models):
+    """La liste que le service d'IA a donnée à l'ouverture de la palette."""
     job.config_cache = None
-    job._get_cached_models = MagicMock(return_value=models)
+    network.on("GET", "/models", {"data": [{"id": name} for name in models]})
+    MainJobShell(job).refresh_models()
+    network.settle()
 
 
-def test_default_model_falls_back_to_the_dm_snapshot(tmp_path):
+def test_default_model_falls_back_to_the_dm_snapshot(tmp_path, network):
     job = make_job(config_dir=str(tmp_path))
     job._local_config().save_dm_snapshot({"config": {"llm_default_models": "modele-dm"}})
-    _models(job, [])
+    _models(job, network, [])
     assert job.get_config("llm_default_models", "defaut-appelant") == "modele-dm"
 
 
-def test_default_model_falls_back_to_the_package_config(tmp_path):
+def test_default_model_falls_back_to_the_package_config(tmp_path, network):
     job = make_job(config_dir=str(tmp_path))
     job._local_cfg = local_config.LocalConfig(
         str(tmp_path), [_package(tmp_path, "llama3.2:latest")])
-    _models(job, ["aaa-other:latest", "llama3.2:latest"])
+    _models(job, network, ["aaa-other:latest", "llama3.2:latest"])
     assert job.get_config("llm_default_models", "") == "llama3.2:latest"
 
 
-def test_user_model_choice_wins_over_dm_and_package(tmp_path):
+def test_user_model_choice_wins_over_dm_and_package(tmp_path, network):
     job = make_job(config_dir=str(tmp_path))
     job._local_cfg = local_config.LocalConfig(
         str(tmp_path), [_package(tmp_path, "llama3.2:latest")])
     job._local_config().save_dm_snapshot({"config": {"llm_default_models": "modele-dm"}})
     job.set_config("llm_default_models", "choix-utilisateur")
-    _models(job, ["llama3.2:latest", "modele-dm", "choix-utilisateur"])
+    _models(job, network, ["llama3.2:latest", "modele-dm", "choix-utilisateur"])
     assert job.get_config("llm_default_models", "") == "choix-utilisateur"
 
 

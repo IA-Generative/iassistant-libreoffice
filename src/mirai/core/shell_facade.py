@@ -2,9 +2,10 @@
 
 Seul module autorisé à connaître l'objet MainJob (par duck-typing, sans
 import). Le moteur (registry, orchestrateur, LLM, UI) ne voit que le contrat
-ShellServices : configuration et liens, dossier de données et garde
-d'écriture, transport HTTP authentifié, compte rendu des erreurs de l'IA,
-télémétrie, journal, boîtes de message et contexte UNO.
+ShellServices : configuration et liens, liste des modèles du service d'IA,
+dossier de données et garde d'écriture, transport HTTP authentifié, compte
+rendu des erreurs de l'IA, télémétrie, journal, boîtes de message et contexte
+UNO.
 Invariant : aucune logique métier ici — uniquement de l'adaptation.
 """
 
@@ -49,6 +50,11 @@ class ShellServices(Protocol):
 
     def set_config(self, key, value):
         ...
+
+    def refresh_models(self):
+        """Redemande en arrière-plan la liste des modèles du service d'IA, que
+        lit `get_config("llm_default_models")`, si elle date de plus de cinq
+        minutes. Ne bloque pas."""
 
     def data_dir(self):
         """Dossier des fichiers de l'utilisateur, dont la conversation."""
@@ -111,6 +117,12 @@ class MainJobShell:
 
     def set_config(self, key, value):
         return self._job.set_config(key, value)
+
+    def refresh_models(self):
+        try:
+            self._job._refresh_models()
+        except Exception as exc:
+            self.log(f"[models] rafraîchissement de la liste impossible : {exc}")
 
     def data_dir(self):
         return self._job._data_dir()

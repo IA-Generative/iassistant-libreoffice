@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+import urllib.error
 import webbrowser
 
 import pytest
@@ -191,14 +192,27 @@ def _listing(network, models):
         network.on("GET", MODELS, {"data": [{"id": name} for name in models]})
 
 
-def _choosing(tmp_path, network, models, local=None, served=None):
+def _refreshed(job, network):
+    """La liste redemandée comme à l'ouverture de la palette, réponse reçue."""
+    MainJobShell(job).refresh_models()
+    network.settle()
+    return job
+
+
+def _workstation(tmp_path, network, local=None, served=None):
     """Un poste dont le modèle choisi est `local`, celui du Device Management
-    `served`, face à la liste `models` du service d'IA."""
-    _listing(network, models)
+    `served`."""
     settings = {"llm_base_urls": LOCAL_LLM}
     if local:
         settings["llm_default_models"] = local
     return _warm(tmp_path, network, {"llm_default_models": served} if served else {}, **settings)
+
+
+def _choosing(tmp_path, network, models, local=None, served=None):
+    """Le même, face à la liste `models` que le service d'IA a donnée à
+    l'ouverture de la palette."""
+    _listing(network, models)
+    return _refreshed(_workstation(tmp_path, network, local, served), network)
 
 
 @pytest.mark.parametrize("models, local, served, chosen", [
@@ -239,57 +253,121 @@ def test_a_model_replaced_by_the_first_of_the_list_is_not_saved(tmp_path, networ
     assert read_user_config(str(tmp_path))["llm_default_models"] == "modele-local"
 
 
+@pytest.mark.parametrize("local, served, chosen", [
+    ("modele-local", "modele-dm", "modele-local"),
+    (None, "modele-dm", "modele-dm"),
+    (None, None, "modele-par-defaut"),
+])
+def test_before_any_list_the_model_is_chosen_as_with_an_empty_list(
+        tmp_path, network, local, served, chosen):
+    job = _workstation(tmp_path, network, local, served)
+    assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
+
+
+OTHER_LLM = "https://autre-ia.example/v1"
+LIST_STATES = {
+    "sans-liste": lambda job, network, clock: None,
+    "perimee": lambda job, network, clock: (_refreshed(job, network), clock.sleep(301)),
+    "autre-adresse": lambda job, network, clock: (
+        _refreshed(job, network), job.set_config("llm_base_urls", OTHER_LLM)),
+    "en-echec": lambda job, network, clock: _refreshed(job, network),
+}
+
+
+@pytest.mark.parametrize("state", LIST_STATES)
+def test_reading_the_model_asks_the_ai_service_nothing(tmp_path, network, fast_clock, state):
+    """Quel que soit l'état de la liste, la lecture ne l'attend pas."""
+    _listing(network, 500 if state == "en-echec" else ["modele-premier"])
+    job = _workstation(tmp_path, network, local="modele-local")
+    LIST_STATES[state](job, network, fast_clock)
+    asked = len(network.requests("GET", MODELS))
+    job.get_config("llm_default_models", "")
+    network.settle()
+    assert len(network.requests("GET", MODELS)) == asked
+
+
 LISTS = pytest.mark.parametrize("models", [["modele-local"], [], 500],
                                 ids=["pleine", "vide", "en-echec"])
 
 
 @LISTS
-def test_the_list_of_models_is_asked_once_a_minute(tmp_path, network, fast_clock, models):
-    """Pleine, vide ou en échec : une lecture du modèle n'attend pas à chaque
-    fois les dix secondes que peut prendre le service."""
+def test_the_list_is_asked_again_five_minutes_after_the_last_attempt(
+        tmp_path, network, fast_clock, models):
+    """Pleine, vide ou en échec : un service lent ou injoignable n'est pas
+    redemandé à chaque ouverture de la palette."""
     job = _choosing(tmp_path, network, models, local="modele-local")
-    job.get_config("llm_default_models", "")
-    fast_clock.sleep(59)
-    job.get_config("llm_default_models", "")
+    fast_clock.sleep(299)
+    _refreshed(job, network)
     assert len(network.requests("GET", MODELS)) == 1
     fast_clock.sleep(2)
-    job.get_config("llm_default_models", "")
+    _refreshed(job, network)
     assert [sent.timeout for sent in network.requests("GET", MODELS)] == [10, 10]
 
 
-@LISTS
-def test_another_token_asks_the_list_again(tmp_path, network, fast_clock, models):
+def test_another_token_does_not_ask_the_list_again(tmp_path, network, fast_clock):
+    """Le Device Management délivre un jeton neuf à chaque /config : la liste
+    est celle de l'adresse du service d'IA."""
     network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}})
     network.on("GET", CONFIG, {"config": {"llmToken": "autre-jeton-du-dm"}})
-    _listing(network, models)
+    _listing(network, ["modele-premier"])
     job = _job(tmp_path, llm_base_urls=LOCAL_LLM, llm_default_models="modele-local")
     shell = MainJobShell(job)
     shell.recover_llm_auth()
-    job.get_config("llm_default_models", "")
+    _refreshed(job, network)
     # Une reprise attend 30 s après la précédente.
     fast_clock.sleep(31)
     shell.recover_llm_auth()
-    job.get_config("llm_default_models", "")
+    _refreshed(job, network)
     asked = network.requests("GET", MODELS)
-    assert [sent.header("Authorization") for sent in asked] == [
-        f"Bearer {TOKEN}", "Bearer autre-jeton-du-dm"]
+    assert [sent.header("Authorization") for sent in asked] == [f"Bearer {TOKEN}"]
 
 
 @LISTS
-def test_another_address_asks_the_list_again(tmp_path, network, models):
+def test_another_address_asks_its_own_list(tmp_path, network, models):
     job = _choosing(tmp_path, network, models, local="modele-local")
-    job.get_config("llm_default_models", "")
-    job.set_config("llm_base_urls", "https://autre-ia.example/v1")
-    job.get_config("llm_default_models", "")
+    job.set_config("llm_base_urls", OTHER_LLM)
+    _refreshed(job, network)
     assert [sent.url for sent in network.sent if sent.url.endswith("/models")] == [
-        LOCAL_LLM + "/models", "https://autre-ia.example/v1/models"]
+        LOCAL_LLM + "/models", OTHER_LLM + "/models"]
 
 
-def test_the_list_of_models_is_not_shared_with_the_next_action(tmp_path, network):
-    _choosing(tmp_path, network, ["modele-local"], local="modele-local").get_config(
-        "llm_default_models", "")
-    _new_instance(tmp_path).get_config("llm_default_models", "")
+def test_each_address_keeps_its_own_list(tmp_path, network):
+    job = _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
+    job.set_config("llm_base_urls", OTHER_LLM)
+    assert job.get_config("llm_default_models", "") == "modele-local"
+    job.set_config("llm_base_urls", LOCAL_LLM)
+    assert job.get_config("llm_default_models", "") == "modele-premier"
+
+
+def test_the_next_action_reads_the_list_without_asking_it_again(tmp_path, network):
+    _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
+    assert _new_instance(tmp_path).get_config("llm_default_models", "") == "modele-premier"
+    assert len(network.requests("GET", MODELS)) == 1
+
+
+@pytest.mark.parametrize("failure", [
+    {"status": 500},
+    {"error": urllib.error.URLError("hors ligne")},
+    {"error": TimeoutError("timed out")},
+], ids=["http-500", "hors-ligne", "delai-depasse"])
+def test_a_failed_attempt_keeps_the_last_list(tmp_path, network, fast_clock, failure):
+    _listing(network, ["modele-premier"])
+    network.on("GET", MODELS, **failure)
+    job = _refreshed(_workstation(tmp_path, network, local="modele-local"), network)
+    fast_clock.sleep(301)
+    _refreshed(job, network)
     assert len(network.requests("GET", MODELS)) == 2
+    assert job.get_config("llm_default_models", "") == "modele-premier"
+
+
+def test_an_empty_answer_replaces_the_last_list(tmp_path, network, fast_clock):
+    _listing(network, ["modele-premier"])
+    _listing(network, [])
+    job = _refreshed(_workstation(tmp_path, network, local="modele-local"), network)
+    fast_clock.sleep(301)
+    _refreshed(job, network)
+    assert len(network.requests("GET", MODELS)) == 2
+    assert job.get_config("llm_default_models", "") == "modele-local"
 
 
 def _config_fetches(network):
