@@ -113,6 +113,7 @@ def open_palette(job, model):
             pass
         return None
 
+    shell.refresh_models()
     shell.telemetry("AssistantOpen", _open_attributes(shell, model, app))
     shell.log(f"[palette] ouverture demandée app={app}")
 

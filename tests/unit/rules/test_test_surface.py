@@ -32,7 +32,7 @@ PRIVATE_MEMBERS_BUDGET = {
     "tests/unit/test_reload_config.py": 3,
     "tests/unit/test_secret_routing.py": 6,
     "tests/unit/test_settings_token_field.py": 2,
-    "tests/unit/test_storage_wiring.py": 10,
+    "tests/unit/test_storage_wiring.py": 9,
     "tests/unit/test_token_logic.py": 4,
     "tests/unit/test_uninstall_wipe.py": 4,
     "tests/unit/test_update_blocked.py": 14,

@@ -509,10 +509,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._config_failure_backoff = 30
         # Bootstrap DM base URL that last answered (failover winner across bootstrap_urls)
         self._resolved_bootstrap_url = ""
-        self._models_cache = None
-        self._models_cache_key = None
-        self._models_cache_loaded_at = 0
-        self._models_cache_ttl = 60
         self._fetching_config = False
         self._config_refresh_lock = threading.RLock()
         self._config_refresh_in_progress = False
@@ -2205,9 +2201,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     self._get_config_from_file("llm_default_models", "") or "").strip()
 
             endpoint = self.get_config("llm_base_urls", "http://127.0.0.1:5000")
-            api_key = self.get_config("llm_api_tokens", "")
-
-            models = self._get_cached_models(str(endpoint), str(api_key))
+            models = self.runtime.model_lists.known(str(endpoint))
 
             if local_model:
                 if not models or local_model in models:
@@ -4000,7 +3994,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             headers[header_name] = f"{header_prefix}{api_key}"
         return headers
 
-    def _fetch_models(self, endpoint, api_key, include_info=False):
+    def _fetch_models(self, endpoint, api_key, include_info=False, raise_on_failure=False):
         """
         Fetch models from the API endpoint.
 
@@ -4024,6 +4018,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             data = json.loads(payload)
         except Exception as e:
             log_to_file(f"Failed to fetch models: {str(e)}")
+            if raise_on_failure:
+                raise
             return ([], {}) if include_info else []
 
         if include_info:
@@ -4258,17 +4254,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         return {key: str(value).strip() for key, value in keycloak_map.items()
                 if value is not None and str(value).strip()}
 
-    def _get_cached_models(self, endpoint, api_key):
-        key = (endpoint, api_key)
-        now = time.time()
-        if self._models_cache_key == key:
-            if (now - self._models_cache_loaded_at) < self._models_cache_ttl:
-                return self._models_cache
-        models = self._fetch_models(endpoint, api_key)
-        self._models_cache = models
-        self._models_cache_key = key
-        self._models_cache_loaded_at = now
-        return models
+    def _refresh_models(self):
+        endpoint = str(self.get_config("llm_base_urls", "http://127.0.0.1:5000"))
+        self.runtime.model_lists.refresh(endpoint, lambda: self._fetch_models(
+            endpoint, str(self.get_config("llm_api_tokens", "")), raise_on_failure=True))
 
 
     def _api_probe(self, endpoint, headers, path):

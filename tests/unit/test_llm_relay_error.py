@@ -105,11 +105,11 @@ def test_a_network_failure_is_reported_without_status(tmp_path, relay, reason, c
     assert (error["llm.status_code"], error["llm.error_code"]) == (0, code)
 
 
-def test_naming_the_model_asks_the_relay_for_its_models(tmp_path, relay):
-    """Le modèle rapporté est le réglage courant, dont la lecture interroge le
-    relais."""
+def test_naming_the_model_asks_the_relay_nothing(tmp_path, relay):
+    """Le modèle rapporté est le réglage courant, lu sans interroger le relais."""
     _shell(tmp_path).report_llm_error(429, _RATE_LIMITED)
-    assert len(relay.requests("GET", LLM + "/models")) == 1
+    relay.settle()
+    assert relay.requests("GET", LLM + "/models") == []
 
 
 def test_dedup_holds_across_mainjob_instances(tmp_path, relay, fast_clock):

@@ -13,6 +13,7 @@ install()
 
 from src.mirai.calc_prompt_function import call_llm
 from src.mirai.core import sse_pump
+from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.entrypoint import _send_telemetry_trace_impl
 from tests.stubs.fake_palette_dialog import build_palette
 from tests.stubs.fake_shell import FakeShell
@@ -51,14 +52,20 @@ def test_dm_response_is_not_logged(tmp_path, caplog):
     assert [line for line in lines if SECRET in line] == []
 
 
-def test_llm_request_logs_neither_the_document_nor_the_token(tmp_path, caplog):
+def test_llm_request_logs_neither_the_document_nor_the_token(tmp_path, caplog, network):
     job = make_job(config_dir=str(tmp_path))
     job.set_config("llm_base_urls", "https://llm.example/v1")
     job.set_config("llm_api_tokens", SECRET)
     job._urlopen = MagicMock(return_value=http_response({"data": [{"id": "model-a"}]}))
-    lines = _logged(caplog, lambda: job.make_chat_request(
-        [{"role": "system", "content": "Consigne"}, {"role": "user", "content": DOCUMENT}],
-        max_tokens=100))
+
+    def request_and_list():
+        job.make_chat_request(
+            [{"role": "system", "content": "Consigne"}, {"role": "user", "content": DOCUMENT}],
+            max_tokens=100)
+        MainJobShell(job).refresh_models()
+        network.settle()
+
+    lines = _logged(caplog, request_and_list)
     assert [line for line in lines if line.startswith("Models fetch curl")]
     assert _leaks(lines) == []
 

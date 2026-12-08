@@ -8,6 +8,7 @@ objet unique par processus, et non sur la classe MainJob.
 import threading
 
 from .. import credentials, local_config, log_setup
+from .model_list import ModelLists
 
 # Un enrôlement de fond rend la main en une ou deux secondes (refresh Keycloak,
 # POST /enroll) ; au-delà, on le laisse finir sans l'attendre.
@@ -65,6 +66,7 @@ class ShellRuntime:
         self.unhandled_reported = set()
         # Anti-tempête LlmRelayError : heure du dernier envoi par code d'erreur.
         self.llm_error_last_sent = {}
+        self.model_lists = ModelLists()
 
     def enrollment_settled(self):
         """Attend la fin de l'enrôlement en cours, au plus ENROLLMENT_WAIT_SECONDS ;

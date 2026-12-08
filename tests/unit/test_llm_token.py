@@ -38,7 +38,7 @@ ENROLLED = {"relayClientId": "client-2", "relayClientKey": "cle-2", "relayKeyExp
 
 @pytest.fixture(autouse=True)
 def _models(network):
-    """La liste des modèles, que chaque requête de chat consulte avec le même jeton."""
+    """La liste des modèles du service d'IA, pour les tests qui la demandent."""
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
 
 
@@ -302,6 +302,8 @@ def test_the_token_goes_under_the_configured_header_and_prefix(
     job = _job(tmp_path, **settings)
     credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
     assert _presented(_build(job), name) == value
+    MainJobShell(job).refresh_models()
+    network.settle()
     [models] = network.requests("GET", "/models")
     assert models.header(name) == value
 
@@ -429,11 +431,13 @@ def test_a_failed_renewal_neither_asks_the_user_nor_opens_the_browser(tmp_path, 
     assert toolkit.createMessageBox.call_args_list == []
 
 
-def test_a_failed_renewal_is_tried_twice_for_one_request(tmp_path, network):
-    """Une fois pour la requête de chat, une fois pour la liste des modèles."""
+def test_a_failed_renewal_is_tried_once_for_one_request(tmp_path, network):
+    """Seule la requête de chat demande une session : la liste des modèles se
+    demande à l'ouverture de la palette."""
     job = _renewing(tmp_path, network, REFUSED_RENEWAL)
     _build(job)
-    assert len(network.requests("POST", TOKEN)) == 2
+    network.settle()
+    assert len(network.requests("POST", TOKEN)) == 1
 
 
 def _llm(network, *statuses):
@@ -452,7 +456,7 @@ def test_a_refused_request_is_replayed_with_the_token_the_configuration_gives(
     step = _step(job)
     assert (step.error, step.text) == ("", "ok")
     assert _chats(network) == ["Bearer jeton-refuse", "Bearer jeton-du-dm"]
-    assert [sent.url for sent in network.sent if "/models" not in sent.url] == [
+    assert [sent.url for sent in network.sent] == [
         CHAT, DM + CONFIG, CHAT]
 
 
