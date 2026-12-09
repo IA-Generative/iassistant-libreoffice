@@ -663,6 +663,19 @@ def test_a_request_does_not_wait_when_no_configuration_is_on_its_way(tmp_path, n
     assert "ConfigWaitAtRun" not in [name for name, _ in spans_sent(network, COLLECTOR)]
 
 
+def test_the_service_announced_by_the_dm_gets_only_the_dm_token(tmp_path, network):
+    """Relancé sans le jeton du Device Management, le poste n'envoie pas au
+    service d'IA du DM la clé enregistrée pour son propre service."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    credentials.forget_all()
+    request = MainJobShell(_next_action(tmp_path)).build_chat_request(
+        [{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
+
+
 def test_a_snapshot_reread_without_its_token_does_not_hold_back_the_next_fetch(
         tmp_path, network, fast_clock):
     """Récent mais relu dans un LibreOffice relancé, il ne compte pas comme une
