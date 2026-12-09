@@ -149,9 +149,10 @@ def _hydrate_new_instance(tmp_path, snapshot):
     return job.config_cache
 
 
-def test_snapshot_with_token_is_not_hydrated_in_a_new_process(tmp_path):
+def test_snapshot_with_token_hydrates_in_a_new_process_without_the_token(tmp_path):
     credentials.forget_all()
-    assert _hydrate_new_instance(tmp_path, {"config": {"llmToken": "tok-123456"}}) is None
+    cache = _hydrate_new_instance(tmp_path, {"config": {"llmToken": "tok-123456"}})
+    assert cache == {"config": {"llmToken": ""}}
 
 
 def test_snapshot_with_token_hydrates_when_memory_holds_the_token(tmp_path):

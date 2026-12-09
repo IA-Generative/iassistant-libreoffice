@@ -1406,6 +1406,7 @@ class AssistantPalette:
         Une analyse dont le document a changé entre-temps est écartée.
         """
         try:
+            self.shell.wait_for_config("analysis")
             step = LLMClient(self.shell,
                              max_tokens=doc_analysis.MAX_TOKENS).step(
                                  messages, progress=progress)
@@ -1929,6 +1930,7 @@ class AssistantPalette:
         # couvrent le cas où la branche lève avant d'avoir rendu quoi que ce soit.
         kind, summary = "agentic", {"ok": False, "reason": "exception"}
         try:
+            self.shell.wait_for_config("run")
             if preset is not None and preset.mode == "pipeline":
                 kind = "pipeline"
                 summary = self._run_pipeline(preset, prompt_text, ctx, shown)

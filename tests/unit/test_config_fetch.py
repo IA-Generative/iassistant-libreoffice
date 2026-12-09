@@ -699,7 +699,7 @@ def test_config_cache_persist_and_hydrate_roundtrip(tmp_path):
     assert job2.config_cache == data
 
 
-def test_config_cache_hydrate_skips_when_stale(tmp_path):
+def test_config_cache_hydrate_keeps_an_old_snapshot(tmp_path):
     d = str(tmp_path)
     job = make_job(config_dir=d)
     local_config.write_json_atomic(
@@ -707,7 +707,7 @@ def test_config_cache_hydrate_skips_when_stale(tmp_path):
         {"ts": time.time() - (job.config_ttl + 100), "config_data": {"config": {}}})
     job.config_cache = None
     job._hydrate_config_cache()
-    assert job.config_cache is None
+    assert job.config_cache == {"config": {}}
 
 
 def test_config_cache_hydrate_noop_when_already_cached(tmp_path):

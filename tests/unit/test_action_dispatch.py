@@ -5,6 +5,7 @@ une action que rien ne traite laisse une trace. Un clic sans effet ni trace ne
 se diagnostique pas.
 """
 
+import time
 from unittest.mock import MagicMock, patch
 
 from src.mirai.i18n import t
@@ -161,6 +162,7 @@ def test_config_wait_reports_duration_and_outcome(monkeypatch):
     def _sleep(_seconds):
         job._fetching_config = False
         job.config_cache = {"config": {}}
+        job.config_loaded_at = time.time()
 
     monkeypatch.setattr("time.sleep", _sleep)
     job._wait_for_config("OpenAssistant")

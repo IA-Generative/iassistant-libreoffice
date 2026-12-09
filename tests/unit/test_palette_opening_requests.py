@@ -8,20 +8,22 @@ fenêtre. Ces tests disent quelles requêtes l'ouverture envoie, avec quel
 délai, depuis quel thread, et si elle attend leur réponse.
 """
 
-import threading
 import time
 import urllib.parse
 
 from src.mirai.core import entry
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.dm_responses import dm_response
-from tests.stubs.uno_stubs import make_job, make_jwt, seed_user_config
+from tests.stubs.fake_network import HeldAnswer
+from tests.stubs.uno_stubs import age_dm_snapshot, make_job, make_jwt, seed_user_config
 
 DM = "https://dm-a.example"
 CONFIG = "/config/config.json"
 PROXY = DM + "/llm/v1"
 TOKEN = "https://sso.example/realms/mirai/protocol/openid-connect/token"
 LIST = {"data": [{"id": "modele"}]}
+ENROLLED = {"enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
+            "relay_dm_base": DM, "relay_key_expires_at": 4102444800}
 
 
 class _Selection:
@@ -39,19 +41,6 @@ class _WriterDocument:
         @staticmethod
         def getSelection():
             return _Selection()
-
-
-class _HeldAnswer(threading.Event):
-    """Retient en vol la réponse d'une requête jusqu'à `set()`. `timed_out` dit
-    si le faux réseau a dû la lâcher seul, faute d'un `set()` à temps : celui
-    qui l'attendait n'a pas rendu la main avant."""
-
-    timed_out = False
-
-    def wait(self, timeout=None):
-        released = super().wait(timeout)
-        self.timed_out = self.timed_out or not released
-        return released
 
 
 def _job(tmp_path, **settings):
@@ -94,7 +83,7 @@ def _opening(job, network, held=None):
 def test_with_a_fresh_configuration_the_opening_asks_the_list_of_models_in_the_background(
         tmp_path, network, palette_module):
     """La palette s'affiche sans attendre la liste, encore en vol."""
-    models = _HeldAnswer()
+    models = HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer())
     network.on("GET", "/models", LIST, hold=models)
     job = _job(tmp_path)
@@ -106,7 +95,7 @@ def test_with_a_fresh_configuration_the_opening_asks_the_list_of_models_in_the_b
 def test_without_a_configuration_the_opening_fetches_it_in_the_background(
         tmp_path, network, palette_module):
     """La liste des modèles part sans attendre la configuration, encore en vol."""
-    config = _HeldAnswer()
+    config = HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer(), hold=config)
     network.on("GET", "/models", LIST)
     job = _job(tmp_path, llm_base_urls=PROXY)
@@ -118,7 +107,7 @@ def test_without_a_configuration_the_opening_fetches_it_in_the_background(
 def test_an_expired_token_of_the_device_management_is_renewed_in_the_background(
         tmp_path, network, palette_module):
     """La liste des modèles part sans jeton, sans attendre le renouvellement."""
-    renewal = _HeldAnswer()
+    renewal = HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer(llmTokenExpiresAt=1))
     network.on("GET", CONFIG, _proxy_answer(), hold=renewal)
     network.on("GET", "/models", LIST)
@@ -134,7 +123,7 @@ def test_outside_the_proxy_an_expired_session_is_renewed_in_the_background(
         tmp_path, network, palette_module):
     """Hors proxy, la liste des modèles demande une session : le renouvellement
     Keycloak part avant elle, en arrière-plan comme elle."""
-    renewal = _HeldAnswer()
+    renewal = HeldAnswer()
     network.on("GET", CONFIG, dm_response("keycloak"))
     network.on("POST", TOKEN, {"access_token": "acces-renouvele"}, hold=renewal)
     network.on("GET", "/models", LIST)
@@ -168,7 +157,7 @@ def test_an_opening_within_five_minutes_asks_nothing(tmp_path, network, palette_
 
 def test_two_openings_in_a_row_ask_the_list_once(tmp_path, network, palette_module):
     """La seconde ouverture arrive avant la réponse à la première."""
-    answer = _HeldAnswer()
+    answer = HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer())
     network.on("GET", "/models", LIST, hold=answer)
     job = _job(tmp_path)
@@ -180,3 +169,25 @@ def test_two_openings_in_a_row_ask_the_list_once(tmp_path, network, palette_modu
     network.settle()
     assert not answer.timed_out, "la première ouverture a attendu la liste"
     assert len(network.requests("GET", "/models")) == 1
+
+
+def test_an_action_opens_the_palette_while_the_configuration_is_on_its_way(
+        tmp_path, network, palette_module):
+    """Plus de cinq minutes après l'action précédente, la palette s'ouvre sur
+    l'instantané sans attendre le /config que l'action vient de lancer."""
+    config = HeldAnswer()
+    network.on("GET", CONFIG, _proxy_answer())
+    network.on("GET", CONFIG, _proxy_answer(), hold=config)
+    network.on("GET", "/models", LIST)
+    _warm(_job(tmp_path, **ENROLLED))
+    network.settle()
+    age_dm_snapshot(str(tmp_path), 301)
+    action = _job(tmp_path, **ENROLLED)
+    desktop = action.ctx.ServiceManager.createInstanceWithContext.return_value
+    desktop.getCurrentComponent.return_value = _WriterDocument()
+    action.trigger("OpenAssistant")
+    config.set()
+    network.settle()
+    assert not config.timed_out, "l'action a attendu la configuration"
+    assert network.requests("GET", "/llm/v1/models")
+

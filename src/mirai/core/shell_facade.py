@@ -56,6 +56,11 @@ class ShellServices(Protocol):
         lit `get_config("llm_default_models")`, si elle date de plus de cinq
         minutes. Ne bloque pas."""
 
+    def wait_for_config(self, purpose):
+        """Attend, au plus 15 s, la configuration que le Device Management est
+        en train d'envoyer, si celle en mémoire n'est pas fraîche. Bloque :
+        s'appelle hors du thread principal, avant la première requête à l'IA."""
+
     def data_dir(self):
         """Dossier des fichiers de l'utilisateur, dont la conversation."""
 
@@ -123,6 +128,12 @@ class MainJobShell:
             self._job._refresh_models()
         except Exception as exc:
             self.log(f"[models] rafraîchissement de la liste impossible : {exc}")
+
+    def wait_for_config(self, purpose):
+        try:
+            self._job._wait_for_config(purpose, span="ConfigWaitAtRun")
+        except Exception as exc:
+            self.log(f"[config] attente de la configuration impossible : {exc}")
 
     def data_dir(self):
         return self._job._data_dir()
