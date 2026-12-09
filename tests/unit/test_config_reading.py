@@ -588,31 +588,39 @@ def test_testing_the_model_waits_for_the_configuration_on_its_way(tmp_path, netw
                                           "llm_default_models": "modele-du-dm"}},
                hold=on_its_way)
     network.on("POST", "/chat/completions", status=500)
-    job = _job(tmp_path, background_refresh=True, llm_base_urls=LOCAL_LLM, **ENROLLED)
+    network.on("POST", COLLECTOR)
+    job = _job(tmp_path, background_refresh=True, llm_base_urls=LOCAL_LLM,
+               telemetryEnabled=True, telemetryEndpoint=COLLECTOR, **ENROLLED)
     threading.Timer(0.2, on_its_way.set).start()
     job.trigger("TestModel")
     network.settle()
     probes = network.requests("POST", "/chat/completions")
     assert probes and all(sent.url.startswith(DM_LLM) for sent in probes)
+    waits = [(name, attributes) for name, attributes in spans_sent(network, COLLECTOR)
+             if name.startswith("ConfigWait")]
+    assert [name for name, _ in waits] == ["ConfigWaitAtTrigger"]
+    assert waits[0][1]["config.wait_ms"] >= 200
 
 
-def _restarted(tmp_path, network, on_its_way, status=200, **settings):
-    """Un LibreOffice relancé dont l'action vient de demander la configuration,
-    encore en route : le jeton du Device Management n'est plus en mémoire."""
+def _on_a_stale_snapshot(tmp_path, network, on_its_way, state="libreoffice-relance",
+                         status=200, **settings):
+    """Une action vient de demander la configuration, encore en route, sur un
+    instantané qui n'est plus frais (`state`)."""
     network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
     network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}},
                status=status, hold=on_its_way)
     MainJobShell(_job(tmp_path, **settings)).recover_llm_auth()
-    credentials.forget_all()
+    SNAPSHOT_STATES[state](tmp_path)
     job = make_job(config_dir=str(tmp_path), background_refresh=True)
     job.trigger("Documentation")
     return MainJobShell(job)
 
 
-def test_a_request_waits_for_the_configuration_on_its_way(tmp_path, network):
+@pytest.mark.parametrize("state", SNAPSHOT_STATES)
+def test_a_request_waits_for_the_configuration_on_its_way(tmp_path, network, state):
     """Elle part avec le service d'IA et le jeton que la configuration apporte."""
     on_its_way = HeldAnswer()
-    shell = _restarted(tmp_path, network, on_its_way)
+    shell = _on_a_stale_snapshot(tmp_path, network, on_its_way, state)
     threading.Timer(0.2, on_its_way.set).start()
     shell.wait_for_config("run")
     request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
@@ -625,7 +633,7 @@ def test_a_request_waits_for_the_configuration_on_its_way(tmp_path, network):
 def test_the_wait_of_a_request_is_measured(tmp_path, network, status, available):
     network.on("POST", COLLECTOR)
     on_its_way = HeldAnswer()
-    shell = _restarted(tmp_path, network, on_its_way, status=status,
+    shell = _on_a_stale_snapshot(tmp_path, network, on_its_way, status=status,
                        telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
     threading.Timer(0.2, on_its_way.set).start()
     shell.wait_for_config("run")
@@ -640,7 +648,7 @@ def test_a_request_waits_fifteen_seconds_at_most(tmp_path, network, fast_clock):
     secondes : elle part, la configuration toujours en route."""
     network.on("POST", COLLECTOR)
     on_its_way = HeldAnswer()
-    shell = _restarted(tmp_path, network, on_its_way,
+    shell = _on_a_stale_snapshot(tmp_path, network, on_its_way,
                        telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
     shell.wait_for_config("run")
     on_its_way.set()

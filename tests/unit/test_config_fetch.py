@@ -736,9 +736,10 @@ def test_a_request_waits_for_the_fetch_its_action_has_not_started_yet(
     """La récupération demandée par l'action n'a pas encore commencé quand la
     demande arrive : la demande l'attend quand même, et part avec son jeton."""
     monkeypatch.setattr(webbrowser, "open", lambda *_a, **_k: True)
-    answer = {"config": {"llm_base_urls": "https://ia.example/v1"}}
-    network.on("GET", "/config/config.json", {"config": {**answer["config"], "llmToken": "jeton-1"}})
-    network.on("GET", "/config/config.json", {"config": {**answer["config"], "llmToken": "jeton-neuf"}})
+    network.on("GET", "/config/config.json",
+               {"config": {"llm_base_urls": "https://ia.example/v1", "llmToken": "jeton-1"}})
+    network.on("GET", "/config/config.json",
+               {"config": {"llm_base_urls": "https://ia.example/v1", "llmToken": "jeton-neuf"}})
     seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [A],
                                      "telemetryEnabled": False, "doc_url": "https://doc.example"})
     MainJobShell(make_job(config_dir=str(tmp_path))).recover_llm_auth()
@@ -747,9 +748,11 @@ def test_a_request_waits_for_the_fetch_its_action_has_not_started_yet(
     starts, fetch = threading.Event(), job._fetch_config
     job._fetch_config = lambda force=False: starts.wait(5) and fetch(force=force)
     job.trigger("Documentation")
-    threading.Timer(0.2, starts.set).start()
+    release = threading.Timer(0.2, starts.set)
+    release.start()
     shell = MainJobShell(job)
     shell.wait_for_config("run")
+    release.join()
     request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
     assert request.get_header("Authorization") == "Bearer jeton-neuf"
 
