@@ -167,6 +167,11 @@ dossier ne permet pas), le message en donne la raison.
    proposé et l'écrit à sa place ; sinon (un accord, une balise en champ) la
    ligne dit « vide à la génération, à reporter à la main » et rien n'est
    écrit.
+7. Une valeur de moins de 3 caractères (accord « e », civilité « M ») n'est
+   jamais cherchée dans le texte ordinaire. **Attendu** : la ligne dit
+   « valeur trop courte pour être remplacée sans risque, à reporter à la
+   main (« M » → « Mme ») », elle n'est pas cochable et rien n'est écrit ; seule
+   une balise `<nom>` restée dans l'acte reçoit une valeur courte.
 
 ### 11. Données et traces
 

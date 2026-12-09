@@ -22,6 +22,7 @@ from ..core.context import ToolContext
 from ..core.eloignement import fill
 from ..core.eloignement import link as link_mod
 from ..core.eloignement import options as options_mod
+from ..core.eloignement import snapshot as snapshot_mod
 from ..core.eloignement.session import DISABLED, get_session
 from ..core.eloignement.tools import registry as tools_registry
 from ..core.tool_calls import ToolResult
@@ -154,6 +155,11 @@ def change_line(change, labels):
         # Balise sans valeur à la génération : rien ne dit où elle va.
         return (f"{label} : vide à la génération, à reporter à la main "
                 f"(dossier : « {change['new']} »)")
+    if (change.get("modified_by_hand") and not change.get("bookmark")
+            and snapshot_mod.too_short(change["current"], change["new"])):
+        # « e », « M » : jamais cherchés dans le texte ordinaire.
+        return (f"{label} : valeur trop courte pour être remplacée sans risque, à reporter "
+                f"à la main ({_quoted(change['current'])} → {_quoted(change['new'])})")
     if change.get("modified_by_hand"):
         return f"{label} : modifié à la main, non remplacé (dossier : « {change['new']} »)"
     return f"{label} : {_quoted(change['current'])} → {_quoted(change['new'])}"

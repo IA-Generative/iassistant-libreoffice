@@ -13,6 +13,10 @@ quand le dossier lui donne enfin une valeur, « Actualiser » la propose. Elle
 est écrite là où le texte `<balise>` est resté ; ailleurs rien ne dit où elle
 va (un accord « » devenu « e »), elle est signalée et l'agent la reporte.
 
+Une valeur de moins de `MIN_LENGTH` caractères (l'accord « e », une civilité
+« M ») n'est jamais cherchée dans le texte ordinaire : elle y toucherait
+« né(e) » ou « M. le préfet ». L'écart est signalé, l'agent le reporte.
+
 Les fonctions qui touchent au document sont à appeler sur le thread principal.
 """
 
@@ -24,14 +28,18 @@ from . import fill
 PROPERTY = "MirAI.Eloignement.Valeurs"
 _REMOVEABLE = 128          # com.sun.star.beans.PropertyAttribute.REMOVEABLE
 _EDGE = r"\p{L}\p{N}_'’\-"
+MIN_LENGTH = 3
 _ICU_SPECIAL = re.compile(r"([\\.^$|?*+()\[\]{}/-])")
+
+
+def _literal(value):
+    return _ICU_SPECIAL.sub(r"\\\1", value)
 
 
 def bounded_pattern(value):
     """Expression régulière (ICU, celle de la recherche LibreOffice) qui trouve
     `value` telle quelle, sans rien de collé avant ni après."""
-    literal = _ICU_SPECIAL.sub(r"\\\1", value)
-    return f"(?<![{_EDGE}]){literal}(?![{_EDGE}])"
+    return f"(?<![{_EDGE}]){_literal(value)}(?![{_EDGE}])"
 
 
 def as_snapshot(values):
@@ -41,9 +49,18 @@ def as_snapshot(values):
 
 
 def _searched(balise, old):
-    """Ce qu'on cherche dans le document : l'ancienne valeur, ou la balise
-    restée telle quelle quand il n'y en avait pas."""
-    return old or f"<{balise}>"
+    """Ce qu'on cherche dans le document : l'ancienne valeur, sans rien de
+    collé, ou la balise restée telle quelle quand il n'y en avait pas. Les
+    chevrons bornent la balise : elle compte même collée à un mot
+    (« né<etranger.accord_sexe> »)."""
+    return bounded_pattern(old) if old else _literal(f"<{balise}>")
+
+
+def too_short(old, new):
+    """L'ancienne valeur est dans le texte ordinaire et elle, ou la nouvelle,
+    est trop courte pour y être cherchée sans risque. Une balise restée en
+    `<balise>` (ancienne valeur vide) n'est pas concernée : sa place est sûre."""
+    return bool(old) and (len(old) < MIN_LENGTH or 0 < len(new) < MIN_LENGTH)
 
 
 def text_plan(snapshot, values, occurrences):
@@ -51,7 +68,8 @@ def text_plan(snapshot, values, occurrences):
 
     `occurrences` : {balise: nombre d'endroits où l'ancienne valeur (ou la
     balise restée vide) est retrouvée}. Zéro : retouchée à la main, ou sans
-    emplacement connu ; signalée mais non remplacée."""
+    emplacement connu ; signalée mais non remplacée, comme une valeur trop
+    courte (`too_short`)."""
     changes = []
     for balise, old in snapshot.items():
         if balise not in values:
@@ -59,7 +77,8 @@ def text_plan(snapshot, values, occurrences):
         new = fill.as_text(values[balise])
         if new == old:
             continue
-        changes.append(fill.Change(balise, "", old, new, occurrences.get(balise, 0) == 0))
+        by_hand = occurrences.get(balise, 0) == 0 or too_short(old, new)
+        changes.append(fill.Change(balise, "", old, new, by_hand))
     return changes
 
 
@@ -92,9 +111,9 @@ def write_snapshot(model, snapshot):
         props.addProperty(PROPERTY, _REMOVEABLE, raw)
 
 
-def _find_all(model, value):
+def _find_all(model, pattern):
     descriptor = model.createSearchDescriptor()
-    descriptor.SearchString = bounded_pattern(value)
+    descriptor.SearchString = pattern
     descriptor.SearchRegularExpression = True
     descriptor.SearchCaseSensitive = True
     found = model.findAll(descriptor)
@@ -102,7 +121,8 @@ def _find_all(model, value):
 
 
 def count_occurrences(model, snapshot):
-    return {balise: len(_find_all(model, _searched(balise, old)))
+    return {balise: 0 if 0 < len(old) < MIN_LENGTH
+            else len(_find_all(model, _searched(balise, old)))
             for balise, old in snapshot.items()}
 
 
@@ -117,6 +137,8 @@ def apply_text_changes(model, changes):
     written = 0
     try:
         for change in changes:
+            if too_short(change.current, change.new):
+                continue
             ranges = _find_all(model, _searched(change.balise, change.current))
             for found in ranges:
                 found.setString(change.new)

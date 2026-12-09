@@ -110,3 +110,37 @@ def test_a_value_that_disappears_is_removed_and_can_come_back_as_a_report_only()
     assert again == [fill.Change("etranger.prenom", "", "", "Karim", True)]
     assert snapshot.apply_text_changes(doc, again) == 0      # rien à écrire : pas d'emplacement
     assert doc.text == "Alias : Karimou. Prénom : , ."
+
+
+@pytest.mark.parametrize("old,new", [("e", ""), ("M", "Mme"), ("Monsieur", "M")])
+def test_a_very_short_value_is_never_searched_in_ordinary_text(old, new):
+    text = "M. le préfet, Monsieur EXEMPLE-FICTIF né(e) le 01/01/1990, e"
+    doc = FakeWriterDoc(text=text)
+    snap = {"etranger.x": old}
+    snapshot.write_snapshot(doc, snap)
+    found = snapshot.count_occurrences(doc, snap)
+    assert found["etranger.x"] == (0 if len(old) < 3 else 1)
+    plan = snapshot.text_plan(snap, {"etranger.x": new}, {"etranger.x": 2})   # même « retrouvée »
+    assert plan == [fill.Change("etranger.x", "", old, new, True)]
+    assert snapshot.apply_text_changes(doc, plan) == 0       # même si on le lui demande
+    assert doc.text == text
+    assert snapshot.read_snapshot(doc) == snap
+
+
+def test_a_short_value_is_written_where_its_balise_is_still_in_the_text():
+    doc = FakeWriterDoc(text="né<etranger.accord_sexe> le 01/01/1990, né(e), e")
+    snap = {"etranger.accord_sexe": ""}
+    snapshot.write_snapshot(doc, snap)
+    plan = snapshot.text_plan(snap, {"etranger.accord_sexe": "e"},
+                              snapshot.count_occurrences(doc, snap))
+    assert plan == [fill.Change("etranger.accord_sexe", "", "", "e", False)]
+    assert snapshot.apply_text_changes(doc, plan) == 1
+    assert doc.text == "née le 01/01/1990, né(e), e"
+
+
+def test_a_short_value_without_its_balise_in_the_text_is_only_reported():
+    doc = FakeWriterDoc(text="né le 01/01/1990")
+    snap = {"etranger.accord_sexe": ""}
+    plan = snapshot.text_plan(snap, {"etranger.accord_sexe": "e"},
+                              snapshot.count_occurrences(doc, snap))
+    assert plan == [fill.Change("etranger.accord_sexe", "", "", "e", True)]
