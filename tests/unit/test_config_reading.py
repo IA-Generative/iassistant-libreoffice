@@ -634,6 +634,23 @@ def test_the_wait_of_a_request_is_measured(tmp_path, network, status, available)
     assert wait["config.wait_ms"] >= 200
 
 
+def test_a_request_waits_fifteen_seconds_at_most(tmp_path, network, fast_clock):
+    """Une configuration qui tarde ne retient pas la demande plus de quinze
+    secondes : elle part, la configuration toujours en route."""
+    network.on("POST", COLLECTOR)
+    on_its_way = HeldAnswer()
+    shell = _restarted(tmp_path, network, on_its_way,
+                       telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    shell.wait_for_config("run")
+    on_its_way.set()
+    network.settle()
+    [wait] = [attributes for name, attributes in spans_sent(network, COLLECTOR)
+              if name == "ConfigWaitAtRun"]
+    assert not on_its_way.timed_out, "la demande a attendu la configuration"
+    assert wait["config.available"] is False
+    assert 15000 <= wait["config.wait_ms"] < 16000
+
+
 def test_a_request_does_not_wait_when_its_configuration_is_fresh(tmp_path, network):
     """Une configuration de moins de cinq minutes suffit : la demande part sans
     attendre celle que l'action vient de redemander."""

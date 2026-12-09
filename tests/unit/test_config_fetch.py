@@ -3,9 +3,11 @@ import os
 import threading
 import time
 import urllib.error
+import webbrowser
 from unittest.mock import MagicMock, call
 
 from src.mirai import credentials, local_config
+from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.shell import runtime as shell_runtime
 from tests.stubs.helpers import http_response, make_update_directive
 from tests.stubs.uno_stubs import install, make_job, make_jwt, read_user_config, seed_user_config
@@ -727,6 +729,29 @@ def test_a_forced_fetch_the_dm_does_not_answer_returns_nothing(tmp_path):
     _device(tmp_path, dms)._fetch_config(force=True)
     dms.down.add(A)
     assert _restarted(tmp_path, dms)._fetch_config(force=True) is None
+
+
+def test_a_request_waits_for_the_fetch_its_action_has_not_started_yet(
+        tmp_path, network, monkeypatch):
+    """La récupération demandée par l'action n'a pas encore commencé quand la
+    demande arrive : la demande l'attend quand même, et part avec son jeton."""
+    monkeypatch.setattr(webbrowser, "open", lambda *_a, **_k: True)
+    answer = {"config": {"llm_base_urls": "https://ia.example/v1"}}
+    network.on("GET", "/config/config.json", {"config": {**answer["config"], "llmToken": "jeton-1"}})
+    network.on("GET", "/config/config.json", {"config": {**answer["config"], "llmToken": "jeton-neuf"}})
+    seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [A],
+                                     "telemetryEnabled": False, "doc_url": "https://doc.example"})
+    MainJobShell(make_job(config_dir=str(tmp_path))).recover_llm_auth()
+    credentials.forget_all()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    starts, fetch = threading.Event(), job._fetch_config
+    job._fetch_config = lambda force=False: starts.wait(5) and fetch(force=force)
+    job.trigger("Documentation")
+    threading.Timer(0.2, starts.set).start()
+    shell = MainJobShell(job)
+    shell.wait_for_config("run")
+    request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.get_header("Authorization") == "Bearer jeton-neuf"
 
 
 # ── timeout de fetch configurable ────────────────────────────

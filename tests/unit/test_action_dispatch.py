@@ -141,6 +141,7 @@ def test_the_new_spans_have_a_condensed_action_name():
 
     assert MainJob._ACTION_NAMES["ActionUnhandled"] == "dispatch.unhandled"
     assert MainJob._ACTION_NAMES["ConfigWaitAtTrigger"] == "config.wait"
+    assert MainJob._ACTION_NAMES["ConfigWaitAtRun"] == "config.wait"
 
 
 def test_config_wait_emits_nothing_when_config_is_ready():
@@ -149,7 +150,7 @@ def test_config_wait_emits_nothing_when_config_is_ready():
     job._fetching_config = False
     job.config_cache = {"config": {}}
 
-    assert job._wait_for_config("OpenAssistant") == 0
+    assert job._wait_for_config("TestModel") == 0
     assert seen == []
 
 
@@ -165,11 +166,11 @@ def test_config_wait_reports_duration_and_outcome(monkeypatch):
         job.config_loaded_at = time.time()
 
     monkeypatch.setattr("time.sleep", _sleep)
-    job._wait_for_config("OpenAssistant")
+    job._wait_for_config("TestModel")
 
     spans = dict(seen)
     assert "ConfigWaitAtTrigger" in spans
     attrs = spans["ConfigWaitAtTrigger"]
     assert attrs["config.available"] is True
     assert isinstance(attrs["config.wait_ms"], int)
-    assert attrs["action"] == "OpenAssistant"
+    assert attrs["action"] == "TestModel"

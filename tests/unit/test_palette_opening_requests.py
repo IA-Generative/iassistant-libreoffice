@@ -190,4 +190,3 @@ def test_an_action_opens_the_palette_while_the_configuration_is_on_its_way(
     network.settle()
     assert not config.timed_out, "l'action a attendu la configuration"
     assert network.requests("GET", "/llm/v1/models")
-
