@@ -58,8 +58,9 @@ class ShellServices(Protocol):
 
     def wait_for_config(self, purpose):
         """Attend, au plus 15 s, la configuration que le Device Management est
-        en train d'envoyer, si celle en mémoire n'est pas fraîche. Bloque :
-        s'appelle hors du thread principal, avant la première requête à l'IA."""
+        en train d'envoyer, si celle en mémoire n'est pas fraîche ; rend la main
+        tout de suite si rien n'est en route. Bloque : s'appelle hors du thread
+        principal, avant la première requête à l'IA."""
 
     def data_dir(self):
         """Dossier des fichiers de l'utilisateur, dont la conversation."""
