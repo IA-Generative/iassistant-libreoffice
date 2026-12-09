@@ -694,6 +694,20 @@ def test_the_service_announced_by_the_dm_gets_only_the_dm_token(tmp_path, networ
     assert request.get_header("Authorization") is None
 
 
+def test_without_an_ai_service_from_the_dm_the_key_goes_to_the_service_of_the_user(
+        tmp_path, network):
+    """Le DM nomme un jeton vide sans annoncer de service d'IA : la demande va au
+    service du poste, avec la clé enregistrée pour lui."""
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": "", "llm_api_tokens": ""}})
+    job = _job(tmp_path, background_refresh=True, llm_base_urls=LOCAL_LLM,
+               llm_api_tokens="cle-du-poste")
+    job.trigger("Documentation")
+    network.settle()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(LOCAL_LLM)
+    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
 def test_a_snapshot_reread_without_its_token_does_not_hold_back_the_next_fetch(
         tmp_path, network, fast_clock):
     """Récent mais relu dans un LibreOffice relancé, il ne compte pas comme une
