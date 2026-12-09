@@ -569,6 +569,23 @@ def test_an_action_starts_on_the_snapshot_without_waiting_for_the_configuration(
     assert job.get_config("api_type", None) == "responses"
 
 
+@pytest.mark.parametrize("action", ["settings", "AboutDialog", "Documentation"])
+def test_settings_about_and_documentation_open_while_the_configuration_is_on_its_way(
+        tmp_path, network, monkeypatch, action):
+    """Seul « Tester le modèle » attend la configuration avant de s'ouvrir."""
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}})
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}}, hold=on_its_way)
+    MainJobShell(_job(tmp_path)).recover_llm_auth()
+    credentials.forget_all()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    monkeypatch.setattr(job, "settings_box", lambda _title: None)
+    job.trigger(action)
+    on_its_way.set()
+    network.settle()
+    assert not on_its_way.timed_out, f"{action} a attendu la configuration"
+
+
 def test_without_a_snapshot_an_action_starts_on_the_local_settings(tmp_path, network):
     on_its_way = HeldAnswer()
     network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "responses"}},
@@ -634,7 +651,7 @@ def test_the_wait_of_a_request_is_measured(tmp_path, network, status, available)
     network.on("POST", COLLECTOR)
     on_its_way = HeldAnswer()
     shell = _on_a_stale_snapshot(tmp_path, network, on_its_way, status=status,
-                       telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+                                 telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
     threading.Timer(0.2, on_its_way.set).start()
     shell.wait_for_config("run")
     [wait] = [attributes for name, attributes in spans_sent(network, COLLECTOR)
@@ -649,7 +666,7 @@ def test_a_request_waits_fifteen_seconds_at_most(tmp_path, network, fast_clock):
     network.on("POST", COLLECTOR)
     on_its_way = HeldAnswer()
     shell = _on_a_stale_snapshot(tmp_path, network, on_its_way,
-                       telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+                                 telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
     shell.wait_for_config("run")
     on_its_way.set()
     network.settle()
