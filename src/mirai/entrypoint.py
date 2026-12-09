@@ -4074,8 +4074,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if cancel_flag and cancel_flag.get("cancel"):
             log_to_file("Reload config: canceled before fetch")
             return {}
+        started = time.time()
         config_data = self._fetch_config(force=True)
-        if not config_data:
+        # Sans réponse du DM, la récupération rend l'instantané en cache.
+        if not config_data or self._config_last_failure_at >= started:
             log_to_file("Reload config: failed to fetch config_data")
             return {}
         if cancel_flag and cancel_flag.get("cancel"):

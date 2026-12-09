@@ -4,7 +4,7 @@ ni `proxy_allow_insecure_ssl` (dont la valeur True du gabarit DM couperait la v�
 
 from unittest.mock import MagicMock
 
-from tests.stubs.uno_stubs import install, make_job
+from tests.stubs.uno_stubs import install, make_job, seed_user_config
 
 install()
 
@@ -29,3 +29,14 @@ def test_reload_cancelled_before_fetch_returns_empty(tmp_path):
     job._fetch_config = MagicMock()
     assert job._refresh_config_to_local(cancel_flag={"cancel": True}) == {}
     job._fetch_config.assert_not_called()
+
+
+def test_reload_says_so_when_the_device_management_does_not_answer(tmp_path, network):
+    """L'instantané d'un échange précédent ne passe pas pour une réponse du DM."""
+    network.on("GET", "/config/config.json", {"config": {"api_type": "chat"}})
+    network.on("GET", "/config/config.json", status=503)
+    seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": ["https://dm.example"],
+                                     "telemetryEnabled": False})
+    assert make_job(config_dir=str(tmp_path))._refresh_config_to_local() == {"api_type": "chat"}
+
+    assert make_job(config_dir=str(tmp_path))._refresh_config_to_local() == {}
