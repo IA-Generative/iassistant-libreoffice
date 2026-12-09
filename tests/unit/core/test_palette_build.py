@@ -154,8 +154,8 @@ def test_closing_the_palette_during_an_action_leaves_undo_working(
 
 def test_a_run_waits_for_the_configuration_in_its_own_thread_before_asking(
         palette_module):
-    """La configuration en route s'attend dans le thread du run, avant la
-    première requête : la palette reste utilisable pendant l'attente."""
+    """La configuration en route s'attend dans le thread du run, avant sa
+    première requête, et non sur le thread principal."""
     from src.mirai.core.context import ToolContext
     from src.mirai.core.ui_thread import MainThreadDispatcher
     from tests.stubs.fake_async_callback import FakeAsyncCallback, FakeUnoContext

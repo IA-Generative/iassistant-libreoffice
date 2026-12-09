@@ -22,6 +22,7 @@ CONFIG = "/config/config.json"
 TOKEN = "jeton-du-dm"
 LOCAL_LLM = "https://ia-du-poste.example/v1"
 DM_LLM = "https://ia-du-dm.example/v1"
+NEW_DM_LLM = "https://nouvelle-ia-du-dm.example/v1"
 COLLECTOR = "https://collecteur.example/v1/traces"
 ENROLLED = {"enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
             "relay_dm_base": DM, "relay_key_expires_at": 4102444800}
@@ -599,7 +600,7 @@ def _restarted(tmp_path, network, on_its_way, status=200, **settings):
     """Un LibreOffice relancé dont l'action vient de demander la configuration,
     encore en route : le jeton du Device Management n'est plus en mémoire."""
     network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
-    network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": DM_LLM}},
+    network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}},
                status=status, hold=on_its_way)
     MainJobShell(_job(tmp_path, **settings)).recover_llm_auth()
     credentials.forget_all()
@@ -615,7 +616,7 @@ def test_a_request_waits_for_the_configuration_on_its_way(tmp_path, network):
     threading.Timer(0.2, on_its_way.set).start()
     shell.wait_for_config("run")
     request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
-    assert request.full_url.startswith(DM_LLM)
+    assert request.full_url.startswith(NEW_DM_LLM)
     assert request.get_header("Authorization") == "Bearer jeton-neuf"
 
 
