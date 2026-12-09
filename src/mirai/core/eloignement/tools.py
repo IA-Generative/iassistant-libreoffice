@@ -84,13 +84,14 @@ def generer_acte(ctx, args):
     def open_and_scan():
         model = session.open_linked(path, link, header=args.get("_header") or {},
                                     modele_nom=modele_nom, snapshot=snapshot)
-        names = fill.placeholder_names(fill.find_placeholders(model))
         state = session.attach(model)
-        state.empty = list(dict.fromkeys(list(labels) + names))
+        # Ce qu'Éloignement signale est gardé : le volet n'en montre que ce
+        # qui est encore dans le document (fill.remaining).
+        state.empty = list(labels)
         state.labels = labels
         if session.ui is not None:
             session.ui.refresh(model)
-        return state.empty
+        return fill.remaining(model, state.empty)
 
     empty = ctx.on_main(open_and_scan, timeout=60)
     return ToolResult("", True, f"acte ouvert, {len(empty)} balise(s) à compléter",

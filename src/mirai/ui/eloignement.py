@@ -676,7 +676,7 @@ class Panel:
             text, tone = session.describe(self.doc)
             f.set_label("state", text, TONES.get(tone, "text_body"))
         try:
-            names = fill.placeholder_names(fill.find_placeholders(self.doc))
+            names = fill.remaining(self.doc, state.empty)
         except Exception:
             names = list(state.empty)
         self.labels_shown = names

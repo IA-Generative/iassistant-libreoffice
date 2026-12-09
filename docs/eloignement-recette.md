@@ -59,6 +59,12 @@ ce point (audience vérifiée par le DM).
    « Version : 1 », et la liste « À compléter » des balises restées vides.
 8. Cliquez une balise de la liste. **Attendu** : elle est sélectionnée dans
    le document.
+   La liste suit le document : une balise y figure tant que son texte
+   `<balise>` (ou son champ) est dans l'acte, corps, en-tête ou pied de page,
+   avec ou sans point, en minuscules ou en majuscules
+   (`<delai_depart_volontaire>`, `<DATE_ENTREE_EN_FRANCE>`). Remplacez-en une
+   par sa valeur, rouvrez le volet : elle a quitté la liste, les autres y sont
+   toujours. Ctrl+Z la fait revenir.
 9. Fichier > Propriétés > Propriétés personnalisées. **Attendu** :
    `MirAI.Eloignement.Dossier`, `.Modele`, `.Document`, `.Version`. Rien dans
    le texte.

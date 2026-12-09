@@ -3,7 +3,9 @@ document, document Writer minimal, relais HTTP scripté et façade."""
 
 import json
 import os
+import re
 import tempfile
+from types import SimpleNamespace
 
 
 class FakeUserProperties:
@@ -91,6 +93,89 @@ class FakeLinkedDoc:
 
     def getBookmarks(self):
         raise AttributeError("pas de signets dans ce faux document")
+
+
+class _FakeRange:
+    """Plage trouvée par une recherche : elle suit le texte quand une plage
+    placée avant elle est réécrite."""
+
+    def __init__(self, doc, start, end):
+        self.doc, self.start, self.end = doc, start, end
+
+    def getString(self):
+        return self.doc.text[self.start:self.end]
+
+    def setString(self, value):
+        doc, shift = self.doc, len(value) - (self.end - self.start)
+        doc.text = doc.text[:self.start] + value + doc.text[self.end:]
+        for other in doc.ranges:
+            if other is not self and other.start >= self.end:
+                other.start += shift
+                other.end += shift
+        self.end += shift
+
+
+class FakePlaceholderField:
+    """Champ « espace réservé » (`text:placeholder`) de Writer."""
+
+    def __init__(self, placeholder):
+        self.PlaceHolder = placeholder
+
+    def supportsService(self, name):
+        return name == "com.sun.star.text.TextField.JumpEdit"
+
+    def getAnchor(self):
+        return self
+
+
+class FakeWriterDoc(FakeLinkedDoc):
+    """Document dont le texte se cherche comme dans Writer : `findAll` et
+    `findFirst` parcourent `text` (corps, en-têtes et pieds confondus, comme
+    le fait Writer), jamais le contenu des champs."""
+
+    def __init__(self, text="", fields=(), **kwargs):
+        super().__init__(text=text, **kwargs)
+        self.fields = [FakePlaceholderField(p) for p in fields]
+        self.ranges = []
+        self.selected = []
+        self.undo = SimpleNamespace(enterUndoContext=lambda _label: None,
+                                    leaveUndoContext=lambda: None)
+
+    def getTextFields(self):
+        fields = list(self.fields)
+        return SimpleNamespace(createEnumeration=lambda: SimpleNamespace(
+            hasMoreElements=lambda: bool(fields), nextElement=lambda: fields.pop(0)))
+
+    def getText(self):
+        return SimpleNamespace(compareRegionStarts=lambda _a, _b: 0)
+
+    def createSearchDescriptor(self):
+        return SimpleNamespace(SearchString="", SearchRegularExpression=False,
+                               SearchCaseSensitive=False)
+
+    def _find(self, descriptor):
+        pattern = descriptor.SearchString
+        if descriptor.SearchRegularExpression:
+            pattern = pattern.replace(r"\p{L}\p{N}_", r"\w")     # ICU → `re`
+        else:
+            pattern = re.escape(pattern)
+        self.ranges = [_FakeRange(self, m.start(), m.end())
+                       for m in re.finditer(pattern, self.text)]
+        return self.ranges
+
+    def findAll(self, descriptor):
+        found = self._find(descriptor)
+        return SimpleNamespace(getCount=lambda: len(found), getByIndex=lambda i: found[i])
+
+    def findFirst(self, descriptor):
+        found = self._find(descriptor)
+        return found[0] if found else None
+
+    def getCurrentController(self):
+        return SimpleNamespace(select=self.selected.append)
+
+    def getUndoManager(self):
+        return self.undo
 
 
 class ScriptedRelay:
