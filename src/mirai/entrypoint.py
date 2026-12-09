@@ -1075,7 +1075,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 return config_data
         finally:
             self._fetching_config = False
-        if self.config_cache:
+        # Un fetch forcé attend la réponse du DM : l'instantané en cache n'en est pas une.
+        if self.config_cache and not force:
             log_to_file("DM config fetch failed: using stale cache")
             return self.config_cache
         return None
@@ -4086,10 +4087,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if cancel_flag and cancel_flag.get("cancel"):
             log_to_file("Reload config: canceled before fetch")
             return {}
-        started = time.time()
         config_data = self._fetch_config(force=True)
-        # Sans réponse du DM, la récupération rend l'instantané en cache.
-        if not config_data or self._config_last_failure_at >= started:
+        if not config_data:
             log_to_file("Reload config: failed to fetch config_data")
             return {}
         if cancel_flag and cancel_flag.get("cancel"):

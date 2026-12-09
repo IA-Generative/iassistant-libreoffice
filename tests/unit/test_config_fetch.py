@@ -719,6 +719,16 @@ def test_config_cache_hydrate_noop_when_already_cached(tmp_path):
     assert job.config_cache == {"config": {"already": "loaded"}}
 
 
+def test_a_forced_fetch_the_dm_does_not_answer_returns_nothing(tmp_path):
+    """L'instantané en cache n'est pas une réponse du DM : qui force la
+    récupération (rechargement, À propos, premier enrôlement) apprend qu'elle a
+    échoué."""
+    dms = FakeDms()
+    _device(tmp_path, dms)._fetch_config(force=True)
+    dms.down.add(A)
+    assert _restarted(tmp_path, dms)._fetch_config(force=True) is None
+
+
 # ── timeout de fetch configurable ────────────────────────────
 
 def test_config_fetch_uses_configurable_timeout():
