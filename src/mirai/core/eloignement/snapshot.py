@@ -8,6 +8,11 @@ où rien n'y est collé (lettre, chiffre, trait d'union, apostrophe, souligné) 
 valeur qu'on ne retrouve plus a été retouchée à la main : elle n'est pas
 remplacée. C'est la règle du complément Word.
 
+Une balise sans valeur à la génération est gardée vide dans l'instantané :
+quand le dossier lui donne enfin une valeur, « Actualiser » la propose. Elle
+est écrite là où le texte `<balise>` est resté ; ailleurs rien ne dit où elle
+va (un accord « » devenu « e »), elle est signalée et l'agent la reporte.
+
 Les fonctions qui touchent au document sont à appeler sur le thread principal.
 """
 
@@ -30,20 +35,23 @@ def bounded_pattern(value):
 
 
 def as_snapshot(values):
-    """{balise: texte inséré} pour les balises qui ont une valeur."""
-    out = {}
-    for name, value in (values or {}).items():
-        text = fill.as_text(value).strip()
-        if fill.balise_name(str(name)) and text:
-            out[str(name)] = text
-    return out
+    """{balise: texte inséré}, "" pour une balise sans valeur."""
+    return {str(name): fill.as_text(value).strip()
+            for name, value in (values or {}).items() if fill.balise_name(str(name))}
+
+
+def _searched(balise, old):
+    """Ce qu'on cherche dans le document : l'ancienne valeur, ou la balise
+    restée telle quelle quand il n'y en avait pas."""
+    return old or f"<{balise}>"
 
 
 def text_plan(snapshot, values, occurrences):
     """Écarts entre l'instantané et le dossier.
 
-    `occurrences` : {balise: nombre d'endroits où l'ancienne valeur est
-    retrouvée}. Zéro : retouchée à la main, signalée mais non remplacée."""
+    `occurrences` : {balise: nombre d'endroits où l'ancienne valeur (ou la
+    balise restée vide) est retrouvée}. Zéro : retouchée à la main, ou sans
+    emplacement connu ; signalée mais non remplacée."""
     changes = []
     for balise, old in snapshot.items():
         if balise not in values:
@@ -71,7 +79,7 @@ def read_snapshot(model):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+    return {str(k): v for k, v in data.items() if isinstance(v, str)}
 
 
 def write_snapshot(model, snapshot):
@@ -94,7 +102,8 @@ def _find_all(model, value):
 
 
 def count_occurrences(model, snapshot):
-    return {balise: len(_find_all(model, old)) for balise, old in snapshot.items()}
+    return {balise: len(_find_all(model, _searched(balise, old)))
+            for balise, old in snapshot.items()}
 
 
 def apply_text_changes(model, changes):
@@ -108,15 +117,12 @@ def apply_text_changes(model, changes):
     written = 0
     try:
         for change in changes:
-            ranges = _find_all(model, change.current)
+            ranges = _find_all(model, _searched(change.balise, change.current))
             for found in ranges:
                 found.setString(change.new)
             if ranges:
                 written += len(ranges)
-                if change.new:
-                    snapshot[change.balise] = change.new
-                else:
-                    snapshot.pop(change.balise, None)
+                snapshot[change.balise] = change.new
         write_snapshot(model, snapshot)
     finally:
         undo.leaveUndoContext()

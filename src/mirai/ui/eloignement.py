@@ -150,9 +150,17 @@ def change_line(change, labels):
     étendue n'est plus sûre (une frappe par-dessus la valeur peut ne garder
     que la première lettre dans le signet)."""
     label = labels.get(change["balise"], change["balise"])
+    if change.get("modified_by_hand") and not change["current"] and not change.get("bookmark"):
+        # Balise sans valeur à la génération : rien ne dit où elle va.
+        return (f"{label} : vide à la génération, à reporter à la main "
+                f"(dossier : « {change['new']} »)")
     if change.get("modified_by_hand"):
         return f"{label} : modifié à la main, non remplacé (dossier : « {change['new']} »)"
-    return f"{label} : « {change['current']} » → « {change['new']} »"
+    return f"{label} : {_quoted(change['current'])} → {_quoted(change['new'])}"
+
+
+def _quoted(value):
+    return f"« {value} »" if value else "(vide)"
 
 
 # -- tâches de fond ------------------------------------------------------------------

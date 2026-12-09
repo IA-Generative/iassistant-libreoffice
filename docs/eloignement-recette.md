@@ -161,6 +161,12 @@ dossier ne permet pas), le message en donne la raison.
    prénom changé dans le dossier, lieu de naissance retouché dans Writer.
    **Attendu** : le prénom est proposé ; le lieu de naissance est listé
    « modifié à la main, non remplacé » et reste tel quel.
+6. Sur un acte généré alors qu'une valeur manquait au dossier, renseignez-la
+   dans Éloignement puis « Actualiser depuis le dossier ». **Attendu** : si la
+   balise est restée en texte dans l'acte, « (vide) → « valeur » » est
+   proposé et l'écrit à sa place ; sinon (un accord, une balise en champ) la
+   ligne dit « vide à la génération, à reporter à la main » et rien n'est
+   écrit.
 
 ### 11. Données et traces
 

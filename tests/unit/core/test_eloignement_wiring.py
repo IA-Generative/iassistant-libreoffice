@@ -128,6 +128,18 @@ def test_a_hand_edited_passage_is_shown_but_never_offered_for_replacement():
     assert "non remplacé" in line and "« J »" not in line   # l'étendue retouchée n'est pas sûre
 
 
+def test_a_value_empty_at_generation_is_reported_with_its_own_wording():
+    appeared = {"balise": "etranger.accord_sexe", "bookmark": "", "current": "", "new": "e",
+                "modified_by_hand": True}
+    line = ui.change_line(appeared, {"etranger.accord_sexe": "Accord"})
+    assert line == "Accord : vide à la génération, à reporter à la main (dossier : « e »)"
+    in_place = {**appeared, "balise": "etranger.civilite", "new": "Madame",
+                "modified_by_hand": False}
+    assert ui.change_line(in_place, {}) == "etranger.civilite : (vide) → « Madame »"
+    emptied_by_hand = {**appeared, "bookmark": "m3"}
+    assert "modifié à la main" in ui.change_line(emptied_by_hand, {})
+
+
 def test_the_panel_says_that_ctrl_s_saves_into_the_dossier():
     assert ui.save_hint("13") == "Ctrl+S enregistre dans le dossier n° 13 d'Éloignement."
 
