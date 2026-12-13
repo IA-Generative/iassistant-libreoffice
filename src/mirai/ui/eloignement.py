@@ -1178,6 +1178,9 @@ MENU_NEW = "EloignementNew"
 MENU_FILL = "EloignementFill"
 MENU_SESSION = "EloignementSession"
 MENU_COMMAND = "service:fr.gouv.interieur.mirai.do?EloignementMenu&src=menu"
+# Un menu de la barre ne porte pas d'image (macOS les ignore) : l'emoji du
+# titre fait l'icône, comme « 🤖 MIrAI », et reprend la chip de la palette.
+MENU_TITLE = "🏛️ Éloignement"
 MENU_ITEMS = ((MENU_NEW, "Nouvel acte…"), (MENU_FILL, "Remplir depuis un dossier"),
               (None, ""), (MENU_SESSION, "Session MirAI / Se reconnecter…"))
 # Les menus des extensions (« 🤖 MIrAI ») se placent devant « Fenêtre » : y
@@ -1240,7 +1243,7 @@ def sync_menu(shell, enabled, frame):
     if enabled:
         before = menu_index(settings, _MENU_BEFORE)
         _insert_item(settings, before if before >= 0 else settings.getCount(),
-                     (_prop("CommandURL", MENU_COMMAND), _prop("Label", TITLE),
+                     (_prop("CommandURL", MENU_COMMAND), _prop("Label", MENU_TITLE),
                       _prop("Type", 0),
                       _prop("ItemDescriptorContainer", _menu_popup(settings, shell.uno_ctx))))
     else:

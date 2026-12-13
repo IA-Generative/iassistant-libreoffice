@@ -277,6 +277,7 @@ def test_the_menu_appears_next_to_the_extension_menus_and_is_not_saved(monkeypat
     assert _commands(element.applied) == [".uno:ToolsMenu", ui.MENU_COMMAND,
                                           ".uno:WindowList", ".uno:HelpMenu"]
     assert element.props == {"Persistent": False}
+    assert ui._item_value(element.applied.items[1], "Label") == "🏛️ Éloignement"
     popup = ui._item_value(element.applied.items[1], "ItemDescriptorContainer")
     assert _commands(popup) == [ui.menu_command(ui.MENU_NEW), ui.menu_command(ui.MENU_FILL),
                                 None, ui.menu_command(ui.MENU_SESSION)]
