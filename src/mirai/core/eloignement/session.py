@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 
+from ..shell_facade import SESSION_CONNECTED, SESSION_RENEWABLE, SESSION_SIGNED_OUT
 from ..ui_thread import MainThreadDispatcher
 from . import api
 from . import link as link_mod
@@ -42,8 +43,14 @@ MAX_SLEEP_S = 600
 
 DISABLED = "Éloignement est désactivé sur ce poste."
 NOT_OFFERED = "Éloignement n'est pas proposé par le device management de ce poste."
-NOT_SIGNED_IN = ("Session MirAI indisponible : reconnectez-vous depuis le menu « 🤖 MIrAI », "
-                 "puis recommencez.")
+NOT_SIGNED_IN = ("Session MirAI expirée : reconnectez-vous (« Se reconnecter », dans le menu "
+                 "« Éloignement » ou le volet du document), puis recommencez.")
+SESSION_TEXT = {
+    SESSION_CONNECTED: ("Session MirAI : connectée", "success"),
+    SESSION_RENEWABLE: ("Session MirAI : connectée", "success"),
+    SESSION_SIGNED_OUT: ("Session MirAI expirée : reconnectez-vous pour envoyer "
+                         "et lire les dossiers.", "error"),
+}
 UNREACHABLE = "Device management injoignable pour le moment : réessayez dans un instant."
 
 _session = [None]
@@ -60,6 +67,11 @@ def get_session(shell):
 
 def reset_for_tests():
     _session[0] = None
+
+
+def session_lost(text):
+    """Vrai si un message d'erreur dit que la session MirAI est perdue."""
+    return api.SESSION_LOST.lower() in str(text or "").lower()
 
 
 # -- fichiers -----------------------------------------------------------------------
@@ -219,6 +231,39 @@ class Session:
             raise api.EloignementError(status, NOT_OFFERED)
         self._discovery = (time.time(), True)
 
+    # -- session de l'agent -------------------------------------------------------------
+
+    def sign_in_state(self):
+        """État de la session SSO de l'agent, sans réseau ; illisible = connectée,
+        pour ne jamais crier à la déconnexion sur une absence d'information."""
+        try:
+            return self.shell.session_state()
+        except Exception:
+            return SESSION_CONNECTED
+
+    def session_line(self, model=None):
+        """(texte, ton, reconnexion proposée) pour le volet. Une session
+        renouvelable est perdue aussi quand un envoi l'a constaté."""
+        state = self.sign_in_state()
+        entry = None
+        if model is not None:
+            doc = self._docs.get(id(model))
+            entry = self.outbox.get(doc.key) if doc is not None and doc.key else None
+        if state != SESSION_SIGNED_OUT and entry is not None and session_lost(entry.message):
+            state = SESSION_SIGNED_OUT
+        text, tone = SESSION_TEXT.get(state, SESSION_TEXT[SESSION_SIGNED_OUT])
+        return text, tone, state == SESSION_SIGNED_OUT
+
+    def sign_in(self):
+        """Geste de l'agent : renouvelle ou propose la connexion (thread
+        principal), puis relance la file d'envoi. Rend vrai si connecté."""
+        ok = bool(self.shell.sign_in())
+        self.log(f"[eloignement] reconnexion sur geste : {'réussie' if ok else 'non aboutie'}")
+        if ok:
+            self._discovery = (0.0, False)
+            self.kick()
+        return ok
+
     def require(self):
         """Lève une EloignementError lisible si la fonction n'est pas utilisable."""
         if not self.enabled():
@@ -308,6 +353,13 @@ class Session:
             self.set_status(model, "En attente d'envoi : " + DISABLED, "warning")
             return entry
         self.set_status(model, "En attente d'envoi…", "warning")
+        if self.sign_in_state() == SESSION_SIGNED_OUT:
+            # Ctrl+S est un geste de l'agent : c'est le moment de proposer la
+            # connexion, l'envoi part ensuite de la file.
+            offer = getattr(self.ui, "offer_sign_in", None)
+            if offer is not None:
+                offer(model)
+                return entry
         self.kick()
         return entry
 

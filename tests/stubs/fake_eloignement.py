@@ -210,6 +210,18 @@ class FakeEloignementShell:
         self.uno_ctx = None
         self.logs = []
         self.config = {}
+        self.session = "connected"     # état de la session SSO de l'agent
+        self.sign_in_answer = "jeton"   # ce que rend une connexion proposée
+        self.sign_ins = 0
+
+    def session_state(self):
+        return self.session
+
+    def sign_in(self):
+        self.sign_ins += 1
+        if self.sign_in_answer:
+            self.session = "connected"
+        return self.sign_in_answer
 
     def data_dir(self):
         return self.directory

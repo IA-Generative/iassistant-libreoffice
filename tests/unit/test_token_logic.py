@@ -177,3 +177,31 @@ def test_a_refresh_token_the_sso_declares_dead_is_not_sent_again():
         assert job.get_config("refresh_token", "") == ""
     finally:
         shutil.rmtree(config_dir, ignore_errors=True)
+
+
+class TestBrowserSignIn(unittest.TestCase):
+    """La connexion par le navigateur demande la session longue (offline_access)."""
+
+    def test_the_browser_sign_in_is_built_with_the_offline_session_request(self):
+        config_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, config_dir, True)
+        job = make_job(config_dir=config_dir)
+        seed_user_config(config_dir, {
+            "keycloakIssuerUrl": "https://sso.exemple", "keycloakRealm": "mirai",
+            "keycloakClientId": "bootstrap",
+            "keycloak_redirect_uri": "http://localhost:28443/callback",
+            "keycloak_allowed_redirect_uri": ["http://localhost:28443/callback"],
+            "enrolled": True})
+        toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+        toolkit.createMessageBox.return_value.execute.return_value = 1   # « OK »
+
+        class Built(Exception):
+            pass
+
+        with patch("src.mirai.shell.sso_session.authorization_query",
+                   side_effect=Built) as built:
+            with self.assertRaises(Built):
+                job._authorization_code_flow({})
+        client_id, redirect_uri = built.call_args.args[:2]
+        self.assertEqual((client_id, redirect_uri),
+                         ("bootstrap", "http://localhost:28443/callback"))

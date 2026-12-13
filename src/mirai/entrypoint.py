@@ -162,7 +162,7 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, token_refresh
+from .shell import config_fetch, dm_bases, sso_session, token_refresh
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_result import apply_settings_result
@@ -3526,14 +3526,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         code_challenge = self._pkce_code_challenge(code_verifier)
         state = uuid.uuid4().hex
 
-        query = urllib.parse.urlencode({
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-            "state": state
-        })
+        query = sso_session.authorization_query(client_id, redirect_uri, code_challenge, state)
         auth_url = f"{auth_endpoint}?{query}"
         log_to_file(
             "Keycloak auth URL built: "
@@ -3728,6 +3721,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if isinstance(token_response, dict) and token_response.get("access_token"):
             self._store_tokens(token_response)
             access_token = token_response.get("access_token")
+            log_to_file("Keycloak refresh token type: " + (sso_session.refresh_token_kind(
+                token_response.get("refresh_token")) or "unknown"))
             try:
                 if wiz_dialog and wiz_update and wiz_toolkit and wiz_state:
                     wiz_update(
@@ -6270,9 +6265,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             from .core.entry import open_palette
             open_palette(self, model)
             return
-        if action == "Eloignement":
+        if action.startswith("Eloignement"):
             from .core.entry import open_eloignement
-            open_eloignement(self, model)
+            open_eloignement(self, model, action)
             return
 
         if self._handle_shell_action(action):

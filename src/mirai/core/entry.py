@@ -127,15 +127,15 @@ def open_palette(job, model):
         return None
 
 
-def open_eloignement(job, model):
-    """Commande « Éloignement » (palette, barre d'outils)."""
+def open_eloignement(job, model, action="Eloignement"):
+    """Commandes « Éloignement… » (barre d'outils, menu Éloignement)."""
     shell = MainJobShell(job)
     if not shell.feature_enabled("eloignement"):
         shell.log("[eloignement] commande ignorée : interrupteur éteint")
         return None
     try:
         from ..ui.eloignement import open_eloignement as _open
-        return _open(shell, model)
+        return _open(shell, model, action)
     except Exception:
         import traceback
         shell.log("[eloignement] ÉCHEC :\n" + traceback.format_exc())

@@ -7,6 +7,12 @@
   l'enregistrement, balises à compléter, actions.
 - E2b « Options de génération » : ce que le modèle exige, décrit par Éloignement.
 - E4 conflit de version, E5 actualisation depuis le dossier.
+- Menu « Éloignement » de la barre de menus (Nouvel acte, Remplir depuis un
+  dossier, Session MirAI), posé à l'exécution comme la barre d'outils.
+
+Session MirAI : l'assistant marche sans elle (jeton du DM), Éloignement non.
+Son état s'affiche dans le volet, avec « Se reconnecter » ; la connexion n'est
+proposée que sur un geste de l'agent, jamais par un appel de fond.
 
 Libellés en français, ceux de la conception de la messagerie (« Rechercher un
 dossier », « Valider »). Tout le réseau part dans un thread de travail (tools
@@ -23,8 +29,9 @@ from ..core.eloignement import fill
 from ..core.eloignement import link as link_mod
 from ..core.eloignement import options as options_mod
 from ..core.eloignement import snapshot as snapshot_mod
-from ..core.eloignement.session import DISABLED, get_session
+from ..core.eloignement.session import DISABLED, get_session, session_lost
 from ..core.eloignement.tools import registry as tools_registry
+from ..core.shell_facade import SESSION_CONNECTED, SESSION_SIGNED_OUT
 from ..core.tool_calls import ToolResult
 from . import dsfr
 
@@ -428,6 +435,8 @@ class ModeleDialog(Form):
     def _loaded(self, result):
         if not result.ok:
             self.set_label("status", "Catalogue indisponible : " + result.error, "error")
+            if offer_reconnect(self.session, result.error):
+                self.search()
             return
         self.modeles = [m for m in result.data.get("modeles", []) if isinstance(m, dict)]
         self.set_items("list", [modele_line(m) for m in self.modeles])
@@ -476,6 +485,8 @@ class DossierDialog(Form):
     def _found(self, result, q):
         if not result.ok:
             self.set_label("status", "Recherche impossible : " + result.error, "error")
+            if offer_reconnect(self.session, result.error):
+                self.search()
             return
         self.dossiers = [d for d in result.data.get("dossiers", []) if isinstance(d, dict)]
         self.set_items("list", [resume_line(d) for d in self.dossiers])
@@ -616,7 +627,7 @@ class RefreshDialog(Form):
 
 class Panel:
     WIDTH = 330
-    HEIGHT = 520
+    HEIGHT = 600
 
     def __init__(self, ui, model):
         self.ui = ui
@@ -634,8 +645,10 @@ class Panel:
         f.label("state", "", 16, 118, w, 36, multiline=True)
         f.label("todo", "À compléter", 16, 158, w, 18, bold=True)
         f.listbox("empty", 16, 178, w, 118, on_select=self.go_to)
-        y = 306
+        f.label("session", "", 16, 304, w, 32, multiline=True)
+        y = 340
         for name, text, action in (
+                ("reconnect", "Se reconnecter", self.reconnect),
                 ("fill", "Remplir depuis un dossier", self.fill_from_dossier),
                 ("refresh", "Actualiser depuis le dossier", self.refresh_values),
                 ("conflict", "Résoudre le conflit…", self.resolve),
@@ -705,6 +718,12 @@ class Panel:
         f.show("copy", link is not None)
         interface = ((state.header or {}).get("_links") or {}).get("interface")
         f.show("open", bool(interface))
+        text, tone, offer = session.session_line(self.doc)
+        f.set_label("session", text, TONES.get(tone, "text_body"))
+        f.show("reconnect", offer)
+
+    def reconnect(self):
+        self.ui.reconnect(self.doc)
 
     def fill_from_dossier(self):
         self.ui.fill_flow_for(self.doc)
@@ -823,6 +842,31 @@ class EloignementUI:
         if panel is not None:
             panel.close()
 
+    def offer_sign_in(self, model):
+        """Ctrl+S d'un acte lié sans session : la connexion est proposée."""
+        self.reconnect(model)
+
+    def reconnect(self, model=None):
+        """« Se reconnecter » : renouvelle ou ouvre la connexion, puis
+        rafraîchit le volet (l'envoi en attente repart de la file)."""
+        ok = self.session.sign_in()
+        if model is not None:
+            self.refresh(model)
+            if ok:
+                self.load_context(model)
+        return ok
+
+    def show_session(self, model=None):
+        """Menu « Session MirAI » : l'état, et la reconnexion si elle manque."""
+        text, _tone, offer = self.session.session_line(model)
+        if not offer:
+            message(self.session, TITLE, text + ".")
+            return True
+        if ask(self.session, TITLE, text + "\n\nSe reconnecter maintenant ? La connexion "
+               "s'ouvre dans votre navigateur."):
+            return self.reconnect(model)
+        return False
+
     def confirm_unknown_link(self, _model, link):
         return ask(self.session, TITLE,
                    f"Ce document est lié au dossier n° {link.dossier}, mais ce lien n'a pas "
@@ -898,6 +942,11 @@ class EloignementUI:
             self.session.attach(model)
             self.show_panel(model)
             return
+        self.new_act(model)
+
+    def new_act(self, model):
+        """Catalogue des modèles, dossier, options, génération."""
+        is_writer = model is not None and hasattr(model, "Text")
         can_fill = is_writer and bool(fill.find_placeholders(model))
         choice = ModeleDialog(self.session, model if is_writer else None, can_fill).run()
         if not choice:
@@ -925,6 +974,9 @@ class EloignementUI:
         def done(result):
             progress.close()
             if not result.ok:
+                if offer_reconnect(self.session, result.error):
+                    self.generate(model, modele, dossier, chosen)
+                    return
                 message(self.session, TITLE, "Génération impossible : " + result.error
                         + "\n\nSi le dossier ne permet pas cette mesure, complétez-le dans "
                           "Éloignement, puis recommencez.")
@@ -933,6 +985,8 @@ class EloignementUI:
 
     def fill_flow_for(self, model):
         if model is None or not hasattr(model, "Text"):
+            message(self.session, TITLE,
+                    "Ouvrez le document Writer à remplir, puis recommencez.")
             return
         dossier = DossierDialog(self.session, model,
                                 "Remplir ce document avec les valeurs d'un dossier").run()
@@ -944,6 +998,7 @@ class EloignementUI:
             progress.close()
             if not result.ok:
                 message(self.session, TITLE, "Remplissage impossible : " + result.error)
+                offer_reconnect(self.session, result.error)
                 return
             self.show_panel(model)
             self.refresh(model)
@@ -1022,6 +1077,26 @@ def ask(session, title, text):
         return False
 
 
+def offer_reconnect(session, error):
+    """Une erreur dit la session perdue : la connexion est proposée (la
+    coquille demande d'abord l'accord de l'agent). Vrai si reconnecté.
+
+    Avec un jeton d'accès encore valide, rien n'est proposé : le relais le
+    refuse pour une autre raison, et réessayer tournerait en boucle."""
+    if not session_lost(error) or session.sign_in_state() == SESSION_CONNECTED:
+        return False
+    return session.sign_in()
+
+
+def ensure_signed_in(session):
+    """Avant un parcours qui lit Éloignement : sans session, la connexion
+    est proposée tout de suite plutôt qu'un « catalogue indisponible ».
+    Vrai si le parcours peut continuer."""
+    if session.sign_in_state() != SESSION_SIGNED_OUT:
+        return True
+    return session.sign_in()
+
+
 TOOLBAR = "private:resource/toolbar/custom_mirai_eloignement"
 TOOLBAR_COMMAND = "service:fr.gouv.interieur.mirai.do?Eloignement&src=toolbar"
 # ItemStyle.ICON : icône seule (oxt/Addons.xcu, nœud Images), le libellé passe
@@ -1092,16 +1167,110 @@ def sync_toolbar(shell, enabled, frame=None):
     return enabled != present
 
 
-def open_eloignement(shell, model):
-    """Commande « Éloignement » : volet du document lié, ou nouvel acte."""
+MENUBAR = "private:resource/menubar/menubar"
+MENU_NEW = "EloignementNew"
+MENU_FILL = "EloignementFill"
+MENU_SESSION = "EloignementSession"
+MENU_COMMAND = "service:fr.gouv.interieur.mirai.do?EloignementMenu&src=menu"
+MENU_ITEMS = ((MENU_NEW, "Nouvel acte…"), (MENU_FILL, "Remplir depuis un dossier"),
+              (None, ""), (MENU_SESSION, "Session MirAI / Se reconnecter…"))
+# Les menus des extensions (« 🤖 MIrAI ») se placent devant « Fenêtre » : y
+# poser « Éloignement » le met à côté.
+_MENU_BEFORE = ".uno:WindowList"
+_SEPARATOR = 1   # ItemType.SEPARATOR_LINE
+
+
+def menu_command(action):
+    return f"service:fr.gouv.interieur.mirai.do?{action}&src=menu"
+
+
+def _item_value(item, name):
+    return next((p.Value for p in item if p.Name == name), None)
+
+
+def menu_index(settings, command):
+    """Position de l'entrée de commande `command` dans un conteneur de menu, ou -1."""
+    for index in range(settings.getCount()):
+        if _item_value(settings.getByIndex(index), "CommandURL") == command:
+            return index
+    return -1
+
+
+def _insert_item(container, index, props):
+    # Un tuple Python n'est pas reconnu comme séquence de PropertyValue.
+    uno.invoke(container, "insertByIndex",
+               (index, uno.Any("[]com.sun.star.beans.PropertyValue", props)))
+
+
+def _menu_popup(settings, ctx):
+    popup = settings.createInstanceWithContext(ctx)
+    for index, (action, label) in enumerate(MENU_ITEMS):
+        if action is None:
+            props = (_prop("Type", _SEPARATOR),)
+        else:
+            props = (_prop("CommandURL", menu_command(action)), _prop("Label", label),
+                     _prop("Type", 0))
+        _insert_item(popup, index, props)
+    return popup
+
+
+def sync_menu(shell, enabled, frame):
+    """Menu « Éloignement » de la fenêtre, à côté de « 🤖 MIrAI ».
+
+    Comme la barre d'outils, il n'existe que quand Éloignement est actif : un
+    menu d'Addons.xcu serait visible de tous. Il est posé sur le menu de CETTE
+    fenêtre sans être enregistré (« Persistent » faux) : le profil de
+    l'utilisateur garde son menu d'origine, et les mises à jour de LibreOffice
+    restent visibles. Rend vrai si le menu a changé."""
+    if PropertyValue is None or frame is None:
+        return False
+    element = frame.LayoutManager.getElement(MENUBAR)
+    if element is None:
+        return False
+    settings = element.getSettings(True)
+    index = menu_index(settings, MENU_COMMAND)
+    if enabled == (index >= 0):
+        return False
+    if enabled:
+        before = menu_index(settings, _MENU_BEFORE)
+        _insert_item(settings, before if before >= 0 else settings.getCount(),
+                     (_prop("CommandURL", MENU_COMMAND), _prop("Label", TITLE),
+                      _prop("Type", 0),
+                      _prop("ItemDescriptorContainer", _menu_popup(settings, shell.uno_ctx))))
+    else:
+        settings.removeByIndex(index)
+    element.setPropertyValue("Persistent", False)
+    element.setSettings(settings)
+    return True
+
+
+def open_eloignement(shell, model, action="Eloignement"):
+    """Commandes « Éloignement » (barre d'outils, menu) : volet du document
+    lié ou nouvel acte, remplissage, état de la session."""
     session = get_session(shell)
     if session.ui is None:
         session.ui = EloignementUI(session)
-    session.ui.start(model)
-    try:
-        sync_toolbar(shell, session.enabled(), _frame_of(model))
-    except Exception as exc:
-        shell.log(f"[eloignement] barre d'outils : {exc}")
+    ui = session.ui
+    if action == MENU_SESSION:
+        linked = model is not None and link_mod.read_link(model) is not None
+        ui.show_session(model if linked else None)
+    elif not session.enabled():
+        message(session, TITLE, DISABLED)
+    elif action in (MENU_NEW, MENU_FILL):
+        if ensure_signed_in(session):
+            (ui.new_act if action == MENU_NEW else ui.fill_flow_for)(model)
+    elif action == "Eloignement":
+        linked = model is not None and link_mod.read_link(model) is not None
+        if ensure_signed_in(session) or linked:
+            ui.start(model)
+    else:
+        shell.log(f"[eloignement] commande ignorée : {action}")
+    frame = _frame_of(model)
+    for sync in (sync_toolbar, sync_menu):
+        try:
+            sync(shell, session.enabled(), frame)
+        except Exception as exc:
+            shell.log(f"[eloignement] {sync.__name__} : {exc}")
 
 
 def _frame_of(model):
@@ -1128,9 +1297,11 @@ def on_document_loaded(shell, model):
 def document_event(shell, model, enabled):
     """Tout document ouvert : la barre d'outils suit l'interrupteur, et un
     document lié est suivi."""
-    try:
-        sync_toolbar(shell, enabled, _frame_of(model))
-    except Exception as exc:
-        shell.log(f"[eloignement] barre d'outils : {exc}")
+    frame = _frame_of(model)
+    for sync in (sync_toolbar, sync_menu):
+        try:
+            sync(shell, enabled, frame)
+        except Exception as exc:
+            shell.log(f"[eloignement] {sync.__name__} : {exc}")
     return on_document_loaded(shell, model) if enabled else False
 

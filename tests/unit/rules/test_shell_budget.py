@@ -18,7 +18,7 @@ _ENTRYPOINT = os.path.abspath(os.path.join(
 BUDGET = {
     # +7 (exp/eloignement) : routage de la commande Éloignement et suivi des
     # documents liés à l'ouverture, deux imports paresseux vers core/entry.py.
-    "lines": 6297,
+    "lines": 6292,
     # +1 (exp/eloignement) : _schedule_session_keepalive, tâche de démarrage qui
     # lance le fil gardant la session SSO en vie (shell/token_refresh.py).
     "mainjob_methods": 132,

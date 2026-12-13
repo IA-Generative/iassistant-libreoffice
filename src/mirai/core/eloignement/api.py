@@ -50,7 +50,10 @@ STATUS_MESSAGES = {
     429: "trop de demandes : réessayer dans une minute",
 }
 SERVER_ERROR = "service indisponible"
-NO_SESSION = "session MirAI indisponible : reconnectez-vous depuis le menu « 🤖 MIrAI »"
+# Le début commun aux messages de session perdue : l'interface s'y reconnaît
+# pour proposer « Se reconnecter » (session.session_lost).
+SESSION_LOST = "session MirAI expirée"
+NO_SESSION = SESSION_LOST + " : reconnectez-vous (« Se reconnecter »)"
 
 # Pannes passagères : l'envoi est gardé et rejoué.
 TRANSIENT = {0, 408, 429, 502, 503, 504}
