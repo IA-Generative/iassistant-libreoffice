@@ -15,7 +15,12 @@ PROPERTIES = {
     "modele": "MirAI.Eloignement.Modele",
     "document": "MirAI.Eloignement.Document",
     "version": "MirAI.Eloignement.Version",
+    "prefecture": "MirAI.Eloignement.Prefecture",
 }
+
+# Absente d'un document tant qu'elle est vide : un agent d'une seule
+# préfecture garde des documents identiques à ceux des versions précédentes.
+OPTIONAL = {"prefecture"}
 
 # com.sun.star.beans.PropertyAttribute.REMOVEABLE, sans import UNO.
 _REMOVEABLE = 128
@@ -27,6 +32,9 @@ class Link:
     modele: str = ""
     document: str = ""
     version: str = ""
+    # Préfecture au nom de laquelle l'acte a été créé : ses envois et relectures
+    # partent en son nom, quel que soit le choix courant de l'agent.
+    prefecture: str = ""
 
 
 def _user_properties(model):
@@ -61,13 +69,13 @@ def read_link(model):
 
 
 def write_link(model, link):
-    """Écrit les quatre propriétés (en texte). Le document devient modifié."""
+    """Écrit les propriétés (en texte). Le document devient modifié."""
     props = _user_properties(model)
     for field, name in PROPERTIES.items():
         value = str(getattr(link, field) or "")
         if _has(props, name):
             props.setPropertyValue(name, value)
-        else:
+        elif value or field not in OPTIONAL:
             props.addProperty(name, _REMOVEABLE, value)
 
 

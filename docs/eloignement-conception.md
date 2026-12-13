@@ -165,6 +165,25 @@ Une session perdue ne se voit donc qu'ici. Trois règles :
   reconnecter » ; le menu « Session MirAI / Se reconnecter… » dit l'état et
   propose la reconnexion.
 
+### Préfecture de l'agent
+
+Éloignement cloisonne tout par préfecture et la déduit des groupes Keycloak
+`prefecture-*` de l'agent. Un agent rattaché à plusieurs préfectures, ou un
+administrateur (attribut `admin`, qui a accès à toutes), doit dire pour laquelle
+il agit :
+
+- « Nouvel acte » et « Remplir depuis un dossier » montrent une liste
+  « Préfecture » quand `GET /v1/prefectures` en propose plusieurs. Avec une seule
+  préfecture, ou face à un Éloignement qui ne connaît pas cette route, la liste
+  reste cachée et rien ne change.
+- Le choix part dans l'en-tête `X-Agent-Prefecture` de chaque appel ; le relais
+  du DM le transmet tel quel, Éloignement ne le croit que si son annuaire
+  l'accorde. Il est gardé dans `eloignement/prefecture.json` et oublié dès
+  qu'Éloignement ne le propose plus.
+- Un acte garde la préfecture de son dossier (propriété
+  `MirAI.Eloignement.Prefecture`, absente quand elle est vide) ; ses envois,
+  relectures et conflits partent en son nom, quel que soit le choix courant.
+
 ## 5. Architecture
 
 ### 5.1 Ce qui change dans la coquille
@@ -297,6 +316,7 @@ en bêta3), appelées par `{toolsEndpoint}/eloignement/v1/…`.
 | R2 | recherche, en-tête | `GET /v1/dossiers?q=` (q interprété : mots, date, n° étranger, n° de dossier) ; `GET /v1/dossiers/{id}` (`statut_detaille`, `mesure_envisagee`, `_links.interface`) | E2, volet |
 | R3 | générer | `POST /v1/dossiers/{id}/actes` `{modele_id, options?}` + `Idempotency-Key` → `{acte_id, nom, version, modele, balises_vides:[{nom, libelle, valeur}]}` ; `options` porte chaque option de `options_requises` à son `champ` (`oqtf.delai_depart_volontaire_jours` → `{"oqtf": {"delai_depart_volontaire_jours": 0}}`) ; 422 `OPTION_GENERATION_MANQUANTE`, 422 avec la raison quand le dossier ne permet pas la mesure, 409 `CHAMPS_A_CONFIRMER` | parcours A |
 | R3-bis | premier versement d'un document rempli dans Writer | `POST /v1/dossiers/{id}/actes/fichier` (multipart `fichier`, `modele_id` facultatif) + `Idempotency-Key` → version 1 | parcours B, premier Ctrl+S |
+| R-P | préfectures de l'agent | `GET /v1/prefectures` → `{prefectures, courante, administrateur}` ; choix par l'en-tête `X-Agent-Prefecture` sur toutes les routes (branche Éloignement `feat/v1-choix-prefecture`) | E1, E2 (remplir) |
 | R4 | télécharger | `GET /v1/dossiers/{id}/actes/{acte_id}/contenu` → ODT + `ETag` | parcours A, « Ouvrir la version du dossier » |
 | R5 | valeurs des balises | `GET /v1/dossiers/{id}/balises[?modele_id=]` → `{items:[{nom, libelle, valeur}]}` (filtre par modèle, le tri par balise se fait dans le plugin) | parcours B et C |
 | R6 | nouvelle version | `POST /v1/dossiers/{id}/actes/{acte_id}/versions` (multipart `fichier`) + `If-Match` obligatoire (428) → 201 ; 412 avec `version`, `etag_courant`, `modifie_par`, `modifie_le` ; 409 archivé ; 415 hors ODT | Ctrl+S |

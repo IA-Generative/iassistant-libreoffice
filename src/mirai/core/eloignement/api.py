@@ -29,7 +29,13 @@ ROUTES = {
     "versions": "v1/dossiers/{dossier}/actes/{document}/versions",
     "fichier": "v1/dossiers/{dossier}/actes/fichier",
     "balises": "v1/dossiers/{dossier}/balises",
+    "prefectures": "v1/prefectures",
 }
+
+# Préfecture au nom de laquelle l'agent agit. Éloignement ne la croit que si
+# son annuaire l'accorde à l'agent ; sans elle, un agent rattaché à plusieurs
+# préfectures est refusé.
+PREFECTURE_HEADER = "X-Agent-Prefecture"
 
 DEFAULT_TIMEOUT = 20
 UPLOAD_TIMEOUT = 120
@@ -192,14 +198,21 @@ def multipart(fields, files, json_fields=True):
 class Client:
     """Les besoins du parcours Writer, une méthode chacun."""
 
-    def __init__(self, send):
+    def __init__(self, send, prefecture=""):
         self._send = send
+        self.prefecture = str(prefecture or "").strip()
+
+    def within(self, prefecture):
+        """Le même client, au nom d'une autre préfecture ("" : celle par défaut)."""
+        return Client(self._send, prefecture)
 
     # -- transport -----------------------------------------------------------
 
     def _call(self, method, path, body=None, headers=None, timeout=DEFAULT_TIMEOUT,
               raw=False):
         all_headers = {"Accept": "application/json"}
+        if self.prefecture:
+            all_headers[PREFECTURE_HEADER] = self.prefecture
         all_headers.update(headers or {})
         try:
             status, resp_headers, data = self._send(
@@ -229,6 +242,22 @@ class Client:
         return ("?" + urlencode(clean)) if clean else ""
 
     # -- lecture ---------------------------------------------------------------
+
+    def prefectures(self):
+        """Préfectures où l'agent peut agir, et celle retenue sans choix.
+
+        Rend {"prefectures": [...], "courante": str, "administrateur": bool} ;
+        une liste vide quand Éloignement ne propose pas encore le choix."""
+        try:
+            data, _ = self._call("GET", ROUTES["prefectures"])
+        except EloignementError as exc:
+            if exc.status in (404, 405):
+                return {"prefectures": [], "courante": "", "administrateur": False}
+            raise
+        data = data if isinstance(data, dict) else {}
+        names = [str(p).strip() for p in data.get("prefectures") or [] if str(p).strip()]
+        return {"prefectures": names, "courante": str(data.get("courante") or ""),
+                "administrateur": bool(data.get("administrateur"))}
 
     def modeles(self, q=""):
         data, _ = self._call("GET", ROUTES["modeles"] + self._query({"q": q}))

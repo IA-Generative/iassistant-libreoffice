@@ -413,6 +413,66 @@ class Form:
         return self.result
 
 
+# -- préfecture au nom de laquelle l'agent agit ---------------------------------------------
+
+def prefecture_label(name):
+    return name[:1].upper() + name[1:]
+
+
+class PrefecturePicker:
+    """Liste « Préfecture » d'un dialogue, montrée seulement quand l'agent a le
+    choix : rattaché à plusieurs préfectures, ou administrateur (toutes).
+
+    `on_ready(choisie)` est appelé quand la liste est connue, puis à chaque
+    choix : faux tant que l'agent doit encore choisir. Sans liste (une seule
+    préfecture, Éloignement qui ne propose pas le choix, panne), il l'est une
+    fois avec vrai : Éloignement retient alors la préfecture de l'agent."""
+
+    WIDTH = 230
+
+    def __init__(self, form, x, y, on_ready):
+        self.form = form
+        self.on_ready = on_ready
+        self.names = []
+        form.label("pref_label", "Préfecture :", x, y + 5, 70, 20)
+        form.listbox("pref", x + 72, y, self.WIDTH - 72, 26, on_select=self.changed,
+                     dropdown=True)
+        self._visible(False)
+        background(form.session, form.session.prefectures, self.loaded)
+
+    def _visible(self, visible):
+        self.form.show("pref_label", visible)
+        self.form.show("pref", visible)
+
+    def loaded(self, offer, error):
+        if error is not None:
+            self.form.session.log(f"[eloignement] préfectures illisibles : {error}")
+        names = list((offer or {}).get("prefectures") or [])
+        if len(names) < 2:
+            self.on_ready(True)
+            return
+        self.names = names
+        chosen = str(offer.get("choisie") or "")
+        selected = (names.index(chosen),) if chosen in names else ()
+        self.form.set_items("pref", [prefecture_label(n) for n in names], selected)
+        self._visible(True)
+        self.on_ready(bool(selected))
+
+    def changed(self):
+        picked = self.form.selected("pref")
+        if not picked or picked[0] >= len(self.names):
+            return
+        self.form.session.choose_prefecture(self.names[picked[0]])
+        self.on_ready(True)
+
+    def missing(self):
+        """Vrai si la liste est montrée sans préfecture choisie."""
+        return bool(self.names) and not self.form.selected("pref")
+
+
+CHOOSE_PREFECTURE = "Choisissez la préfecture pour laquelle vous agissez."
+
+
 # -- E1 : nouvel acte -------------------------------------------------------------------
 
 class ModeleDialog(Form):
@@ -420,7 +480,7 @@ class ModeleDialog(Form):
         super().__init__(session, "Nouvel acte depuis Éloignement", 580, 470)
         self.doc = model
         self.modeles = []
-        self.label("intro", "Choisissez un modèle d'acte de votre préfecture.", 16, 12, 548, 20)
+        self.label("intro", "Choisissez un modèle d'acte de votre préfecture.", 16, 12, 318, 20)
         self.edit("q", 16, 40, 420, 28, on_enter=self.search)
         self.button("go", "Rechercher", 446, 40, 118, 28, self.search)
         self.listbox("list", 16, 78, 548, 280)
@@ -431,9 +491,21 @@ class ModeleDialog(Form):
                         lambda: self.close(("remplir", None)))
         self.link("cancel", "Annuler", 360, 426, 80, 28, lambda: self.close(None))
         self.button("ok", "Valider", 450, 424, 114, 32, self.validate, primary=True)
-        self.search()
+        self.picker = PrefecturePicker(self, 564 - PrefecturePicker.WIDTH, 6, self._prefecture)
+
+    def _prefecture(self, chosen):
+        """Le catalogue est celui de la préfecture : il se recharge à chaque choix."""
+        self.modeles = []
+        self.set_items("list", [])
+        if chosen:
+            self.search()
+        else:
+            self.set_label("status", CHOOSE_PREFECTURE, "warning")
 
     def search(self):
+        if self.picker.missing():
+            self.set_label("status", CHOOSE_PREFECTURE, "warning")
+            return
         self.set_label("status", "Recherche…", "text_mention")
         call_tool(self.session, self.doc, "eloignement_lister_modeles",
                   {"q": self.text("q").strip()}, self._loaded)
@@ -460,12 +532,13 @@ class ModeleDialog(Form):
 # -- E2 : rechercher un dossier -----------------------------------------------------------
 
 class DossierDialog(Form):
-    def __init__(self, session, model, intro):
+    def __init__(self, session, model, intro, pick_prefecture=False):
         super().__init__(session, "Rechercher un dossier", 640, 540)
         self.doc = model
         self.dossiers = []
         self.header = {}
-        self.label("intro", intro, 16, 12, 608, 20)
+        self.picker = None
+        self.label("intro", intro, 16, 12, 378 if pick_prefecture else 608, 20)
         self.label("hint",
                    "Prénom, nom et date de naissance, numéro étranger ou numéro de dossier.",
                    16, 32, 608, 18, tone="text_mention", size=7)
@@ -478,8 +551,25 @@ class DossierDialog(Form):
         self.label("status", "", 16, 440, 608, 20, tone="text_mention")
         self.link("cancel", "Annuler", 420, 494, 80, 28, lambda: self.close(None))
         self.button("ok", "Valider", 510, 492, 114, 32, self.validate, primary=True)
+        if pick_prefecture:
+            self.picker = PrefecturePicker(self, 624 - PrefecturePicker.WIDTH, 6,
+                                           self._prefecture)
+
+    def _prefecture(self, chosen):
+        """Les dossiers sont ceux de la préfecture : un nouveau choix vide la liste."""
+        self.dossiers, self.header = [], {}
+        self.set_items("list", [])
+        if not chosen:
+            self.set_label("status", CHOOSE_PREFECTURE, "warning")
+        elif len(self.text("q").strip()) >= 2:
+            self.search()
+        else:
+            self.set_label("status", "", "text_mention")
 
     def search(self):
+        if self.picker is not None and self.picker.missing():
+            self.set_label("status", CHOOSE_PREFECTURE, "warning")
+            return
         q = self.text("q").strip()
         if len(q) < 2:
             self.set_label("status", "Saisissez au moins deux caractères.", "warning")
@@ -902,10 +992,11 @@ class EloignementUI:
             return
 
         def work():
-            header = self.session.client.dossier(link.dossier)
+            client = self.session.client_for(link.prefecture)
+            header = client.dossier(link.dossier)
             modele_nom = ""
             if link.document:
-                for acte in self.session.client.actes(link.dossier):
+                for acte in client.actes(link.dossier):
                     if str(acte.get("acte_id") or acte.get("id")) == link.document:
                         modele_nom = str((acte.get("modele") or {}).get("nom") or "")
             return header, modele_nom
@@ -924,7 +1015,8 @@ class EloignementUI:
     def open_dossier_version(self, _model, link):
         def work():
             return self.session.download_act(link.dossier, link.document,
-                                             "", suffix="(version du dossier)")
+                                             "", suffix="(version du dossier)",
+                                             prefecture=link.prefecture)
 
         def done(result, error):
             if error is not None:
@@ -933,7 +1025,8 @@ class EloignementUI:
                 return
             path, version = result
             self.session.open_linked(path, link_mod.Link(link.dossier, link.modele,
-                                                          link.document, version))
+                                                          link.document, version,
+                                                          link.prefecture))
 
         background(self.session, work, done)
 
@@ -995,7 +1088,8 @@ class EloignementUI:
                     "Ouvrez le document Writer à remplir, puis recommencez.")
             return
         dossier = DossierDialog(self.session, model,
-                                "Remplir ce document avec les valeurs d'un dossier").run()
+                                "Remplir ce document avec les valeurs d'un dossier",
+                                pick_prefecture=True).run()
         if not dossier:
             return
         progress = Progress(self.session, "Lecture des valeurs du dossier…")

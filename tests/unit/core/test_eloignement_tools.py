@@ -12,15 +12,18 @@ def _ctx(model=None):
                            on_main=lambda work, timeout=None: work())
 
 
-def _session(monkeypatch, tmp_path, doc, acte):
+def _session(monkeypatch, tmp_path, doc, acte, opened=None):
     state = SimpleNamespace(empty=[], labels={})
+    opened = [] if opened is None else opened
     client = SimpleNamespace(
+        prefecture="lozere",
         generer=lambda dossier, modele, options: acte,
         contenu=lambda dossier, document: (b"PK-odt", "1"),
         balises=lambda dossier, modele="": ({"etranger.nom": "EXEMPLE-FICTIF"}, {}))
     session = SimpleNamespace(
         require=lambda: None, client=client, workdir=str(tmp_path), ui=None,
-        open_linked=lambda path, link, **_kwargs: doc, attach=lambda _model: state,
+        open_linked=lambda path, link, **_kwargs: opened.append(link) or doc,
+        attach=lambda _model: state,
         log=lambda _message: None)
     monkeypatch.setattr(tools, "get_session", lambda _shell: session)
     return state
@@ -62,3 +65,14 @@ def test_filling_a_template_with_conditional_blocks_points_to_the_new_act_screen
                                           {"dossier": "13"})
     assert not result.ok
     assert "« Nouvel acte depuis Éloignement »" in result.error
+
+
+def test_the_generated_act_remembers_the_prefecture_it_was_made_for(monkeypatch, tmp_path):
+    acte = {"id": "7", "nom": "oqtf.odt", "version": "1", "modele": {"nom": "OQTF"},
+            "balises_vides": []}
+    opened = []
+    _session(monkeypatch, tmp_path, FakeWriterDoc(text="Acte."), acte, opened)
+
+    tools.generer_acte(_ctx(), {"dossier": "12", "modele": "oqtf"})
+
+    assert opened[0].prefecture == "lozere"
