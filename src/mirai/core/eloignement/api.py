@@ -246,17 +246,24 @@ class Client:
     def prefectures(self):
         """Préfectures où l'agent peut agir, et celle retenue sans choix.
 
-        Rend {"prefectures": [...], "courante": str, "administrateur": bool} ;
-        une liste vide quand Éloignement ne propose pas encore le choix."""
+        Rend {"prefectures": [code…], "noms": {code: nom}, "courante": str,
+        "administrateur": bool} ; une liste vide quand Éloignement ne propose
+        pas encore le choix."""
         try:
             data, _ = self._call("GET", ROUTES["prefectures"])
         except EloignementError as exc:
             if exc.status in (404, 405):
-                return {"prefectures": [], "courante": "", "administrateur": False}
+                return {"prefectures": [], "noms": {}, "courante": "", "administrateur": False}
             raise
         data = data if isinstance(data, dict) else {}
-        names = [str(p).strip() for p in data.get("prefectures") or [] if str(p).strip()]
-        return {"prefectures": names, "courante": str(data.get("courante") or ""),
+        codes, names = [], {}
+        for entry in data.get("prefectures") or []:
+            entry = entry if isinstance(entry, dict) else {}
+            code = str(entry.get("code") or "").strip()
+            if code:
+                codes.append(code)
+                names[code] = str(entry.get("nom") or "").strip()
+        return {"prefectures": codes, "noms": names, "courante": str(data.get("courante") or ""),
                 "administrateur": bool(data.get("administrateur"))}
 
     def modeles(self, q=""):

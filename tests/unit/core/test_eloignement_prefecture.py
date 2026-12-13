@@ -9,7 +9,11 @@ from src.mirai.core.eloignement import session as session_mod
 from src.mirai.ui import eloignement as ui
 from tests.stubs.fake_eloignement import FakeEloignementShell, FakeLinkedDoc, ScriptedRelay
 
-OFFER = {"prefectures": ["gard", "lozere", "vaucluse"], "courante": None, "administrateur": True}
+OFFER = {"prefectures": [{"code": "gard", "nom": "Préfecture du Gard"},
+                         {"code": "lozere", "nom": None}, {"code": "vaucluse", "nom": ""}],
+         "courante": None, "administrateur": True}
+CODES = {"prefectures": ["gard", "lozere", "vaucluse"],
+         "noms": {"gard": "Préfecture du Gard"}, "courante": "", "administrateur": True}
 
 
 def _session(tmp_path, *responses):
@@ -32,8 +36,10 @@ def test_calls_name_the_chosen_prefecture_and_none_without_a_choice():
 
 def test_the_offer_reads_the_list_and_whether_the_agent_is_an_admin():
     client = api.Client(ScriptedRelay((200, {}, OFFER)))
-    assert client.prefectures() == {"prefectures": ["gard", "lozere", "vaucluse"],
-                                    "courante": "", "administrateur": True}
+    assert client.prefectures() == {
+        "prefectures": ["gard", "lozere", "vaucluse"],
+        "noms": {"gard": "Préfecture du Gard", "lozere": "", "vaucluse": ""},
+        "courante": "", "administrateur": True}
 
 
 def test_an_eloignement_without_the_choice_offers_nothing_to_choose():
@@ -53,7 +59,7 @@ def test_the_choice_survives_a_restart_and_goes_with_every_call(tmp_path):
 
 
 def test_a_choice_no_longer_granted_is_forgotten(tmp_path):
-    sess, relay = _session(tmp_path, (200, {}, {**OFFER, "prefectures": ["gard", "vaucluse"]}))
+    sess, relay = _session(tmp_path, (200, {}, {**OFFER, "prefectures": [{"code": "gard"}]}))
     sess.choose_prefecture("lozere")
     offer = sess.prefectures()
     assert sess.prefecture == ""
@@ -143,27 +149,28 @@ def _picker(monkeypatch, offer):
 
 
 def test_an_agent_of_one_prefecture_sees_no_list_and_goes_on(monkeypatch):
-    _, form, ready, _ = _picker(monkeypatch, {"prefectures": ["vaucluse"], "choisie": "vaucluse"})
+    _, form, ready, _ = _picker(monkeypatch, {"prefectures": ["vaucluse"], "noms": {},
+                                                    "choisie": "vaucluse"})
     assert form.visible == {"pref_label": False, "pref": False}
     assert ready == [True]
 
 
 def test_an_admin_sees_every_prefecture_and_must_choose_first(monkeypatch):
-    picker, form, ready, _ = _picker(monkeypatch, {**OFFER, "choisie": ""})
-    assert form.items["pref"] == ["Gard", "Lozere", "Vaucluse"]
+    picker, form, ready, _ = _picker(monkeypatch, {**CODES, "choisie": ""})
+    assert form.items["pref"] == ["gard — Préfecture du Gard", "lozere", "vaucluse"]
     assert form.visible["pref"] is True
     assert ready == [False]
     assert picker.missing() is True
 
 
 def test_the_kept_choice_is_preselected(monkeypatch):
-    _, form, ready, _ = _picker(monkeypatch, {**OFFER, "choisie": "lozere"})
+    _, form, ready, _ = _picker(monkeypatch, {**CODES, "choisie": "lozere"})
     assert form.picked == [1]
     assert ready == [True]
 
 
 def test_choosing_a_prefecture_keeps_it_and_reloads(monkeypatch):
-    picker, form, ready, choices = _picker(monkeypatch, {**OFFER, "choisie": ""})
+    picker, form, ready, choices = _picker(monkeypatch, {**CODES, "choisie": ""})
     form.picked = [2]
     picker.changed()
     assert choices == ["vaucluse"]

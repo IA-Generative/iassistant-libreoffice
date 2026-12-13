@@ -415,8 +415,9 @@ class Form:
 
 # -- préfecture au nom de laquelle l'agent agit ---------------------------------------------
 
-def prefecture_label(name):
-    return name[:1].upper() + name[1:]
+def prefecture_label(code, name=""):
+    """« 13 — Préfecture des Bouches-du-Rhône », ou le code seul sans nom connu."""
+    return f"{code} — {name}" if name and name != code else code
 
 
 class PrefecturePicker:
@@ -454,7 +455,9 @@ class PrefecturePicker:
         self.names = names
         chosen = str(offer.get("choisie") or "")
         selected = (names.index(chosen),) if chosen in names else ()
-        self.form.set_items("pref", [prefecture_label(n) for n in names], selected)
+        labels = offer.get("noms") or {}
+        self.form.set_items("pref", [prefecture_label(n, labels.get(n, "")) for n in names],
+                            selected)
         self._visible(True)
         self.on_ready(bool(selected))
 
