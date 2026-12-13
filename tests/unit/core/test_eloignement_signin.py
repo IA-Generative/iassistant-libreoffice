@@ -302,3 +302,82 @@ def test_menu_commands_reach_the_eloignement_route():
     for action in (ui.MENU_NEW, ui.MENU_FILL, ui.MENU_SESSION):
         assert action.startswith("Eloignement")
     assert shell_facade.SESSION_SIGNED_OUT == "signed_out"
+
+
+# -- documents du processus ----------------------------------------------------------------
+
+class _Shell:
+    def __init__(self, state):
+        self.state = state
+        self.logs = []
+
+    def feature_state(self, _name):
+        return self.state
+
+    def log(self, message):
+        self.logs.append(message)
+
+
+def _event(name, model):
+    return SimpleNamespace(EventName=name, Source=model)
+
+
+@pytest.fixture
+def watch(monkeypatch):
+    synced = []
+    monkeypatch.setattr(ui, "sync_menu", lambda shell, enabled, frame: synced.append(enabled))
+    monkeypatch.setattr(ui, "_frame_of", lambda model: "frame")
+    monkeypatch.setattr(ui, "_menu_shown", [False])
+    return synced
+
+
+@pytest.mark.parametrize("name", ["OnNew", "OnLoad"])
+def test_an_opened_document_is_handed_over(watch, name):
+    opened = []
+    ui._DocumentWatch(_Shell(True), opened.append).documentEventOccured(_event(name, "doc"))
+    assert opened == ["doc"]
+
+
+@pytest.mark.parametrize("state,model,expected", [
+    (True, SimpleNamespace(Text=1), [True]),        # Writer, Éloignement actif
+    (None, SimpleNamespace(Text=1), []),            # le DM n'a pas encore répondu
+    (False, SimpleNamespace(Text=1), []),           # éteint, aucun menu jamais posé
+    (True, SimpleNamespace(Sheets=1), []),          # Calc
+])
+def test_a_focused_window_gets_the_menu_only_when_it_applies(watch, state, model, expected):
+    ui._DocumentWatch(_Shell(state), lambda _m: None).documentEventOccured(
+        _event("OnFocus", model))
+    assert watch == expected
+
+
+def test_a_menu_shown_earlier_is_removed_when_switched_off(watch):
+    ui._menu_shown[0] = True
+    ui._DocumentWatch(_Shell(False), lambda _m: None).documentEventOccured(
+        _event("OnFocus", SimpleNamespace(Text=1)))
+    assert watch == [False]
+
+
+def test_documents_are_watched_once(monkeypatch):
+    listeners = []
+    broadcaster = SimpleNamespace(addDocumentEventListener=listeners.append)
+    shell = _Shell(True)
+    shell.uno_ctx = SimpleNamespace(getValueByName=lambda _name: broadcaster)
+    monkeypatch.setattr(ui, "_watching", [None])
+    assert ui.watch_documents(shell, lambda _m: None) is True
+    assert ui.watch_documents(shell, lambda _m: None) is False
+    assert len(listeners) == 1
+
+
+def test_the_open_document_is_caught_up_once_the_dm_has_answered(monkeypatch):
+    shell = _Shell(None)
+    doc = SimpleNamespace(Text=1)
+    desktop = SimpleNamespace(getCurrentComponent=lambda: doc)
+    shell.uno_ctx = SimpleNamespace(getServiceManager=lambda: SimpleNamespace(
+        createInstanceWithContext=lambda _name, _ctx: desktop))
+    monkeypatch.setattr(ui, "get_session", lambda _shell: None)
+    monkeypatch.setattr(ui, "background", lambda _s, work, done: done(work(), None))
+    opened = []
+    states = iter([None, None, True, True])
+    shell.feature_state = lambda _name: next(states)
+    ui._catch_up_when_known(shell, opened.append, wait_s=5, step=0)
+    assert opened == [doc]

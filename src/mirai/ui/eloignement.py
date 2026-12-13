@@ -20,6 +20,7 @@ du moteur) ; ce qui touche UNO revient par le dispatcher de la session.
 """
 
 import threading
+import time
 
 import uno
 import unohelper
@@ -29,7 +30,7 @@ from ..core.eloignement import fill
 from ..core.eloignement import link as link_mod
 from ..core.eloignement import options as options_mod
 from ..core.eloignement import snapshot as snapshot_mod
-from ..core.eloignement.session import DISABLED, get_session, session_lost
+from ..core.eloignement.session import DISABLED, FEATURE, get_session, session_lost
 from ..core.eloignement.tools import registry as tools_registry
 from ..core.shell_facade import SESSION_CONNECTED, SESSION_SIGNED_OUT
 from ..core.tool_calls import ToolResult
@@ -41,6 +42,11 @@ try:
     from com.sun.star.awt import XTopWindowListener as _XTopWindowListener
 except ImportError:  # hors LibreOffice
     _XItemListener = _XKeyListener = _XTopWindowListener = None
+
+try:
+    from com.sun.star.document import XDocumentEventListener as _XDocumentEventListener
+except ImportError:  # hors LibreOffice
+    _XDocumentEventListener = None
 
 try:
     from com.sun.star.awt.Key import RETURN as KEY_RETURN
@@ -1241,7 +1247,91 @@ def sync_menu(shell, enabled, frame):
         settings.removeByIndex(index)
     element.setPropertyValue("Persistent", False)
     element.setSettings(settings)
+    _menu_shown[0] = _menu_shown[0] or enabled
     return True
+
+
+_menu_shown = [False]   # un menu a été posé dans ce processus
+_watching = [None]
+_OPENED = ("OnNew", "OnLoad")
+
+
+def _is_writer(model):
+    try:
+        return model is not None and hasattr(model, "Text")
+    except Exception:
+        return False
+
+
+class _DocumentWatch(*_bases(_XDocumentEventListener)):
+    """Tous les documents du processus, par le diffuseur global : les jobs
+    onLoad et onNew de Jobs.xcu ne sont pas appelés de façon fiable.
+
+    Un document ouvert ou créé passe par `opened` ; une fenêtre qui prend le
+    focus met son menu « Éloignement » à jour, pour qu'il suive
+    l'interrupteur même quand le DM a répondu après l'ouverture."""
+
+    def __init__(self, shell, opened):
+        self.shell = shell
+        self.opened = opened
+
+    def documentEventOccured(self, event):
+        try:
+            name, model = event.EventName, event.Source
+            if name in _OPENED:
+                self.opened(model)
+            elif name == "OnFocus" and _is_writer(model):
+                self.focused(model)
+        except Exception as exc:
+            self.shell.log(f"[eloignement] événement {getattr(event, 'EventName', '?')} : {exc}")
+
+    def focused(self, model):
+        state = self.shell.feature_state(FEATURE)
+        if state is True or (state is False and _menu_shown[0]):
+            sync_menu(self.shell, state, _frame_of(model))
+
+    def disposing(self, _event):
+        pass
+
+
+def watch_documents(shell, opened):
+    """Écoute les documents du processus, une fois. Thread principal."""
+    if _watching[0] is not None:
+        return False
+    broadcaster = shell.uno_ctx.getValueByName(
+        "/singletons/com.sun.star.frame.theGlobalEventBroadcaster")
+    watch = _DocumentWatch(shell, opened)
+    broadcaster.addDocumentEventListener(watch)
+    _watching[0] = watch
+    if shell.feature_state(FEATURE) is None:
+        _catch_up_when_known(shell, opened)
+    return True
+
+
+FEATURE_WAIT_S = 120
+
+
+def _catch_up_when_known(shell, opened, wait_s=FEATURE_WAIT_S, step=1.0):
+    """Au démarrage, le DM n'a pas encore dit si Éloignement est actif : le
+    document déjà ouvert est repris quand il l'a dit (fil de travail pour
+    attendre, thread principal pour le document)."""
+    def wait():
+        deadline = time.time() + wait_s
+        while shell.feature_state(FEATURE) is None and time.time() < deadline:
+            time.sleep(step)
+        return shell.feature_state(FEATURE)
+
+    def done(state, error):
+        if error is not None or state is None:
+            return
+        ctx = shell.uno_ctx
+        desktop = ctx.getServiceManager().createInstanceWithContext(
+            "com.sun.star.frame.Desktop", ctx)
+        model = desktop.getCurrentComponent()
+        if _is_writer(model):
+            opened(model)
+
+    background(get_session(shell), wait, done)
 
 
 def open_eloignement(shell, model, action="Eloignement"):
@@ -1265,10 +1355,16 @@ def open_eloignement(shell, model, action="Eloignement"):
             ui.start(model)
     else:
         shell.log(f"[eloignement] commande ignorée : {action}")
+    _sync_bars(shell, session.enabled(), model)
+
+
+def _sync_bars(shell, enabled, model):
+    """Barre d'outils de Writer ; menu de la fenêtre si c'est un document Writer."""
     frame = _frame_of(model)
-    for sync in (sync_toolbar, sync_menu):
+    syncs = (sync_toolbar, sync_menu) if _is_writer(model) else (sync_toolbar,)
+    for sync in syncs:
         try:
-            sync(shell, session.enabled(), frame)
+            sync(shell, enabled, frame)
         except Exception as exc:
             shell.log(f"[eloignement] {sync.__name__} : {exc}")
 
@@ -1297,11 +1393,6 @@ def on_document_loaded(shell, model):
 def document_event(shell, model, enabled):
     """Tout document ouvert : la barre d'outils suit l'interrupteur, et un
     document lié est suivi."""
-    frame = _frame_of(model)
-    for sync in (sync_toolbar, sync_menu):
-        try:
-            sync(shell, enabled, frame)
-        except Exception as exc:
-            shell.log(f"[eloignement] {sync.__name__} : {exc}")
+    _sync_bars(shell, enabled, model)
     return on_document_loaded(shell, model) if enabled else False
 
