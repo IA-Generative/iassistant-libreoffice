@@ -26,8 +26,8 @@ contient ni secret ni nom d'hôte d'Éloignement.
 
 ### A. Nouvel acte (modèle, puis dossier)
 
-1. L'agent ouvre **« Nouvel acte depuis Éloignement »**, depuis la palette ou le
-   bouton de barre d'outils « Éloignement ».
+1. L'agent ouvre **« Nouvel acte depuis Éloignement »**, depuis le menu
+   « Éloignement », la palette ou le bouton de barre d'outils « Éloignement ».
 2. L'écran **E1** montre le catalogue de sa préfecture, avec une recherche.
    L'agent choisit un modèle, puis clique sur « Valider ».
 3. L'écran **E2** s'ouvre : **« Rechercher un dossier »**. L'agent choisit un
@@ -128,11 +128,61 @@ messages.
   (`ModuleUIConfigurationManager`) quand l'interrupteur est allumé, et retirée
   quand il s'éteint. Un bouton déclaré dans `Addons.xcu` serait visible de
   tous les postes, interrupteur éteint compris.
+- **Menu « Éloignement »**, à côté de « 🤖 MIrAI » dans chaque fenêtre Writer :
+  « Nouvel acte… », « Remplir depuis un dossier », « Session MirAI / Se
+  reconnecter… ». Pour la même raison que la barre d'outils, il n'est pas
+  déclaré dans `Addons.xcu` : il est posé à l'exécution sur le menu de la
+  fenêtre (`LayoutManager`, élément `menubar`, propriété `Persistent` à faux),
+  sans rien enregistrer dans le profil, et retiré quand l'interrupteur
+  s'éteint. Les fenêtres sont suivies par le diffuseur global de LibreOffice
+  (`OnNew`, `OnLoad`, `OnFocus`), écouté depuis le job de démarrage ; le
+  document déjà ouvert au démarrage est repris dès que le DM a répondu.
 - **Volet E3** : une fenêtre non modale posée sur la fenêtre du document (le
   patron éprouvé de la palette), une par document lié. *Écart assumé* : un
   vrai volet latéral demande une fabrique Python (`XUIElementFactory`) et un
   `Sidebar.xcu` qui afficherait l'onglet à tous les postes ; non vérifiable au
   banc cette nuit, il reste à faire si la fenêtre ne convient pas.
+
+### Session MirAI de l'agent
+
+L'assistant parle au modèle avec le `llmToken` du DM et marche sans session
+SSO ; Éloignement exige le jeton Keycloak de l'agent (`X-User-Authorization`).
+Une session perdue ne se voit donc qu'ici. Trois règles :
+
+- **Session longue** : la demande de connexion porte
+  `scope=openid profile email offline_access`, comme le navigateur et
+  Thunderbird. Le jeton de renouvellement est alors de type « Offline » et
+  survit à la fermeture de LibreOffice et à la veille du poste ; le journal ne
+  note que ce type, jamais le jeton. Le renouvellement toutes les 240 s reste en
+  place.
+- **Connexion sur un geste de l'agent seulement** : clic sur « Éloignement »,
+  « Nouvel acte », « Remplir depuis un dossier », Ctrl+S d'un acte lié, ou erreur
+  de session pendant une recherche ou une génération (nouvel essai si la
+  connexion réussit). Un envoi de fond n'ouvre jamais le navigateur. Avec un
+  jeton d'accès encore valide, rien n'est proposé : le refus vient d'ailleurs.
+- **État visible** : le volet E3 affiche « Session MirAI : connectée » ou
+  « Session MirAI expirée : reconnectez-vous… » avec un bouton « Se
+  reconnecter » ; le menu « Session MirAI / Se reconnecter… » dit l'état et
+  propose la reconnexion.
+
+### Préfecture de l'agent
+
+Éloignement cloisonne tout par préfecture et la déduit des groupes Keycloak
+`prefecture-*` de l'agent. Un agent rattaché à plusieurs préfectures, ou un
+administrateur (attribut `admin`, qui a accès à toutes), doit dire pour laquelle
+il agit :
+
+- « Nouvel acte » et « Remplir depuis un dossier » montrent une liste
+  « Préfecture » quand `GET /v1/prefectures` en propose plusieurs. Avec une seule
+  préfecture, ou face à un Éloignement qui ne connaît pas cette route, la liste
+  reste cachée et rien ne change.
+- Le choix part dans l'en-tête `X-Agent-Prefecture` de chaque appel ; le relais
+  du DM le transmet tel quel, Éloignement ne le croit que si son annuaire
+  l'accorde. Il est gardé dans `eloignement/prefecture.json` et oublié dès
+  qu'Éloignement ne le propose plus.
+- Un acte garde la préfecture de son dossier (propriété
+  `MirAI.Eloignement.Prefecture`, absente quand elle est vide) ; ses envois,
+  relectures et conflits partent en son nom, quel que soit le choix courant.
 
 ## 5. Architecture
 
@@ -266,6 +316,7 @@ en bêta3), appelées par `{toolsEndpoint}/eloignement/v1/…`.
 | R2 | recherche, en-tête | `GET /v1/dossiers?q=` (q interprété : mots, date, n° étranger, n° de dossier) ; `GET /v1/dossiers/{id}` (`statut_detaille`, `mesure_envisagee`, `_links.interface`) | E2, volet |
 | R3 | générer | `POST /v1/dossiers/{id}/actes` `{modele_id, options?}` + `Idempotency-Key` → `{acte_id, nom, version, modele, balises_vides:[{nom, libelle, valeur}]}` ; `options` porte chaque option de `options_requises` à son `champ` (`oqtf.delai_depart_volontaire_jours` → `{"oqtf": {"delai_depart_volontaire_jours": 0}}`) ; 422 `OPTION_GENERATION_MANQUANTE`, 422 avec la raison quand le dossier ne permet pas la mesure, 409 `CHAMPS_A_CONFIRMER` | parcours A |
 | R3-bis | premier versement d'un document rempli dans Writer | `POST /v1/dossiers/{id}/actes/fichier` (multipart `fichier`, `modele_id` facultatif) + `Idempotency-Key` → version 1 | parcours B, premier Ctrl+S |
+| R-P | préfectures de l'agent | `GET /v1/prefectures` → `{prefectures:[{code, nom}], courante, administrateur}` ; choix par l'en-tête `X-Agent-Prefecture` sur toutes les routes (branche Éloignement `feat/v1-choix-prefecture`) | E1, E2 (remplir) |
 | R4 | télécharger | `GET /v1/dossiers/{id}/actes/{acte_id}/contenu` → ODT + `ETag` | parcours A, « Ouvrir la version du dossier » |
 | R5 | valeurs des balises | `GET /v1/dossiers/{id}/balises[?modele_id=]` → `{items:[{nom, libelle, valeur}]}` (filtre par modèle, le tri par balise se fait dans le plugin) | parcours B et C |
 | R6 | nouvelle version | `POST /v1/dossiers/{id}/actes/{acte_id}/versions` (multipart `fichier`) + `If-Match` obligatoire (428) → 201 ; 412 avec `version`, `etag_courant`, `modifie_par`, `modifie_le` ; 409 archivé ; 415 hors ODT | Ctrl+S |
@@ -409,12 +460,14 @@ Vérifié :
 - Actualisation par l'instantané vérifiée en headless sur l'acte 35 : un mot
   plus long (« Karimou », « Abdel-Karim ») n'est pas touché, une valeur
   retouchée est signalée, un seul Ctrl+Z annule.
-- Défaut connu : `oxt/Jobs.xcu` déclare `onLoad` et `onNew` en minuscules,
-  des noms que LibreOffice n'émet pas. La barre d'outils n'apparaît donc
-  qu'après un premier passage par la chip de la palette, et un acte lié
-  rouvert n'est pas suivi au Ctrl+S tant que le volet n'a pas été ouvert. Le
-  défaut est antérieur à la branche ; la correction est à faire à part, car
-  elle touche le démarrage.
+- `oxt/Jobs.xcu` déclare `onLoad` et `onNew` en minuscules, des noms que
+  LibreOffice n'émet pas. Depuis le 2026-12-13, l'extension écoute les
+  documents par le diffuseur global (voir §4, menu « Éloignement ») : le menu,
+  la barre d'outils et le suivi d'un acte lié rouvert n'en dépendent plus.
+- **En vrai, le 2026-12-13**, sur macOS avec un paquet de test 0.4.104 (profil
+  d'intégration, vrai compte) : jeton de renouvellement « Offline » reçu, menu
+  « Éloignement » dans chaque fenêtre Writer, catalogue chargé depuis le menu,
+  session retirée puis reconnexion par « Session MirAI / Se reconnecter… ».
 - Dans LibreOffice 25.8 headless, sur les modèles réels d'Éloignement : repérage
   des 15 à 115 balises dans l'ordre du document, remplissage en texte brut avec
   signets, actualisation qui laisse un passage retouché à la main, annulation

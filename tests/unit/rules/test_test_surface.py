@@ -45,7 +45,9 @@ PRIVATE_MEMBERS_BUDGET = {
     # qu'un renouvellement concurrent n'échange le jeton qu'une fois.
     # +2 : le renouvellement forcé et l'abandon d'un jeton refusé se jouent
     # entre le coffre et _ensure_access_token.
-    "tests/unit/test_token_logic.py": 8,
+    # +1 : _authorization_code_flow, où se voit que la connexion par le
+    # navigateur demande la session longue.
+    "tests/unit/test_token_logic.py": 9,
     "tests/unit/test_uninstall_wipe.py": 4,
     "tests/unit/test_update_blocked.py": 14,
     "tests/unit/test_update_features.py": 15,

@@ -65,21 +65,23 @@ def lire_dossier(ctx, args):
 def generer_acte(ctx, args):
     """Éloignement remplit le modèle avec le dossier ; l'acte s'ouvre lié."""
     session = _session(ctx)
+    client = session.client
     dossier_id = api.safe_id(args["dossier"])
     options = args.get("options") or None
     if options is not None and not options_mod.valid_body(options):
         return _fail("Options de génération illisibles.")
-    acte = session.client.generer(dossier_id, args["modele"], options)
+    acte = client.generer(dossier_id, args["modele"], options)
     document = api.safe_id(acte["id"])
-    data, version = session.client.contenu(dossier_id, document)
-    snapshot = _values_at_generation(session, dossier_id, args["modele"])
+    data, version = client.contenu(dossier_id, document)
+    snapshot = _values_at_generation(session, client, dossier_id, args["modele"])
     path = unique_path(session.workdir, safe_filename(acte["nom"] or f"acte-{document}"))
     with open(path, "wb") as fh:
         fh.write(data)
     labels = {v["nom"]: v["libelle"] for v in acte["balises_vides"]}
     modele_nom = str(args.get("modele_nom") or acte["modele"].get("nom") or "")
     link = link_mod.Link(dossier=dossier_id, modele=str(args["modele"]),
-                         document=document, version=version or acte["version"])
+                         document=document, version=version or acte["version"],
+                         prefecture=client.prefecture)
 
     def open_and_scan():
         model = session.open_linked(path, link, header=args.get("_header") or {},
@@ -98,11 +100,11 @@ def generer_acte(ctx, args):
                       data={"chemin": path, "vides": empty, "libelles": labels})
 
 
-def _values_at_generation(session, dossier_id, modele_id):
+def _values_at_generation(session, client, dossier_id, modele_id):
     """Valeurs qu'Éloignement vient d'insérer, gardées pour « Actualiser ».
     Sans elles l'acte s'ouvre quand même : seule l'actualisation manquera."""
     try:
-        valeurs, _ = session.client.balises(dossier_id, modele_id)
+        valeurs, _ = client.balises(dossier_id, modele_id)
     except api.EloignementError as exc:
         session.log(f"[eloignement] valeurs de l'acte non gardées : HTTP {exc.status}")
         return {}
@@ -119,13 +121,15 @@ def remplir_depuis_dossier(ctx, args):
     names = ctx.on_main(lambda: fill.placeholder_names(fill.find_placeholders(ctx.model)))
     if not names:
         return _fail("Ce document ne contient aucune balise à remplir.")
-    valeurs, libelles = session.client.balises(dossier_id)
+    client = session.client
+    valeurs, libelles = client.balises(dossier_id)
     valeurs = {name: valeurs.get(name) for name in names}
 
     def write():
         filled, empty = fill.fill(ctx.model, valeurs)
         link = link_mod.read_link(ctx.model) or link_mod.Link(dossier=dossier_id)
         link.dossier = dossier_id
+        link.prefecture = client.prefecture
         link_mod.write_link(ctx.model, link)
         state = session.attach(ctx.model)
         state.key = session.key_for(ctx.model, link)
@@ -150,7 +154,7 @@ def lire_ecarts(ctx, _args):
     snapshot = {} if marks else ctx.on_main(lambda: snapshot_mod.read_snapshot(ctx.model))
     if not marks and not snapshot:
         return _fail("Aucun passage rempli depuis le dossier n'a été retrouvé dans ce document.")
-    valeurs, libelles = session.client.balises(link.dossier, link.modele)
+    valeurs, libelles = session.client_for(link.prefecture).balises(link.dossier, link.modele)
     if marks:
         balises = list(dict.fromkeys(mark.balise for mark in marks))
         changes = fill.refresh_plan(marks, {n: valeurs[n] for n in balises if n in valeurs})
