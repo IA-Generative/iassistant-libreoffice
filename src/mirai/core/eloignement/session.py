@@ -178,7 +178,8 @@ class Session:
         root = os.path.join(shell.data_dir(), "eloignement")
         self.root = root
         self.workdir = os.path.join(root, "actes")
-        self.client = api.Client(shell.tools_request)
+        self._api = api.Client(shell.tools_request)
+        self.prefecture = read_prefecture(root)
         self.outbox = outbox_mod.Outbox(root)
         self.known = KnownLinks(root)
         self.dispatcher = MainThreadDispatcher(shell.uno_ctx, log=shell.log)
@@ -191,6 +192,33 @@ class Session:
 
     def log(self, message):
         self.shell.log(message)
+
+    # -- préfecture de l'agent ----------------------------------------------------
+
+    @property
+    def client(self):
+        """Client au nom de la préfecture choisie (aucune : celle de l'agent)."""
+        return self._api.within(self.prefecture)
+
+    def client_for(self, prefecture):
+        """Client d'un document lié : la préfecture de son dossier prime."""
+        return self._api.within(prefecture) if prefecture else self.client
+
+    def prefectures(self):
+        """Préfectures proposées à l'agent, et la retenue. Réseau : thread de travail.
+
+        Un choix gardé qui n'est plus accordé (rattachement retiré) est oublié."""
+        offer = self._api.within("").prefectures()
+        names = offer["prefectures"]
+        if self.prefecture and names and self.prefecture not in names:
+            self.choose_prefecture("")
+        offer["choisie"] = self.prefecture or offer["courante"]
+        return offer
+
+    def choose_prefecture(self, prefecture):
+        self.prefecture = str(prefecture or "").strip()
+        write_prefecture(self.root, self.prefecture)
+        self.log(f"[eloignement] préfecture choisie : {self.prefecture or 'par défaut'}")
 
     # -- activation -------------------------------------------------------------
 
@@ -348,7 +376,8 @@ class Session:
                 return None
             self.known.add(link.dossier, key)
         entry = self.outbox.put(key, link.dossier, link.document, link.version,
-                                os.path.basename(path), path, modele=link.modele)
+                                os.path.basename(path), path, modele=link.modele,
+                                prefecture=link.prefecture)
         if not self.enabled():
             self.set_status(model, "En attente d'envoi : " + DISABLED, "warning")
             return entry
@@ -503,7 +532,7 @@ class Session:
         version = entry.server_version if entry else ""
         if not version:
             try:
-                for acte in self.client.actes(dossier):
+                for acte in self.client_for(entry.prefecture if entry else "").actes(dossier):
                     if str(acte.get("acte_id") or acte.get("id")) == str(document):
                         version = str(acte.get("version") or "")
                         break
@@ -512,9 +541,9 @@ class Session:
         self.outbox.keep_mine(key, version)
         self.kick()
 
-    def download_act(self, dossier, document, nom, suffix=""):
+    def download_act(self, dossier, document, nom, suffix="", prefecture=""):
         """Télécharge l'acte dans le dossier de travail. Rend (chemin, version)."""
-        data, version = self.client.contenu(dossier, document)
+        data, version = self.client_for(prefecture).contenu(dossier, document)
         name = safe_filename(nom or f"acte-{document}")
         if suffix:
             stem, ext = os.path.splitext(name)
@@ -556,3 +585,24 @@ class Session:
         if self.ui is not None:
             self.ui.show_panel(model)
         return model
+
+
+PREFECTURE_FILE = "prefecture.json"
+
+
+def read_prefecture(root):
+    """Préfecture choisie par l'agent, gardée d'une session à l'autre ("" : aucune)."""
+    try:
+        with open(os.path.join(root, PREFECTURE_FILE), encoding="utf-8") as fh:
+            value = json.load(fh).get("prefecture")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return str(value or "").strip()
+
+
+def write_prefecture(root, prefecture):
+    try:
+        outbox_mod.atomic_write(os.path.join(root, PREFECTURE_FILE),
+                     json.dumps({"prefecture": prefecture}).encode("utf-8"))
+    except OSError:
+        pass

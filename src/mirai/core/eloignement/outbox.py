@@ -46,6 +46,7 @@ class Entry:
     message: str = ""
     server_version: str = ""  # version courante annoncée par la 412
     modele: str = ""          # modèle d'origine, pour un premier versement
+    prefecture: str = ""      # préfecture du dossier, "" : celle par défaut de l'agent
 
 
 def entry_key(dossier, document, location=""):
@@ -138,7 +139,7 @@ class Outbox:
 
     # -- transitions --------------------------------------------------------------
 
-    def put(self, key, dossier, document, version, nom, source_path, modele=""):
+    def put(self, key, dossier, document, version, nom, source_path, modele="", prefecture=""):
         """Fige le fichier enregistré et (re)met l'envoi en attente."""
         with open(source_path, "rb") as fh:
             data = fh.read()
@@ -152,6 +153,7 @@ class Outbox:
             self._entries[key] = Entry(
                 key=key, dossier=dossier, document=document, version=version,
                 nom=nom, snapshot=snapshot, state=state, attempts=0, modele=modele,
+                prefecture=prefecture,
                 next_at=self._clock(),
                 message=previous.message if state == CONFLICT else "")
             self._save()
@@ -245,6 +247,7 @@ def send_one(outbox, client, entry):
     except OSError:
         outbox.refused(entry.key, "copie locale introuvable : réenregistrer le document")
         return Outcome(entry.key, REFUSED, "copie locale introuvable")
+    client = client.within(entry.prefecture) if entry.prefecture else client
     try:
         if entry.document:
             result = client.verser(entry.dossier, entry.document, data, entry.version, entry.nom)
