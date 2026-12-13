@@ -28,14 +28,19 @@ ce point (audience vérifiée par le DM).
 ### 1. Interrupteur éteint : aucun effet
 
 1. Interrupteur éteint, ouvrez Writer et la palette (Ctrl+Alt+Espace).
-2. **Attendu** : pas de chip « 🏛️ Éloignement », pas de barre « MIrAI — Éloignement ».
+2. **Attendu** : pas de chip « 🏛️ Éloignement », pas de barre « MIrAI — Éloignement »,
+   pas de menu « Éloignement ».
 3. Enregistrez un document quelconque (Ctrl+S). **Attendu** : rien ne change.
 
 ### 2. Allumer, découvrir
 
 1. Allumez l'interrupteur pour la cohorte, relancez LibreOffice.
 2. Ouvrez un document Writer. **Attendu** : la barre « MIrAI — Éloignement »
-   apparaît (bouton « Éloignement ») ; la palette montre la chip.
+   apparaît (bouton « Éloignement ») ; la palette montre la chip ; le menu
+   « Éloignement » apparaît à côté de « 🤖 MIrAI » (au plus quelques secondes
+   après l'ouverture, le temps que le DM réponde), avec « Nouvel acte… »,
+   « Remplir depuis un dossier » et « Session MirAI / Se reconnecter… ».
+3. Ouvrez une seconde fenêtre (Ctrl+N). **Attendu** : elle a aussi le menu.
 
 ### 3. Nouvel acte (parcours A)
 
@@ -104,6 +109,26 @@ dossier ne permet pas), le message en donne la raison.
 2. Fermez LibreOffice, rétablissez le réseau, rouvrez l'acte (Fichier >
    Documents récents). **Attendu** : le volet revient, l'envoi repart seul
    (au plus tard 30 s après) : « Enregistré dans le dossier n° … ».
+
+### 5 bis. Session MirAI expirée
+
+1. Simulez une session perdue : LibreOffice fermé, retirez le jeton de
+   renouvellement du coffre du système (macOS : trousseau, service
+   `MIrAI-LibreOffice`, compte `refresh_token` ; Windows : gestionnaire
+   d'identifiants, `MIrAI-LibreOffice/refresh_token`), puis relancez.
+   L'assistant reste utilisable : c'est le cas qui passait inaperçu.
+2. Éloignement ▸ Session MirAI / Se reconnecter…. **Attendu** : « Session
+   MirAI expirée : reconnectez-vous… Se reconnecter maintenant ? ».
+3. Répondez Oui, puis acceptez « Connexion MIrAI requise » et connectez-vous
+   dans le navigateur. **Attendu** : dans `mirai.log`, « Keycloak refresh token
+   type: Offline » et « [eloignement] reconnexion sur geste : réussie » ;
+   Éloignement ▸ Nouvel acte… charge le catalogue.
+4. Sur un acte lié, sans session : le volet affiche « Session MirAI expirée »
+   et le bouton « Se reconnecter » ; un Ctrl+S met l'acte en file et propose
+   la connexion.
+5. Session longue : connecté, fermez LibreOffice et laissez le poste en veille
+   plus de 15 minutes, puis rouvrez. **Attendu** : « Nouvel acte… » marche sans
+   redemander la connexion.
 
 ### 6. Conflit de version
 
