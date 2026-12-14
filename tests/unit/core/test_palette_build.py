@@ -2480,3 +2480,74 @@ def test_the_beta_feedback_row_opens_the_feedback_page_not_the_portal_home(palet
     next(h for h in row.listeners if hasattr(h, "mousePressed")).mousePressed(None)
     palette.shell.open_link.assert_called_once_with(
         "https://p.fake-domain.name/_beta/retour?app=libreoffice")
+
+
+# Fonctions coupées par le Device Management
+#
+# La palette reste ouverte d'une action à l'autre : une coupure reçue entre-temps
+# s'applique à la demande suivante, pas seulement à la prochaine ouverture.
+
+SWITCHED_OFF = "Cette fonction est désactivée par votre administration."
+
+
+def _writer_request(palette_module, switched_off):
+    """Une demande libre sur un document Writer, depuis une palette déjà
+    ouverte, alors que le Device Management a coupé `switched_off`."""
+    from src.mirai.core.context import ToolContext
+    from tests.stubs.fake_docs import FakeWriterDoc
+    from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
+
+    palette = build_palette(palette_module)
+    palette.shell = FakeShell(responses=[FakeSSEResponse(text_chunks("Résumé."))])
+    palette.shell.switched_off = set(switched_off)
+    doc = FakeWriterDoc(paragraphs=["Un paragraphe."])
+    palette._current_context = lambda: ToolContext(
+        doc, doc.controller, "writer", palette.shell, dispatcher=palette.dispatcher)
+    palette._models["prompt"].Text = "résume"
+    palette._start_run()
+    if palette._worker is not None:
+        palette._worker.join(5)
+    return palette
+
+
+def test_a_request_is_refused_once_the_assistant_of_the_application_is_switched_off(
+        palette_module):
+    """Rien ne part vers l'IA, la ligne d'état le dit et le parc le sait."""
+    palette = _writer_request(palette_module, {"writer_assistant"})
+
+    assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
+    assert palette.busy is False
+    assert palette._models["status"].Label == SWITCHED_OFF
+    assert palette.shell.telemetry_events == [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"})]
+
+
+def test_a_request_goes_through_when_another_function_is_switched_off(palette_module):
+    palette = _writer_request(palette_module, {"calc_assistant", "document_analysis"})
+
+    assert palette.shell.urlopen_calls == 1
+    assert "FeatureDisabled" not in [name for name, _ in palette.shell.telemetry_events]
+
+
+def test_a_hammered_request_on_a_switched_off_assistant_is_reported_once(palette_module):
+    palette = _writer_request(palette_module, {"writer_assistant"})
+    palette._start_run()
+
+    assert len(palette.shell.telemetry_events) == 1
+
+
+def test_a_switched_off_document_analysis_asks_nothing_and_says_nothing(
+        palette_module, monkeypatch):
+    """La palette garde ses suggestions statiques : aucune demande d'analyse,
+    aucun message."""
+    palette = build_palette(palette_module)
+    palette.shell.feature_enabled.side_effect = lambda name: name != "document_analysis"
+    suggestions, status = palette._models["suggestions"].Text, palette._models["status"].Label
+    budgets = []
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition"), budgets=budgets))
+
+    assert started is False and budgets == []
+    assert palette._models["suggestions"].Text == suggestions
+    assert palette._models["status"].Label == status

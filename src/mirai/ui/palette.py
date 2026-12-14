@@ -1375,7 +1375,8 @@ class AssistantPalette:
         # Pendant un run, la ligne d'état appartient à sa jauge et le document
         # change encore : l'analyse attend la fin du run.
         if (self.busy or self._analysis_running or self._analysis_text
-                or self.current_app() != "writer"):
+                or self.current_app() != "writer"
+                or not self.shell.feature_enabled("document_analysis")):
             return False
         try:
             text = self._document_text()
@@ -1801,6 +1802,8 @@ class AssistantPalette:
         if ctx is None:
             return self._refuse("no_document",
                                 _t("palette.refuse_document"), preset)
+        if not self.shell.feature_enabled(f"{ctx.app}_assistant"):
+            return self._refuse_switched_off(f"{ctx.app}_assistant")
         if preset is not None and ctx.app not in preset.apps:
             wanted = "Writer" if "writer" in preset.apps else "Calc"
             return self._refuse(
@@ -1863,6 +1866,15 @@ class AssistantPalette:
                 attributes["preset.name"] = preset.id
             telemetry_steps.emit(self.shell, telemetry_steps.RUN_REFUSED,
                                  attributes)
+
+    def _refuse_switched_off(self, feature):
+        """Le Device Management a coupé l'assistant de cette application depuis
+        l'ouverture de la palette : la demande ne part pas."""
+        self.set_status(_t("msg.feature_disabled"), tone="warning")
+        if self._last_refusal != feature:
+            self._last_refusal = feature
+            self.shell.telemetry("FeatureDisabled",
+                                 {"action": "AssistantRun", "feature": feature})
 
     def _model_can_chain_tools(self):
         """Le modèle sait-il enchaîner lecture → écriture ?
