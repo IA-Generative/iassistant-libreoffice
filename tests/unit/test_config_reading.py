@@ -656,6 +656,7 @@ def test_the_wait_of_a_request_is_measured(tmp_path, network, status, available)
     shell.wait_for_config("run")
     [wait] = [attributes for name, attributes in spans_sent(network, COLLECTOR)
               if name == "ConfigWaitAtRun"]
+    assert wait["plugin.action"] == "config.wait"
     assert wait["config.available"] is available
     assert wait["config.wait_ms"] >= 200
 

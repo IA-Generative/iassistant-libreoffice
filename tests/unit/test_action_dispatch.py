@@ -141,7 +141,6 @@ def test_the_new_spans_have_a_condensed_action_name():
 
     assert MainJob._ACTION_NAMES["ActionUnhandled"] == "dispatch.unhandled"
     assert MainJob._ACTION_NAMES["ConfigWaitAtTrigger"] == "config.wait"
-    assert MainJob._ACTION_NAMES["ConfigWaitAtRun"] == "config.wait"
 
 
 def test_config_wait_emits_nothing_when_config_is_ready():
