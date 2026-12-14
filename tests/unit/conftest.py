@@ -99,6 +99,36 @@ def fast_clock(monkeypatch):
     return clock
 
 
+class _ShiftedClock:
+    """Module `time` vu par la coquille, en avance de `ahead` secondes ; ses
+    attentes durent leur temps réel."""
+
+    def __init__(self):
+        self.ahead = 0.0
+
+    def time(self):
+        return time.time() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def later(monkeypatch):
+    """`later(301)` : la coquille se croit 301 s plus tard, sans que ses attentes
+    raccourcissent (une requête retenue en vol l'est en temps réel)."""
+    from src.mirai import entrypoint, local_config
+    from src.mirai.shell import model_list
+    clock = _ShiftedClock()
+    monkeypatch.setattr(entrypoint, "time", clock)
+    monkeypatch.setattr(local_config, "time", clock)
+    monkeypatch.setattr(model_list, "time", clock)
+
+    def advance(seconds):
+        clock.ahead += seconds
+    return advance
+
+
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch):
     """Aucun test unitaire n'atteint le vrai réseau : une requête qu'il n'a pas

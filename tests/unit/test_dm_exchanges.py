@@ -6,6 +6,7 @@ import hashlib
 import threading
 import time
 import urllib.error
+import webbrowser
 
 import pytest
 
@@ -198,11 +199,12 @@ def test_a_device_management_passed_over_is_asked_last_by_the_next_action(tmp_pa
     assert _asked(network)[before:] == [DM_B, DM_B, DM_A]
 
 
-def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network):
+def test_a_recovery_sends_nothing_while_a_fetch_is_in_flight(tmp_path, network, monkeypatch):
+    monkeypatch.setattr(webbrowser, "open", lambda *_a, **_k: True)
     release = threading.Event()
     network.on("GET", CONFIG, dm_response("v2"), hold=release)
     job = _job(tmp_path, background_refresh=True)
-    job.get_config("api_type", None)
+    job.trigger("Documentation")
     deadline = time.monotonic() + 2
     while not network.requests("GET", CONFIG) and time.monotonic() < deadline:
         time.sleep(0.01)

@@ -176,11 +176,7 @@ class TestLlmTokenExpiry(_JobCase):
         seed_user_config(self.config_dir, {"llm_base_urls": PROXY_URL})
         credentials.remember(
             credentials.DM_LLM_TOKEN, "payload.signature", int(time.time()) - 10)
-        self.job._schedule_config_refresh = MagicMock()
         self.assertEqual(self.job.get_config("llm_api_tokens", ""), "")
-        reasons = [c.kwargs.get("reason")
-                   for c in self.job._schedule_config_refresh.call_args_list]
-        self.assertIn("llm_token_expired", reasons)
 
     def test_valid_persisted_token_is_served(self):
         seed_user_config(self.config_dir, {"llm_base_urls": PROXY_URL})

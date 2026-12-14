@@ -478,10 +478,8 @@ def _render_callback_page():
 
 
 class MainJob(unohelper.Base, XJobExecutor, XJob):
-    # Méthodes par lesquelles __init__ lance un thread ou un timer ; la relance
-    # de /config part d'un getter (_ensure_extension_uuid → get_config).
+    # Méthodes par lesquelles __init__ lance un thread ou un timer.
     STARTUP_TASKS = (
-        "_schedule_config_refresh",
         "_send_telemetry",
         "_ensure_device_management_state_async",
         "_schedule_update_reconciliation",
@@ -689,12 +687,18 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         except Exception as e:
             log_to_file(f"Failed to send LlmRelayError telemetry: {str(e)}")
 
-    def _wait_for_config(self, action, span="ConfigWaitAtTrigger"):
+    def _wait_for_config(self, action, span="ConfigWaitAtTrigger", ask=False):
         """Attend la configuration en route quand celle en mémoire n'est pas
         fraîche, au plus 15 s ; renvoie la durée d'attente en millisecondes
-        (0 = aucune attente) et émet `span` quand il a attendu."""
+        (0 = aucune attente) et émet `span` quand il a attendu. Avec `ask`, un
+        jeton du DM qui expire dans la minute rend la configuration périmée, et
+        l'attente demande elle-même /config quand rien n'est en route, hors de
+        la pause qui suit un échec."""
         def fresh():
-            return bool(self.config_cache) and time.time() - self.config_loaded_at < self.config_ttl
+            if not self.config_cache or time.time() - self.config_loaded_at >= self.config_ttl:
+                return False
+            settings = local_config.select_settings(self.config_cache) or {}
+            return not (ask and credentials.dm_token_expiring(settings, self._token_expired_at))
 
         def waiting():
             # `_config_refresh_in_progress` est posé avant le démarrage du
@@ -702,6 +706,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             pending = self._config_refresh_in_progress or self._fetching_config
             return pending and not fresh()
 
+        failed_at = self._config_last_failure_at
+        paused = failed_at and time.time() - failed_at < self._config_failure_backoff
+        if ask and not fresh() and not waiting() and not paused:
+            self._schedule_config_refresh(force=True, reason=f"request:{action}")
         if not waiting():
             return 0
         log_to_file(f"waiting for config fetch to complete before {action}")
@@ -2177,10 +2185,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     time.sleep(2 ** (attempt + 1))  # 2s, 4s
 
     def _get_setting(self, key):
-        now = time.time()
-        cache_fresh = bool(self.config_cache and (now - self.config_loaded_at) < self.config_ttl)
-        if not cache_fresh:
-            self._schedule_config_refresh(force=not bool(self.config_cache), reason=f"get_setting:{key}")
         config_data = self.config_cache if isinstance(self.config_cache, dict) else None
         if not config_data:
             return None
@@ -3666,14 +3670,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if cached and len(str(cached)) >= 6:
             if not self._token_expired_at(settings.get("llmTokenExpiresAt")):
                 return cached
-            log_to_file("[llm-auth] llmToken du cache DM expiré — refresh forcé")
-            self._schedule_config_refresh(force=True, reason="llm_token_expired")
         remembered = credentials.recall(credentials.DM_LLM_TOKEN)
         if remembered:
             return remembered
-        if credentials.expires_at(credentials.DM_LLM_TOKEN):
-            log_to_file("[llm-auth] llmToken mémorisé expiré — refresh forcé")
-            self._schedule_config_refresh(force=True, reason="llm_token_expired")
         # Instantané relu sans configuration fraîche, dont le service attend un jeton
         # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
         # n'envoyait aucune clé pour son service la laisse partir.

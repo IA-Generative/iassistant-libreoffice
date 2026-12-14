@@ -105,6 +105,15 @@ def remember_dm_tokens(settings):
                  settings.get("telemetryKeyExpiresAt"))
 
 
+def dm_token_expiring(settings, expired):
+    """Vrai quand le jeton du DM, servi dans `settings` ou gardé en mémoire, a
+    atteint son échéance selon `expired(epoch)`."""
+    served = str(settings.get("llm_api_tokens") or "")
+    if len(served) >= 6 and expired(settings.get("llmTokenExpiresAt")):
+        return True
+    return expired(expires_at(DM_LLM_TOKEN))
+
+
 SERVICE = "MIrAI-LibreOffice"
 STORED_KEYS = ("relay_client_id", "relay_client_key", "relay_key_expires_at",
                "relay_dm_base", "refresh_token", "proxy_password", "llm_api_tokens")

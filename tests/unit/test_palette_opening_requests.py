@@ -52,8 +52,8 @@ def _job(tmp_path, **settings):
 
 
 def _warm(job):
-    """Une première lecture : la réponse /config est ensuite en cache."""
-    MainJobShell(job).get_config("llm_base_urls")
+    """Une première demande : la réponse /config est ensuite en cache."""
+    MainJobShell(job).wait_for_config("run")
 
 
 def _proxy_answer(**config):
@@ -92,30 +92,25 @@ def test_with_a_fresh_configuration_the_opening_asks_the_list_of_models_in_the_b
     assert not models.timed_out, "l'ouverture a attendu la liste des modèles"
 
 
-def test_without_a_configuration_the_opening_fetches_it_in_the_background(
+def test_without_a_configuration_the_opening_asks_only_the_list_of_models(
         tmp_path, network, palette_module):
-    """La liste des modèles part sans attendre la configuration, encore en vol."""
-    config = HeldAnswer()
-    network.on("GET", CONFIG, _proxy_answer(), hold=config)
+    """L'ouverture ne demande pas la configuration : la demande suivante s'en charge."""
+    network.on("GET", CONFIG, _proxy_answer())
     network.on("GET", "/models", LIST)
     job = _job(tmp_path, llm_base_urls=PROXY)
-    assert sorted(_opening(job, network, config)) == [
-        ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, False)]
-    assert not config.timed_out, "l'ouverture a attendu la configuration"
+    assert _opening(job, network) == [("GET", "/llm/v1/models", 10, False)]
 
 
-def test_an_expired_token_of_the_device_management_is_renewed_in_the_background(
+def test_an_expired_token_of_the_device_management_is_not_renewed_by_the_opening(
         tmp_path, network, palette_module):
-    """La liste des modèles part sans jeton, sans attendre le renouvellement."""
-    renewal = HeldAnswer()
+    """La liste des modèles part sans jeton ; la demande suivante renouvelle le
+    jeton avant de partir."""
     network.on("GET", CONFIG, _proxy_answer(llmTokenExpiresAt=1))
-    network.on("GET", CONFIG, _proxy_answer(), hold=renewal)
+    network.on("GET", CONFIG, _proxy_answer())
     network.on("GET", "/models", LIST)
     job = _job(tmp_path)
     _warm(job)
-    assert sorted(_opening(job, network, renewal)) == [
-        ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, False)]
-    assert not renewal.timed_out, "l'ouverture a attendu le renouvellement"
+    assert _opening(job, network) == [("GET", "/llm/v1/models", 10, False)]
     assert network.requests("GET", "/models")[0].header("Authorization") is None
 
 
