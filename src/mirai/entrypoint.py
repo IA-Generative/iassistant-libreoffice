@@ -505,6 +505,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self.config_cache = None
         self.config_loaded_at = 0
         self.config_ttl = 300
+        self.config_keeps_user_key_back = False
         self._config_last_failure_at = 0
         self._config_failure_backoff = 30
         # Bootstrap DM base URL that last answered (failover winner across bootstrap_urls)
@@ -611,6 +612,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         "EnrollFailed": "enroll.fail",
         "LlmRelayError": "llm.error",
         "ConfigWaitAtTrigger": "config.wait",
+        "ConfigWaitAtRun": "config.wait",
         "ActionUnhandled": "dispatch.unhandled",
     }
 
@@ -687,20 +689,30 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         except Exception as e:
             log_to_file(f"Failed to send LlmRelayError telemetry: {str(e)}")
 
-    def _wait_for_config(self, action):
-        """Attend une configuration en vol (au plus 15 s) et renvoie la durée
-        d'attente en millisecondes (0 = aucune attente) ; émet ConfigWaitAtTrigger."""
-        if not (self._fetching_config and not self.config_cache):
+    def _wait_for_config(self, action, span="ConfigWaitAtTrigger"):
+        """Attend la configuration en route quand celle en mémoire n'est pas
+        fraîche, au plus 15 s ; renvoie la durée d'attente en millisecondes
+        (0 = aucune attente) et émet `span` quand il a attendu."""
+        def fresh():
+            return bool(self.config_cache) and time.time() - self.config_loaded_at < self.config_ttl
+
+        def waiting():
+            # `_config_refresh_in_progress` est posé avant le démarrage du
+            # thread de récupération, `_fetching_config` seulement dedans.
+            pending = self._config_refresh_in_progress or self._fetching_config
+            return pending and not fresh()
+
+        if not waiting():
             return 0
-        log_to_file(f"trigger: waiting for config fetch to complete before {action}")
+        log_to_file(f"waiting for config fetch to complete before {action}")
         started = time.time()
-        while self._fetching_config and time.time() - started < 15:
+        while waiting() and time.time() - started < 15:
             time.sleep(0.3)
         waited_ms = int((time.time() - started) * 1000)
-        available = bool(self.config_cache)
-        log_to_file("trigger: config now available" if available
-                    else "trigger: config still unavailable after wait")
-        self._send_telemetry("ConfigWaitAtTrigger", {
+        available = fresh()
+        log_to_file("config now available" if available
+                    else "config still unavailable after wait")
+        self._send_telemetry(span, {
             "config.wait_ms": waited_ms,
             "config.available": available,
             "action": str(action),
@@ -1064,7 +1076,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 return config_data
         finally:
             self._fetching_config = False
-        if self.config_cache:
+        # Un fetch forcé attend la réponse du DM : l'instantané en cache n'en est pas une.
+        if self.config_cache and not force:
             log_to_file("DM config fetch failed: using stale cache")
             return self.config_cache
         return None
@@ -1090,7 +1103,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"config snapshot persist failed: {str(exc)}")
 
     def _hydrate_config_cache(self):
-        """Recharge l'instantané en cache mémoire s'il a moins de config_ttl."""
+        """Recharge l'instantané en cache mémoire, quel que soit son âge. Il ne
+        compte comme frais que s'il a moins de config_ttl et que le jeton qu'il
+        nomme est en mémoire : sinon la récupération suivante part vers le DM."""
         if self.config_cache:
             return
         blob = self._local_config().snapshot()
@@ -1099,19 +1114,19 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             ts = float(blob.get("ts", 0))
         except (TypeError, ValueError):
             return
+        if not isinstance(data, dict):
+            return
         age = time.time() - ts
-        if isinstance(data, dict) and 0 <= age < self.config_ttl:
-            # Jeton vidé dans l'instantané : un nouveau processus n'a rien en
-            # mémoire, le servir bloquerait toute récupération pendant config_ttl.
-            settings = local_config.select_settings(data) or {}
-            if ("llmToken" in settings or "llm_api_tokens" in settings) \
-                    and not credentials.recall(credentials.DM_LLM_TOKEN):
-                log_to_file("Instantané DM non rechargé : aucun llmToken en mémoire, "
-                            "récupération auprès du DM requise")
-                return
-            self.config_cache = data
-            self.config_loaded_at = ts
-            log_to_file(f"config cache hydrated from disk (age {int(age)}s)")
+        # Jeton vidé dans l'instantané : un nouveau processus n'a rien en mémoire.
+        settings = local_config.select_settings(data) or {}
+        token_lost = (any(key in settings for key in local_config.LLM_TOKEN_KEYS)
+                      and not credentials.recall(credentials.DM_LLM_TOKEN))
+        fresh = 0 <= age < self.config_ttl and not token_lost
+        self.config_cache = data
+        self.config_loaded_at = ts if fresh else 0
+        self.config_keeps_user_key_back = local_config.keeps_user_key_back(blob)
+        log_to_file(f"config cache hydrated from disk (age {int(age)}s, "
+                    f"{'fresh' if fresh else 'stale'})")
 
     def _get_extension_version(self):
         """Version installée de l'extension, lue dans le REGISTRE des extensions
@@ -3659,6 +3674,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if credentials.expires_at(credentials.DM_LLM_TOKEN):
             log_to_file("[llm-auth] llmToken mémorisé expiré — refresh forcé")
             self._schedule_config_refresh(force=True, reason="llm_token_expired")
+        # Instantané relu sans configuration fraîche, dont le service attend un jeton
+        # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
+        # n'envoyait aucune clé pour son service la laisse partir.
+        if not self.config_loaded_at and self.config_keeps_user_key_back:
+            return default
         return self._get_config_from_file("llm_api_tokens", default)
 
     def _llm_auth_debug(self):
@@ -5735,14 +5755,15 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         except Exception:
             pass
 
-        # Reuse a still-fresh persisted config so the action starts immediately
-        # instead of blocking on a network fetch (the async refresh above keeps
-        # it up to date). Only block when we have nothing cached at all.
+        # L'action démarre sur l'instantané, quel que soit son âge ; la
+        # récupération lancée ci-dessus le remplace à son arrivée.
         self._hydrate_config_cache()
 
-        # Wait for any in-progress config fetch to finish (e.g. from __init__)
-        # so the trigger has access to config/token for LLM calls
-        self._wait_for_config(action)
+        # Seul « Tester le modèle » attend la configuration en route : sa requête
+        # part sur le thread principal. Une demande de la palette l'attend dans
+        # son propre thread.
+        if action == "TestModel":
+            self._wait_for_config(action)
 
         # First-time enrollment: intercept before any action
         # Informational/navigation actions bypass enrollment check

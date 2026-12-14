@@ -209,6 +209,15 @@ def read_user_config(config_dir):
         os.path.join(local_config.data_dir(config_dir), local_config.SETTINGS_FILE))
 
 
+def age_dm_snapshot(config_dir, seconds):
+    """Vieillit de `seconds` secondes l'instantané du Device Management."""
+    from src.mirai import local_config
+    path = os.path.join(local_config.data_dir(config_dir), local_config.SNAPSHOT_FILE)
+    snapshot = local_config.read_json(path)
+    snapshot["ts"] -= seconds
+    local_config.write_json_atomic(path, snapshot)
+
+
 def make_jwt(payload):
     """JWT non signé : le code testé ne lit que la charge utile."""
     header = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode()

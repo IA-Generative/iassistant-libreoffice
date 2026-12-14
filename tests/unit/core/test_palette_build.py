@@ -152,6 +152,39 @@ def test_closing_the_palette_during_an_action_leaves_undo_working(
     assert (len(doc.undo.entered), doc.undo.left) == (1, 1)
 
 
+def test_a_run_waits_for_the_configuration_in_its_own_thread_before_asking(
+        palette_module):
+    """La configuration en route s'attend dans le thread du run, avant sa
+    première requête, et non sur le thread principal."""
+    from src.mirai.core.context import ToolContext
+    from src.mirai.core.ui_thread import MainThreadDispatcher
+    from tests.stubs.fake_async_callback import FakeAsyncCallback, FakeUnoContext
+    from tests.stubs.fake_docs import FakeWriterDoc
+    from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
+
+    palette = build_palette(palette_module)
+    event_loop = FakeAsyncCallback()
+    palette.dispatcher = MainThreadDispatcher(FakeUnoContext(event_loop))
+    palette.shell = FakeShell(responses=[FakeSSEResponse(text_chunks("Résumé."))])
+    doc = FakeWriterDoc(paragraphs=["Un paragraphe."])
+    palette._current_context = lambda: ToolContext(
+        doc, doc.controller, "writer", palette.shell,
+        dispatcher=palette.dispatcher)
+    palette._models["prompt"].Text = "résume"
+
+    palette._start_run()
+    worker = palette._worker
+    for _ in range(500):
+        worker.join(0.01)
+        if not worker.is_alive():
+            break
+        event_loop.drain()
+    palette.close()
+
+    assert palette.shell.config_waits == [("run", "mirai-run", 0)]
+    assert palette.shell.requests, "le run n'a rien demandé au modèle"
+
+
 def test_conversation_shows_most_recent_first(palette_module):
     """Main courante : le dernier échange doit apparaître EN HAUT."""
     palette = build_palette(palette_module)
@@ -1485,6 +1518,32 @@ def test_pump_is_armed_before_the_worker_starts(palette_module, monkeypatch):
     _analyse(palette, palette_module, monkeypatch,
              _client(_Reponse(text="- Une proposition")))
     assert armee == [1]
+
+
+def test_an_analysis_waits_for_the_configuration_in_its_own_thread_before_asking(
+        palette_module, monkeypatch):
+    from tests.stubs.fake_shell import FakeShell
+
+    palette = build_palette(palette_module)
+    palette.shell = FakeShell()
+    asked, waits_before_asking = threading.Event(), []
+
+    class _Client:
+        def __init__(self, _shell, max_tokens=None):
+            pass
+
+        def step(self, _messages, progress=None):
+            waits_before_asking.append(list(palette.shell.config_waits))
+            asked.set()
+            return _Reponse(text="- Une proposition")
+
+    monkeypatch.setattr(palette, "_document_text", lambda: "Un texte. " * 60)
+    monkeypatch.setattr(palette_module, "LLMClient", _Client)
+    palette.start_document_analysis()
+    assert asked.wait(5)
+    palette.close()
+
+    assert waits_before_asking == [[("analysis", "mirai-doc-analysis", 0)]]
 
 
 def test_successful_analysis_lands_in_the_tab(palette_module, monkeypatch):

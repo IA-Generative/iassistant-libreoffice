@@ -13,12 +13,19 @@ import pytest
 
 from src.mirai import credentials, local_config
 from src.mirai.core.shell_facade import MainJobShell
-from tests.stubs.uno_stubs import make_job, read_user_config, seed_user_config
+from tests.stubs.fake_network import HeldAnswer
+from tests.stubs.helpers import spans_sent
+from tests.stubs.uno_stubs import age_dm_snapshot, make_job, read_user_config, seed_user_config
 
 DM = "https://dm.example"
 CONFIG = "/config/config.json"
 TOKEN = "jeton-du-dm"
 LOCAL_LLM = "https://ia-du-poste.example/v1"
+DM_LLM = "https://ia-du-dm.example/v1"
+NEW_DM_LLM = "https://nouvelle-ia-du-dm.example/v1"
+COLLECTOR = "https://collecteur.example/v1/traces"
+ENROLLED = {"enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
+            "relay_dm_base": DM, "relay_key_expires_at": 4102444800}
 
 
 @pytest.fixture(autouse=True)
@@ -529,17 +536,304 @@ def test_a_recovery_with_the_device_management_down_serves_the_snapshot(tmp_path
     assert job.get_config("api_type", None) == "completions"
 
 
-def test_a_snapshot_older_than_five_minutes_is_not_reloaded(tmp_path, network, fast_clock):
+SNAPSHOT_STATES = {
+    "plus-de-cinq-minutes": lambda tmp_path: age_dm_snapshot(str(tmp_path), 301),
+    # Le jeton du Device Management ne survit pas au processus.
+    "libreoffice-relance": lambda tmp_path: credentials.forget_all(),
+}
+
+
+@pytest.mark.parametrize("state", SNAPSHOT_STATES)
+def test_the_next_action_reads_the_snapshot_whatever_its_age(tmp_path, network, state):
     _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
-    fast_clock.sleep(299)
+    SNAPSHOT_STATES[state](tmp_path)
     assert _next_action(tmp_path).get_config("api_type", None) == "completions"
-    fast_clock.sleep(2)
-    assert _next_action(tmp_path).get_config("api_type", None) == "chat"
 
 
-def test_a_snapshot_naming_a_token_is_not_reloaded_without_the_token_in_memory(
-        tmp_path, network):
-    """Ainsi d'un LibreOffice relancé : le jeton ne survit pas au processus."""
-    _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
+@pytest.mark.parametrize("state", SNAPSHOT_STATES)
+def test_an_action_starts_on_the_snapshot_without_waiting_for_the_configuration(
+        tmp_path, network, state):
+    """La configuration en route remplace l'instantané à son arrivée."""
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "completions"}})
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "responses"}},
+               hold=on_its_way)
+    MainJobShell(_job(tmp_path, api_type="chat")).recover_llm_auth()
+    SNAPSHOT_STATES[state](tmp_path)
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    during = job.get_config("api_type", None)
+    on_its_way.set()
+    network.settle()
+    assert (during, on_its_way.timed_out) == ("completions", False)
+    assert job.get_config("api_type", None) == "responses"
+
+
+@pytest.mark.parametrize("action", ["settings", "AboutDialog", "Documentation"])
+def test_settings_about_and_documentation_open_while_the_configuration_is_on_its_way(
+        tmp_path, network, monkeypatch, action):
+    """Seul « Tester le modèle » attend la configuration avant de s'ouvrir."""
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}})
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}}, hold=on_its_way)
+    MainJobShell(_job(tmp_path)).recover_llm_auth()
     credentials.forget_all()
-    assert _next_action(tmp_path).get_config("api_type", None) == "chat"
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    monkeypatch.setattr(job, "settings_box", lambda _title: None)
+    job.trigger(action)
+    on_its_way.set()
+    network.settle()
+    assert not on_its_way.timed_out, f"{action} a attendu la configuration"
+
+
+def test_without_a_snapshot_an_action_starts_on_the_local_settings(tmp_path, network):
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "responses"}},
+               hold=on_its_way)
+    job = _job(tmp_path, background_refresh=True, api_type="chat")
+    job.trigger("Documentation")
+    during = job.get_config("api_type", None)
+    on_its_way.set()
+    assert (during, on_its_way.timed_out) == ("chat", False)
+
+
+def test_testing_the_model_waits_for_the_configuration_on_its_way(tmp_path, network):
+    """Sa requête part sur le thread principal : elle va au service d'IA que la
+    configuration annonce, pas à celui du poste."""
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM,
+                                          "llm_default_models": "modele-du-dm"}},
+               hold=on_its_way)
+    network.on("POST", "/chat/completions", status=500)
+    network.on("POST", COLLECTOR)
+    job = _job(tmp_path, background_refresh=True, llm_base_urls=LOCAL_LLM,
+               telemetryEnabled=True, telemetryEndpoint=COLLECTOR, **ENROLLED)
+    threading.Timer(0.2, on_its_way.set).start()
+    job.trigger("TestModel")
+    network.settle()
+    probes = network.requests("POST", "/chat/completions")
+    assert probes and all(sent.url.startswith(DM_LLM) for sent in probes)
+    waits = [(name, attributes) for name, attributes in spans_sent(network, COLLECTOR)
+             if name.startswith("ConfigWait")]
+    assert [name for name, _ in waits] == ["ConfigWaitAtTrigger"]
+    assert waits[0][1]["config.wait_ms"] >= 200
+
+
+def _on_a_stale_snapshot(tmp_path, network, on_its_way, state="libreoffice-relance",
+                         status=200, **settings):
+    """Une action vient de demander la configuration, encore en route, sur un
+    instantané qui n'est plus frais (`state`)."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}},
+               status=status, hold=on_its_way)
+    MainJobShell(_job(tmp_path, **settings)).recover_llm_auth()
+    SNAPSHOT_STATES[state](tmp_path)
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    return MainJobShell(job)
+
+
+@pytest.mark.parametrize("state", SNAPSHOT_STATES)
+def test_a_request_waits_for_the_configuration_on_its_way(tmp_path, network, state):
+    """Elle part avec le service d'IA et le jeton que la configuration apporte."""
+    on_its_way = HeldAnswer()
+    shell = _on_a_stale_snapshot(tmp_path, network, on_its_way, state)
+    threading.Timer(0.2, on_its_way.set).start()
+    shell.wait_for_config("run")
+    request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(NEW_DM_LLM)
+    assert request.get_header("Authorization") == "Bearer jeton-neuf"
+
+
+@pytest.mark.parametrize("status, available", [(200, True), (503, False)],
+                         ids=["configuration-recue", "dm-en-echec"])
+def test_the_wait_of_a_request_is_measured(tmp_path, network, status, available):
+    network.on("POST", COLLECTOR)
+    on_its_way = HeldAnswer()
+    shell = _on_a_stale_snapshot(tmp_path, network, on_its_way, status=status,
+                                 telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    threading.Timer(0.2, on_its_way.set).start()
+    shell.wait_for_config("run")
+    [wait] = [attributes for name, attributes in spans_sent(network, COLLECTOR)
+              if name == "ConfigWaitAtRun"]
+    assert wait["plugin.action"] == "config.wait"
+    assert wait["config.available"] is available
+    assert wait["config.wait_ms"] >= 200
+
+
+def test_a_request_waits_fifteen_seconds_at_most(tmp_path, network, fast_clock):
+    """Une configuration qui tarde ne retient pas la demande plus de quinze
+    secondes : elle part, la configuration toujours en route."""
+    network.on("POST", COLLECTOR)
+    on_its_way = HeldAnswer()
+    shell = _on_a_stale_snapshot(tmp_path, network, on_its_way,
+                                 telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    shell.wait_for_config("run")
+    on_its_way.set()
+    network.settle()
+    [wait] = [attributes for name, attributes in spans_sent(network, COLLECTOR)
+              if name == "ConfigWaitAtRun"]
+    assert not on_its_way.timed_out, "la demande a attendu la configuration"
+    assert wait["config.available"] is False
+    assert 15000 <= wait["config.wait_ms"] < 16000
+
+
+def test_a_request_does_not_wait_when_its_configuration_is_fresh(tmp_path, network):
+    """Une configuration de moins de cinq minutes suffit : la demande part sans
+    attendre celle que l'action vient de redemander."""
+    network.on("POST", COLLECTOR)
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}})
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN}}, hold=on_its_way)
+    MainJobShell(_job(tmp_path, telemetryEnabled=True,
+                      telemetryEndpoint=COLLECTOR)).recover_llm_auth()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    MainJobShell(job).wait_for_config("run")
+    on_its_way.set()
+    network.settle()
+    assert not on_its_way.timed_out, "la demande a attendu la configuration"
+    assert "ConfigWaitAtRun" not in [name for name, _ in spans_sent(network, COLLECTOR)]
+
+
+def test_a_request_does_not_wait_when_no_configuration_is_on_its_way(tmp_path, network):
+    network.on("POST", COLLECTOR)
+    network.on("GET", CONFIG, status=503)
+    job = _job(tmp_path, background_refresh=True,
+               telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    job.trigger("Documentation")
+    network.settle()
+    MainJobShell(job).wait_for_config("run")
+    assert "ConfigWaitAtRun" not in [name for name, _ in spans_sent(network, COLLECTOR)]
+
+
+WAITING_FOR_THE_DM_TOKEN = {
+    "proxy": {"llmToken": TOKEN},
+    "proxy-sans-jeton-emis": {"llmToken": "", "llm_api_tokens": ""},
+    "direct-avec-cle-du-dm": {"llm_api_tokens": TOKEN},
+}
+
+
+@pytest.mark.parametrize("dm_token", WAITING_FOR_THE_DM_TOKEN)
+def test_after_a_restart_a_service_waiting_for_the_dm_token_gets_no_key_of_the_user(
+        tmp_path, network, dm_token):
+    """Relancé sans le jeton du Device Management, le poste n'envoie pas au
+    service d'IA du DM la clé enregistrée pour son propre service."""
+    network.on("GET", CONFIG, {"config": {**WAITING_FOR_THE_DM_TOKEN[dm_token],
+                                          "llm_base_urls": DM_LLM}})
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    credentials.forget_all()
+    request = MainJobShell(_next_action(tmp_path)).build_chat_request(
+        [{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
+
+
+def test_without_an_ai_service_from_the_dm_the_key_goes_to_the_service_of_the_user(
+        tmp_path, network):
+    """Le DM nomme un jeton vide sans annoncer de service d'IA : la demande va au
+    service du poste, avec la clé enregistrée pour lui."""
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": "", "llm_api_tokens": ""}})
+    job = _job(tmp_path, background_refresh=True, llm_base_urls=LOCAL_LLM,
+               llm_api_tokens="cle-du-poste")
+    job.trigger("Documentation")
+    network.settle()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(LOCAL_LLM)
+    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_the_service_the_dm_has_just_announced_without_a_token_gets_the_key_of_the_user(
+        tmp_path, network):
+    """En mode direct, le DM annonce son service d'IA sans jeton : la clé
+    enregistrée sur le poste part vers ce service."""
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    job = _job(tmp_path, background_refresh=True, llm_api_tokens="cle-du-poste")
+    job.trigger("Documentation")
+    network.settle()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_in_direct_mode_the_key_of_the_user_goes_even_when_the_dm_does_not_answer(
+        tmp_path, network):
+    """Le DM annonce son service d'IA sans clé pour lui : quand il ne répond plus,
+    la demande part vers ce service avec la clé du poste."""
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    network.on("GET", CONFIG, status=503)
+    first = _job(tmp_path, background_refresh=True, llm_api_tokens="cle-du-poste")
+    first.trigger("Documentation")
+    network.settle()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    network.settle()
+    shell = MainJobShell(job)
+    shell.wait_for_config("run")
+    request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_the_configuration_that_lands_decides_the_key_of_the_user(tmp_path, network):
+    """Le DM est passé en mode direct sans clé pour son service : la configuration
+    qui arrive laisse partir la clé du poste, quel que soit l'instantané relu."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    MainJobShell(_job(tmp_path, llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    credentials.forget_all()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    network.settle()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_a_request_keeps_the_rule_of_the_snapshot_it_was_given(tmp_path, network):
+    """Une autre action réécrit l'instantané entre-temps : la demande en cours
+    garde la clé du poste pour elle, comme l'exige le service dont elle tient
+    l'adresse."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": NEW_DM_LLM}})
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    credentials.forget_all()
+    job = _next_action(tmp_path)
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
+
+
+def test_a_snapshot_left_by_an_earlier_version_keeps_the_key_of_the_user_back(
+        tmp_path, network):
+    """Cet instantané ne dit pas si le DM avait envoyé une clé pour son service :
+    la clé du poste ne part pas vers ce service sur sa seule foi."""
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    MainJobShell(_job(tmp_path, llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.SNAPSHOT_FILE)
+    snapshot = local_config.read_json(path)
+    local_config.write_json_atomic(path, {"ts": snapshot["ts"],
+                                          "config_data": snapshot["config_data"]})
+    request = MainJobShell(_next_action(tmp_path)).build_chat_request(
+        [{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
+
+
+def test_a_snapshot_reread_without_its_token_does_not_hold_back_the_next_fetch(
+        tmp_path, network, fast_clock):
+    """Récent mais relu dans un LibreOffice relancé, il ne compte pas comme une
+    configuration fraîche : une lecture redemande la configuration."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "api_type": "completions"}})
+    network.on("GET", CONFIG, status=503)
+    MainJobShell(_job(tmp_path, api_type="chat")).recover_llm_auth()
+    credentials.forget_all()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    asked = _config_fetches(network)
+    fast_clock.sleep(31)
+    assert job.get_config("api_type", None) == "completions"
+    assert _config_fetches(network) == asked + 1

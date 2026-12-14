@@ -2,6 +2,7 @@
 MainJob ni réseau. FakeSSEResponse simule un flux SSE chat/completions."""
 
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -113,6 +114,7 @@ class FakeShell:
         self._config_dir = config_dir
         self.recover_auth_calls = 0
         self._recover_auth_result = recover_auth_result
+        self.config_waits = []       # (objet, thread, requêtes déjà émises)
 
     # Config
     def get_config(self, key, default=None):
@@ -123,6 +125,10 @@ class FakeShell:
 
     def refresh_models(self):
         pass
+
+    def wait_for_config(self, purpose):
+        self.config_waits.append(
+            (purpose, threading.current_thread().name, len(self.requests)))
 
     def data_dir(self):
         return self._config_dir

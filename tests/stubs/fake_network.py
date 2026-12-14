@@ -75,6 +75,19 @@ def _encode(body):
 _SETTLE_SECONDS = 2
 
 
+class HeldAnswer(threading.Event):
+    """À passer en `hold` : retient en vol la réponse d'une requête jusqu'à
+    `set()`. `timed_out` dit si le faux réseau a dû la lâcher seul, faute d'un
+    `set()` à temps : celui qui l'attendait n'a pas rendu la main avant."""
+
+    timed_out = False
+
+    def wait(self, timeout=None):
+        released = super().wait(timeout)
+        self.timed_out = self.timed_out or not released
+        return released
+
+
 class FakeNetwork:
     """Répond aux requêtes par routes et garde la trace de ce qui est parti.
 
