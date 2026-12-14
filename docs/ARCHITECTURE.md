@@ -366,7 +366,8 @@ vaut activé (`feature_flags.enabled`).
 - La coquille expose `feature_enabled(name)` sur le contrat `ShellServices` et sur
   `MainJobShell`. `=PROMPT()` n'a pas accès à la coquille : il lit l'instantané.
 - Points de contrôle : `core/entry.py` (`open_palette`, avant l'ouverture),
-  `ui/palette.py` (`_start_run` pour une requête, `start_document_analysis`),
+  `ui/palette.py` (`_start_run` pour une requête, `start_document_analysis`, puis les deux
+  workers après `wait_for_config` : la réponse attendue peut porter la coupure),
   `calc_prompt_function.py` (`prompt()`).
 - Pour qu'une fonction soit coupable, elle appelle `shell.feature_enabled(nom)` avant d'agir, et
   `nom` figure dans `FLAGS` et dans `featureToggles` de `dm-config.json` :

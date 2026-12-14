@@ -1413,6 +1413,9 @@ class AssistantPalette:
         """
         try:
             self.shell.wait_for_config("analysis")
+            # La réponse attendue a pu couper l'analyse.
+            if self._analysis_switched_off():
+                return
             step = LLMClient(self.shell,
                              max_tokens=doc_analysis.MAX_TOKENS).step(
                                  messages, progress=progress)
@@ -1948,6 +1951,12 @@ class AssistantPalette:
         kind, summary = "agentic", {"ok": False, "reason": "exception"}
         try:
             self.shell.wait_for_config("run")
+            # La réponse attendue a pu couper l'assistant.
+            if not self.shell.feature_enabled(f"{ctx.app}_assistant"):
+                self._stop_pulse()
+                self._refuse_switched_off(f"{ctx.app}_assistant")
+                summary = {"ok": False, "reason": "feature_disabled"}
+                return
             if preset is not None and preset.mode == "pipeline":
                 kind = "pipeline"
                 summary = self._run_pipeline(preset, prompt_text, ctx, shown)

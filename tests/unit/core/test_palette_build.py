@@ -2490,9 +2490,10 @@ def test_the_beta_feedback_row_opens_the_feedback_page_not_the_portal_home(palet
 SWITCHED_OFF = "Cette fonction est désactivée par votre administration."
 
 
-def _writer_request(palette_module, switched_off):
+def _writer_request(palette_module, switched_off, cut_while_waiting=()):
     """Une demande libre sur un document Writer, depuis une palette déjà
-    ouverte, alors que le Device Management a coupé `switched_off`."""
+    ouverte, alors que le Device Management a coupé `switched_off` ; la réponse
+    /config que la demande attend coupe en plus `cut_while_waiting`."""
     from src.mirai.core.context import ToolContext
     from tests.stubs.fake_docs import FakeWriterDoc
     from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
@@ -2500,6 +2501,8 @@ def _writer_request(palette_module, switched_off):
     palette = build_palette(palette_module)
     palette.shell = FakeShell(responses=[FakeSSEResponse(text_chunks("Résumé."))])
     palette.shell.switched_off = set(switched_off)
+    palette.shell.wait_for_config = (
+        lambda _purpose: palette.shell.switched_off.update(cut_while_waiting))
     doc = FakeWriterDoc(paragraphs=["Un paragraphe."])
     palette._current_context = lambda: ToolContext(
         doc, doc.controller, "writer", palette.shell, dispatcher=palette.dispatcher)
@@ -2536,6 +2539,20 @@ def test_a_hammered_request_on_a_switched_off_assistant_is_reported_once(palette
     assert len(palette.shell.telemetry_events) == 1
 
 
+def test_a_cut_received_while_the_request_waits_for_the_configuration_stops_it(
+        palette_module):
+    """La réponse /config que la demande attend coupe l'assistant : rien ne
+    part vers l'IA, la ligne d'état le dit et le parc le sait."""
+    palette = _writer_request(palette_module, set(),
+                              cut_while_waiting={"writer_assistant"})
+
+    assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
+    assert palette.busy is False
+    assert palette._models["status"].Label == SWITCHED_OFF
+    assert ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"}
+            ) in palette.shell.telemetry_events
+
+
 def test_a_switched_off_document_analysis_asks_nothing_and_says_nothing(
         palette_module, monkeypatch):
     """La palette garde ses suggestions statiques : aucune demande d'analyse,
@@ -2565,3 +2582,21 @@ def test_the_analysis_of_a_writer_document_follows_the_writer_assistant(
                        _client(_Reponse(text="- Une proposition"), budgets=budgets))
 
     assert started is False and budgets == []
+
+
+def test_a_cut_received_while_the_analysis_waits_for_the_configuration_stops_it(
+        palette_module, monkeypatch):
+    """La réponse /config que l'analyse attend la coupe : aucune demande ne
+    part, les suggestions statiques restent."""
+    palette = build_palette(palette_module)
+    cut = set()
+    palette.shell.feature_enabled.side_effect = lambda name: name not in cut
+    palette.shell.wait_for_config.side_effect = lambda _purpose: cut.add("document_analysis")
+    suggestions = palette._models["suggestions"].Text
+    budgets = []
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition"), budgets=budgets))
+
+    assert started is True and budgets == []
+    assert palette._models["suggestions"].Text == suggestions
