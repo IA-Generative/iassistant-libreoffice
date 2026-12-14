@@ -565,3 +565,28 @@ def test_prompt_prefers_the_session_copy_of_a_key_refused_by_the_store(tmp_path)
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _served_flags(tmp_path, features):
+    """Un poste dont la dernière réponse /config portait ces flags."""
+    from src.mirai import feature_flags, local_config
+    response = {"meta": {"schema_version": 2}, "features": features,
+                "config": {"llm_base_urls": "https://dm/llm/v1", "enabled": False}}
+    local_config.LocalConfig(str(tmp_path), []).save_dm_snapshot(
+        response, features=feature_flags.served(response))
+    return PromptFunction(_make_ctx(str(tmp_path)))
+
+
+def test_prompt_switched_off_by_the_device_management_says_so_without_calling_the_llm(tmp_path):
+    fn = _served_flags(tmp_path, {"calc_prompt_function": False})
+    with patch("src.mirai.calc_prompt_function.call_llm") as call:
+        result = fn.prompt("bonjour")
+    assert result == "#PROMPT_ERROR: fonction désactivée par votre administration"
+    call.assert_not_called()
+
+
+def test_prompt_answers_when_another_function_is_switched_off(tmp_path):
+    fn = _served_flags(tmp_path, {"calc_assistant": False})
+    with patch("src.mirai.calc_prompt_function.call_llm", return_value="ok") as call:
+        assert fn.prompt("bonjour") == "ok"
+    call.assert_called_once()
