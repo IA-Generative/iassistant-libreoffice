@@ -388,9 +388,8 @@ def test_an_empty_answer_replaces_the_last_list(tmp_path, network, fast_clock):
 def _restarted_with_the_dm_token_on_its_way(tmp_path, network, config_answer, **settings):
     """LibreOffice relancé : le jeton du Device Management n'est plus en mémoire, et
     l'action vient de redemander la configuration (`config_answer`)."""
-    served = {"llmToken": TOKEN, "llm_base_urls": DM_LLM}
-    network.on("GET", CONFIG, {"config": served})
-    config_answer(served)
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    config_answer()
     network.on("GET", MODELS, {"data": [{"id": "modele-du-dm"}]})
     MainJobShell(_job(tmp_path, **settings)).recover_llm_auth()
     credentials.forget_all()
@@ -409,7 +408,7 @@ def test_after_a_restart_the_list_of_models_is_asked_with_the_token_of_the_devic
     on_its_way = HeldAnswer()
     job = _restarted_with_the_dm_token_on_its_way(
         tmp_path, network,
-        lambda served: network.on("GET", CONFIG, {"config": {
+        lambda: network.on("GET", CONFIG, {"config": {
             "llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}}, hold=on_its_way),
         telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
     MainJobShell(job).refresh_models()
@@ -424,13 +423,40 @@ def test_after_a_restart_the_list_of_models_is_asked_with_the_token_of_the_devic
                 if "config.wait_ms" in attributes]
 
 
+def _started_by(action):
+    """Les threads que `action` lance, pour attendre celui de la liste seul."""
+    before = set(threading.enumerate())
+    action()
+    return [thread for thread in threading.enumerate() if thread not in before]
+
+
+def test_the_list_of_models_does_not_wait_for_a_configuration_past_fifteen_seconds(
+        tmp_path, network, fast_clock):
+    """Une configuration qui tarde ne retient pas la liste : elle part vers l'adresse
+    que le poste connaissait, sans attendre la configuration en route."""
+    on_its_way = HeldAnswer()
+    job = _restarted_with_the_dm_token_on_its_way(
+        tmp_path, network,
+        lambda: network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf",
+                                                      "llm_base_urls": NEW_DM_LLM}},
+                           hold=on_its_way))
+    [listing] = _started_by(lambda: MainJobShell(job).refresh_models())
+    listing.join(timeout=1)
+    asked = [sent.url for sent in network.requests("GET", MODELS)]
+    on_its_way.set()
+    network.settle()
+    assert (asked, on_its_way.timed_out) == ([DM_LLM + "/models"], False)
+
+
 def test_with_the_device_management_down_the_list_of_models_is_asked_all_the_same(
         tmp_path, network):
     job = _restarted_with_the_dm_token_on_its_way(
-        tmp_path, network, lambda served: network.on("GET", CONFIG, status=503))
+        tmp_path, network, lambda: network.on("GET", CONFIG, status=503))
+    config_before = _config_fetches(network)
     MainJobShell(job).refresh_models()
     network.settle()
     assert len(network.requests("GET", MODELS)) == 1
+    assert len(network.requests("GET", CONFIG)) == config_before
 
 
 def test_a_list_of_models_that_cannot_be_prepared_says_so_in_the_log(network, caplog):
@@ -485,7 +511,10 @@ def _stale(tmp_path, network, later):
 
 def _device_management_down(tmp_path, network, later):
     network.on("GET", CONFIG, status=503)
-    return _job(tmp_path, background_refresh=True, api_type="chat"), "chat"
+    job = _job(tmp_path, background_refresh=True, api_type="chat")
+    job.trigger("Documentation")
+    network.settle()
+    return job, "chat"
 
 
 READ_STATES = {
@@ -519,6 +548,17 @@ def test_a_read_fetches_nothing_when_the_device_management_is_off(tmp_path, netw
     job = _job(tmp_path, background_refresh=True, enabled=False, api_type="chat")
     assert job.get_config("api_type", None) == "chat"
     assert _config_fetches(network) == 0
+
+
+def test_a_request_and_the_list_of_models_fetch_no_configuration_when_the_device_management_is_off(
+        tmp_path, network):
+    """Sans Device Management, la demande et la liste des modèles partent avec les
+    réglages du poste, sans demander de configuration."""
+    _listing(network, ["modele-local"])
+    job = _job(tmp_path, background_refresh=True, enabled=False, llm_base_urls=LOCAL_LLM)
+    MainJobShell(job).wait_for_config("run")
+    _refreshed(job, network)
+    assert (network.requests("GET", CONFIG), len(network.requests("GET", MODELS))) == ([], 1)
 
 
 def test_a_failed_refresh_of_one_action_does_not_hold_back_another(
@@ -679,6 +719,26 @@ def test_the_wait_of_a_request_is_measured(tmp_path, network, status, available)
     assert wait["config.wait_ms"] >= 200
 
 
+def test_a_request_that_starts_the_configuration_itself_measures_its_wait(tmp_path, network, later):
+    """Sans configuration de moins de cinq minutes ni /config en route, la demande
+    demande la configuration elle-même et mesure l'attente qu'elle lui impose."""
+    network.on("POST", COLLECTOR)
+    on_its_way = HeldAnswer()
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}},
+               hold=on_its_way)
+    job = _job(tmp_path, background_refresh=True,
+               telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    MainJobShell(job).recover_llm_auth()
+    later(360)
+    threading.Timer(0.2, on_its_way.set).start()
+    MainJobShell(job).wait_for_config("run")
+    [wait] = [attributes for name, attributes in spans_sent(network, COLLECTOR)
+              if name == "ConfigWaitAtRun"]
+    assert (wait["config.available"], wait["action"]) == (True, "run")
+    assert wait["config.wait_ms"] > 0
+
+
 def test_a_request_waits_fifteen_seconds_at_most(tmp_path, network, fast_clock):
     """Une configuration qui tarde ne retient pas la demande plus de quinze
     secondes : elle part, la configuration toujours en route."""
@@ -714,7 +774,9 @@ def test_a_request_does_not_wait_when_its_configuration_is_fresh(tmp_path, netwo
     assert "ConfigWaitAtRun" not in [name for name, _ in spans_sent(network, COLLECTOR)]
 
 
-def test_a_request_does_not_wait_when_no_configuration_is_on_its_way(tmp_path, network):
+def test_a_request_in_the_pause_after_a_failed_configuration_waits_for_nothing(tmp_path, network):
+    """Dans la pause de trente secondes qui suit le 503 du Device Management, la
+    demande n'attend rien : aucun span d'attente n'est émis."""
     network.on("POST", COLLECTOR)
     network.on("GET", CONFIG, status=503)
     job = _job(tmp_path, background_refresh=True,
@@ -741,12 +803,13 @@ WITHOUT_A_FRESH_CONFIGURATION = ["aucune-configuration", "palette-ouverte-depuis
 
 def _without_a_fresh_configuration(tmp_path, network, later, state, held):
     """Un poste sans configuration fraîche en mémoire (`state`) ni /config en route.
-    Le prochain /config annonce un autre service d'IA et un nouveau jeton ; il reste
-    en vol jusqu'à `held.set()`."""
+    Le prochain /config annonce un autre service d'IA, un nouveau jeton et un modèle ;
+    il reste en vol jusqu'à `held.set()`."""
     left_open = state == "palette-ouverte-depuis-six-minutes"
     if left_open:
         network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
-    network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}},
+    network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM,
+                                          "llm_default_models": "modele-neuf"}},
                hold=held)
     job = _job(tmp_path, background_refresh=True)
     if left_open:
@@ -770,6 +833,7 @@ def test_a_request_without_a_fresh_configuration_asks_for_it_and_waits(
     assert not asked.on_main_thread
     assert request.full_url.startswith(NEW_DM_LLM)
     assert request.get_header("Authorization") == "Bearer jeton-neuf"
+    assert json.loads(request.data)["model"] == "modele-neuf"
 
 
 def test_after_a_failed_configuration_a_request_asks_again_only_thirty_seconds_later(
