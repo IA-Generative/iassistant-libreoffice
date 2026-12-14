@@ -3,6 +3,7 @@ qu'elle tient. Une lecture ne demande rien au réseau ; la demande à l'IA va
 chercher la configuration dont elle a besoin."""
 
 import json
+import logging
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ import pytest
 
 from src.mirai import credentials, local_config
 from src.mirai.core.shell_facade import MainJobShell
+from src.mirai.shell.model_list import ModelLists
 from tests.stubs.fake_network import HeldAnswer
 from tests.stubs.helpers import spans_sent
 from tests.stubs.uno_stubs import age_dm_snapshot, make_job, read_user_config, seed_user_config
@@ -429,6 +431,18 @@ def test_with_the_device_management_down_the_list_of_models_is_asked_all_the_sam
     MainJobShell(job).refresh_models()
     network.settle()
     assert len(network.requests("GET", MODELS)) == 1
+
+
+def test_a_list_of_models_that_cannot_be_prepared_says_so_in_the_log(network, caplog):
+    fetched = []
+
+    def broken_wait():
+        raise RuntimeError("attente en panne")
+    with caplog.at_level(logging.INFO):
+        ModelLists().refresh(lambda: DM_LLM, fetched.append, prepare=broken_wait)
+        network.settle()
+    assert "[models] rafraîchissement de la liste impossible : attente en panne" in caplog.messages
+    assert fetched == []
 
 
 def _config_fetches(network):

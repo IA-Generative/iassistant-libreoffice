@@ -5,6 +5,7 @@ Une lecture du modèle s'en sert sans jamais attendre le réseau : la demande
 principal. L'ouverture de la palette les rafraîchit en arrière-plan.
 """
 
+import logging
 import threading
 import time
 
@@ -36,8 +37,12 @@ class ModelLists:
                          daemon=True).start()
 
     def _refresh(self, address_of, fetch, prepare):
-        prepare()
-        address = address_of()
+        try:
+            prepare()
+            address = address_of()
+        except Exception as exc:
+            logging.info(f"[models] rafraîchissement de la liste impossible : {exc}")
+            return
         now = time.time()
         with self._lock:
             attempted_at = self._attempted_at.get(address)
