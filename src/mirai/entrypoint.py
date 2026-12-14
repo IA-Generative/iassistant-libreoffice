@@ -3672,10 +3672,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if credentials.expires_at(credentials.DM_LLM_TOKEN):
             log_to_file("[llm-auth] llmToken mémorisé expiré — refresh forcé")
             self._schedule_config_refresh(force=True, reason="llm_token_expired")
-        # Instantané relu sans configuration fraîche qui nomme le jeton du proxy du
-        # DM : le proxy n'accepte que le jeton qu'il émet, la clé de l'utilisateur
-        # n'y part pas. En mode direct, elle reste la clé du service annoncé.
-        if not self.config_loaded_at and "llmToken" in settings:
+        # Instantané relu sans configuration fraîche, qui a vidé le jeton envoyé par
+        # le DM : son service attend ce jeton, la clé de l'utilisateur n'y part pas.
+        # Un DM qui n'envoyait aucun jeton (mode direct) la laisse partir.
+        if not self.config_loaded_at and self._local_config().snapshot_withheld_llm_token():
             return default
         return self._get_config_from_file("llm_api_tokens", default)
 

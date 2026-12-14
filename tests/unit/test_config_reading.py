@@ -707,10 +707,11 @@ def test_a_request_does_not_wait_when_no_configuration_is_on_its_way(tmp_path, n
     assert "ConfigWaitAtRun" not in [name for name, _ in spans_sent(network, COLLECTOR)]
 
 
-def test_the_service_announced_by_the_dm_gets_only_the_dm_token(tmp_path, network):
+@pytest.mark.parametrize("token_key", ["llmToken", "llm_api_tokens"], ids=["proxy", "direct"])
+def test_the_service_announced_by_the_dm_gets_only_the_dm_token(tmp_path, network, token_key):
     """Relancé sans le jeton du Device Management, le poste n'envoie pas au
     service d'IA du DM la clé enregistrée pour son propre service."""
-    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {token_key: TOKEN, "llm_base_urls": DM_LLM}})
     MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
                       llm_api_tokens="cle-du-poste")).recover_llm_auth()
     credentials.forget_all()
@@ -749,8 +750,8 @@ def test_the_service_the_dm_has_just_announced_without_a_token_gets_the_key_of_t
 
 def test_in_direct_mode_the_key_of_the_user_goes_even_when_the_dm_does_not_answer(
         tmp_path, network):
-    """Le DM ne donne pas de jeton en mode direct : quand il ne répond plus, la
-    demande part vers le service d'IA qu'il avait annoncé, avec la clé du poste."""
+    """Le DM annonce son service d'IA sans clé pour lui : quand il ne répond plus,
+    la demande part vers ce service avec la clé du poste."""
     network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
     network.on("GET", CONFIG, status=503)
     first = _job(tmp_path, background_refresh=True, llm_api_tokens="cle-du-poste")
@@ -764,6 +765,22 @@ def test_in_direct_mode_the_key_of_the_user_goes_even_when_the_dm_does_not_answe
     request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
     assert request.full_url.startswith(DM_LLM)
     assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_a_snapshot_left_by_an_earlier_version_keeps_the_key_of_the_user_back(
+        tmp_path, network):
+    """Cet instantané ne dit pas si le DM avait envoyé une clé pour son service :
+    la clé du poste ne part pas vers ce service sur sa seule foi."""
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    MainJobShell(_job(tmp_path, llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.SNAPSHOT_FILE)
+    snapshot = local_config.read_json(path)
+    local_config.write_json_atomic(path, {"ts": snapshot["ts"],
+                                          "config_data": snapshot["config_data"]})
+    request = MainJobShell(_next_action(tmp_path)).build_chat_request(
+        [{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
 
 
 def test_a_snapshot_reread_without_its_token_does_not_hold_back_the_next_fetch(

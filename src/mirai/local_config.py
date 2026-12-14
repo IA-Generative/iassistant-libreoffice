@@ -24,6 +24,10 @@ SECRET_DM_KEYS = frozenset({
 })
 
 
+# Clés de la réponse /config qui portent le jeton du service d'IA du DM.
+LLM_TOKEN_KEYS = ("llmToken", "llm_api_tokens")
+
+
 def redact_dm_config(config_data):
     """Copie de `config_data` où toute valeur de SECRET_DM_KEYS, à toute
     profondeur, est remplacée par une chaîne vide."""
@@ -276,7 +280,20 @@ class LocalConfig:
                 section = redacted.setdefault("config", {})
             section.update({key: value for key, value in extra_settings.items()
                             if key not in SECRET_DM_KEYS and value not in (None, "")})
-        write_json_atomic(path, {"ts": time.time(), "config_data": redacted})
+        settings = select_settings(config_data) or {}
+        write_json_atomic(path, {"ts": time.time(), "config_data": redacted,
+                                 "llm_token_withheld": any(settings.get(key)
+                                                           for key in LLM_TOKEN_KEYS)})
+
+    def snapshot_withheld_llm_token(self):
+        """Vrai si l'instantané a vidé un jeton d'IA que le DM avait envoyé. Sans
+        cette mention (instantané d'une version antérieure), vrai dès qu'il nomme
+        un jeton d'IA."""
+        snapshot = self.snapshot()
+        if "llm_token_withheld" in snapshot:
+            return bool(snapshot["llm_token_withheld"])
+        settings = select_settings(snapshot.get("config_data")) or {}
+        return any(key in settings for key in LLM_TOKEN_KEYS)
 
     def delete_snapshot(self):
         path = self._path(SNAPSHOT_FILE)
