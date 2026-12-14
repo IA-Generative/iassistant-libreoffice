@@ -2551,3 +2551,17 @@ def test_a_switched_off_document_analysis_asks_nothing_and_says_nothing(
     assert started is False and budgets == []
     assert palette._models["suggestions"].Text == suggestions
     assert palette._models["status"].Label == status
+
+
+def test_the_analysis_of_a_writer_document_follows_the_writer_assistant(
+        palette_module, monkeypatch):
+    """L'analyse envoie le texte du document Writer : l'assistant de Writer
+    coupé, une palette restée ouverte ne la lance pas non plus."""
+    palette = build_palette(palette_module)
+    palette.shell.feature_enabled.side_effect = lambda name: name != "writer_assistant"
+    budgets = []
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition"), budgets=budgets))
+
+    assert started is False and budgets == []

@@ -295,7 +295,7 @@ Ce que voit l'utilisateur :
 |---|---|
 | Assistant coupé dans l'application courante | L'entrée de menu et le raccourci restent ; rien ne s'ouvre, et « Cette fonction est désactivée par votre administration. » s'affiche |
 | Requête depuis une palette déjà ouverte | Refusée, même message dans la ligne d'état |
-| `document_analysis` coupé | La palette s'ouvre sans analyse, sans message ; les suggestions statiques restent |
+| `document_analysis` coupé, ou `writer_assistant` coupé dans une palette restée ouverte | Pas d'analyse du document Writer, pas de message ; les suggestions statiques restent |
 | `calc_prompt_function` coupé | La cellule affiche `#PROMPT_ERROR: fonction désactivée par votre administration`, sans appel réseau |
 
 Réglages, À propos, Documentation et Tester le modèle ne sont jamais coupés.

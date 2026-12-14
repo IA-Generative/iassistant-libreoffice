@@ -1375,8 +1375,7 @@ class AssistantPalette:
         # Pendant un run, la ligne d'état appartient à sa jauge et le document
         # change encore : l'analyse attend la fin du run.
         if (self.busy or self._analysis_running or self._analysis_text
-                or self.current_app() != "writer"
-                or not self.shell.feature_enabled("document_analysis")):
+                or self.current_app() != "writer" or self._analysis_switched_off()):
             return False
         try:
             text = self._document_text()
@@ -1398,6 +1397,12 @@ class AssistantPalette:
                          args=(messages, progress, self._analysis_generation),
                          daemon=True, name="mirai-doc-analysis").start()
         return True
+
+    def _analysis_switched_off(self):
+        """L'analyse envoie le texte du document Writer : elle suit son propre
+        flag et celui de l'assistant de Writer."""
+        return not (self.shell.feature_enabled("document_analysis")
+                    and self.shell.feature_enabled("writer_assistant"))
 
     def _analyse_in_worker(self, messages, progress, generation):
         """Interroge le modèle et remplace l'onglet.
