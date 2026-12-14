@@ -530,8 +530,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._last_loaded_ca_bundle = None
         self._last_ca_bundle_error = None
         self._last_logged_ca_bundle_error = None
-        # Update & feature toggling (schema_version 2)
-        self._features_cache = {}
         self.sm = ctx.ServiceManager
         self.desktop = self.ctx.getServiceManager().createInstanceWithContext(
             "com.sun.star.frame.Desktop", self.ctx)
@@ -1019,11 +1017,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 base_url, (config_data, relay_present) = winner
                 # Handle EnrichedConfigResponse (schema_version=2)
                 meta = config_data.get("meta") if isinstance(config_data.get("meta"), dict) else {}
+                self.runtime.remember_features(config_data)
                 if meta.get("schema_version") == 2:
-                    features = config_data.get("features")
-                    if isinstance(features, dict):
-                        self._features_cache = features
-                        log_to_file(f"Feature flags updated: {list(features.keys())}")
                     update_directive = config_data.get("update")
                     if isinstance(update_directive, dict) and update_directive.get("action") in ("update", "rollback"):
                         target_ver = str(update_directive.get("target_version", "")).strip()
@@ -1098,7 +1093,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             return
         try:
             self._local_config().save_dm_snapshot(
-                config_data, extra_settings=self._keycloak_settings_from(config_data))
+                config_data, extra_settings=self._keycloak_settings_from(config_data),
+                features=self.runtime.features)
         except Exception as exc:
             log_to_file(f"config snapshot persist failed: {str(exc)}")
 

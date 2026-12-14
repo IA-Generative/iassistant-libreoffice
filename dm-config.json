@@ -23,7 +23,13 @@
     "proxy_allow_insecure_ssl": true,
     "api_type": "chat",
     "is_openwebui": true,
-    "openai_compatibility": false
+    "openai_compatibility": false,
+    "featureToggles": {
+      "writer_assistant": true,
+      "calc_assistant": true,
+      "document_analysis": true,
+      "calc_prompt_function": true
+    }
   },
   "local": {
     "_description": "Dev autonome, sans DM, sans Keycloak",

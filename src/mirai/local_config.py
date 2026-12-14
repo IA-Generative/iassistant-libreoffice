@@ -279,9 +279,11 @@ class LocalConfig:
                 data.pop(key, None)
             write_json_atomic(path, data)
 
-    def save_dm_snapshot(self, config_data, extra_settings=None):
+    def save_dm_snapshot(self, config_data, extra_settings=None, features=None):
         """Remplace l'instantané par cette réponse (secrets vidés). Une clé que
-        le DM n'envoie plus disparaît donc de l'instantané."""
+        le DM n'envoie plus disparaît donc de l'instantané. `features` est le
+        dernier bloc de flags servi ; sans lui, celui de l'instantané précédent
+        reste : une réponse qui n'en porte pas ne rallume rien."""
         path = self._path(SNAPSHOT_FILE)
         if not path or not isinstance(config_data, dict):
             return
@@ -293,9 +295,13 @@ class LocalConfig:
             section.update({key: value for key, value in extra_settings.items()
                             if key not in SECRET_DM_KEYS and value not in (None, "")})
         settings = select_settings(config_data) or {}
-        write_json_atomic(path, {"ts": time.time(), "config_data": redacted,
-                                 "llm_token_withheld": any(settings.get(key)
-                                                           for key in LLM_TOKEN_KEYS)})
+        snapshot = {"ts": time.time(), "config_data": redacted,
+                    "llm_token_withheld": any(settings.get(key) for key in LLM_TOKEN_KEYS)}
+        if features is None:
+            features = self.snapshot().get("features")
+        if isinstance(features, dict):
+            snapshot["features"] = features
+        write_json_atomic(path, snapshot)
 
     def delete_snapshot(self):
         path = self._path(SNAPSHOT_FILE)
