@@ -423,24 +423,20 @@ def test_after_a_restart_the_list_of_models_is_asked_with_the_token_of_the_devic
                 if "config.wait_ms" in attributes]
 
 
-def _started_by(action):
-    """Les threads que `action` lance, pour attendre celui de la liste seul."""
-    before = set(threading.enumerate())
-    action()
-    return [thread for thread in threading.enumerate() if thread not in before]
-
-
 def test_the_list_of_models_does_not_wait_for_a_configuration_past_fifteen_seconds(
-        tmp_path, network, fast_clock):
-    """Une configuration qui tarde ne retient pas la liste : elle part vers l'adresse
-    que le poste connaissait, sans attendre la configuration en route."""
+        tmp_path, network, fast_clock, threads_started):
+    """Une configuration qui tarde ne retient pas la liste plus de quinze secondes :
+    elle part vers l'adresse que le poste connaissait, la configuration toujours en
+    route."""
     on_its_way = HeldAnswer()
     job = _restarted_with_the_dm_token_on_its_way(
         tmp_path, network,
         lambda: network.on("GET", CONFIG, {"config": {"llmToken": "jeton-neuf",
                                                       "llm_base_urls": NEW_DM_LLM}},
                            hold=on_its_way))
-    [listing] = _started_by(lambda: MainJobShell(job).refresh_models())
+    started_before = len(threads_started)
+    MainJobShell(job).refresh_models()
+    [listing] = threads_started[started_before:]
     listing.join(timeout=1)
     asked = [sent.url for sent in network.requests("GET", MODELS)]
     on_its_way.set()
@@ -478,12 +474,12 @@ def _config_fetches(network):
 
 @pytest.fixture
 def threads_started(monkeypatch):
-    """Les threads démarrés à partir de là, par leur nom."""
+    """Les threads démarrés à partir de là, enregistrés dès leur démarrage."""
     started = []
     start = threading.Thread.start
 
     def counted(thread):
-        started.append(thread.name)
+        started.append(thread)
         start(thread)
     monkeypatch.setattr(threading.Thread, "start", counted)
     return started
