@@ -3672,12 +3672,12 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if credentials.expires_at(credentials.DM_LLM_TOKEN):
             log_to_file("[llm-auth] llmToken mémorisé expiré — refresh forcé")
             self._schedule_config_refresh(force=True, reason="llm_token_expired")
-        # Le DM annonce son service d'IA (même seuil que get_config) avec un jeton
-        # vide (instantané relu sans lui, poste qu'il n'a pas enrôlé) : la clé de
-        # l'utilisateur ne part pas vers ce service.
+        # Instantané relu sans configuration fraîche : il annonce le service d'IA du
+        # DM (même seuil que get_config) avec un jeton vidé à l'écriture. La clé de
+        # l'utilisateur ne part pas vers ce service sur la foi de l'instantané.
         named = [settings[key] for key in ("llmToken", "llm_api_tokens") if key in settings]
         dm_service = len(str(settings.get("llm_base_urls") or "")) >= 6
-        if dm_service and named and not any(named):
+        if not self.config_loaded_at and dm_service and named and not any(named):
             return default
         return self._get_config_from_file("llm_api_tokens", default)
 
