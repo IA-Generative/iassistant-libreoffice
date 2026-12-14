@@ -563,10 +563,6 @@ def test_prompt_prefers_the_session_copy_of_a_key_refused_by_the_store(tmp_path)
     assert seen["llm_api_tokens"] == "nouvelle"
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def _served_flags(tmp_path, features):
     """Un poste dont la dernière réponse /config portait ces flags."""
     from src.mirai import feature_flags, local_config
@@ -590,3 +586,7 @@ def test_prompt_answers_when_another_function_is_switched_off(tmp_path):
     with patch("src.mirai.calc_prompt_function.call_llm", return_value="ok") as call:
         assert fn.prompt("bonjour") == "ok"
     call.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 """
 Headless unit tests for Update & Feature Toggling (schema_version=2).
-Feature flags seen through an action, then TC-LO-05 to TC-LO-13 from the
-test cahier.
+Feature flags seen through an action, then the update tests of the test cahier
+(TC-LO-05, TC-LO-06 and TC-LO-08 to TC-LO-13).
 
 Run with:
     pytest tests/unit/test_update_features.py -v --tb=short
@@ -138,6 +138,14 @@ def test_lo06_fetch_v2_no_update_directive():
     job._schedule_update.assert_not_called()
 
 
+def test_a_legacy_response_without_schema_version_schedules_no_update():
+    job = _dm_job({"config": {"telemetryEnabled": False}, "update_url": "http://old"})
+
+    job._fetch_config(force=True)
+
+    job._schedule_update.assert_not_called()
+
+
 def _restart_libreoffice():
     shell_runtime.reset_for_tests()
 
@@ -184,6 +192,23 @@ def test_a_flag_absent_from_the_next_response_is_on_again(tmp_path, network, pal
     assert palette_module._open_palette[0] is not None
 
 
+def test_the_block_served_last_replaces_the_remembered_one_after_a_restart(
+        tmp_path, network, palette_module):
+    """Le bloc servi remplace le précédent en entier, y compris pour le
+    redémarrage hors ligne qui le relit dans l'instantané."""
+    new_job = _device(tmp_path, network, CALC_OFF,
+                      enriched_v2(features={"document_analysis": False}),
+                      urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+    network.settle()
+    _restart_libreoffice()
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == []
+    assert palette_module._open_palette[0] is not None
+
+
 def test_what_was_switched_off_stays_off_after_a_restart_without_network(
         tmp_path, network, palette_module):
     """LibreOffice relancé hors ligne lit les flags de l'instantané, quel que
@@ -221,12 +246,28 @@ def test_the_fleet_learns_that_a_switched_off_assistant_was_asked_for(
     _open_assistant(new_job, network, _WriterDocument())
     _open_assistant(new_job, network, _CalcDocument())
 
+    spans = spans_sent(network, COLLECTOR)
     refusals = [{key: value for key, value in attributes.items()
                  if not key.startswith("extension.")}
-                for name, attributes in spans_sent(network, COLLECTOR)
-                if name == "FeatureDisabled"]
+                for name, attributes in spans if name == "FeatureDisabled"]
     assert refusals == [{"action": "OpenAssistant", "feature": "calc_assistant",
                          "plugin.action": "FeatureDisabled", "trigger.source": "user"}]
+    assert [name for name, _ in spans if name in ("AssistantOpen", "FeatureDisabled")] \
+        == ["AssistantOpen", "FeatureDisabled"]
+
+
+def test_the_config_section_feature_toggles_do_not_switch_a_function_back_on(
+        tmp_path, network, palette_module):
+    """Seul le bloc `features` compte : des `featureToggles` dans la section
+    `config` de la même réponse ne rallument pas l'assistant coupé."""
+    response = enriched_v2(features={"calc_assistant": False})
+    response["config"] = {"featureToggles": {"calc_assistant": True}}
+    new_job = _device(tmp_path, network, response)
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
 
 
 def test_the_menu_actions_outside_the_assistant_ignore_the_flags(

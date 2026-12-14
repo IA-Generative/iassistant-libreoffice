@@ -2490,24 +2490,29 @@ def test_the_beta_feedback_row_opens_the_feedback_page_not_the_portal_home(palet
 SWITCHED_OFF = "Cette fonction est désactivée par votre administration."
 
 
-def _writer_request(palette_module, switched_off, cut_while_waiting=()):
-    """Une demande libre sur un document Writer, depuis une palette déjà
-    ouverte, alors que le Device Management a coupé `switched_off` ; la réponse
-    /config que la demande attend coupe en plus `cut_while_waiting`."""
+def _request_from_an_open_palette(palette_module, switched_off, cut_while_waiting=(), preset=None,
+                    opened_for="writer", document_app="writer"):
+    """Une demande, libre ou un preset, sur le document de `document_app`, depuis
+    une palette ouverte pour `opened_for`, alors que le Device Management a coupé
+    `switched_off` ; la réponse /config que la demande attend coupe en plus
+    `cut_while_waiting`."""
     from src.mirai.core.context import ToolContext
-    from tests.stubs.fake_docs import FakeWriterDoc
+    from tests.stubs.fake_docs import FakeCalcDoc, FakeCalcSheet, FakeWriterDoc
     from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
 
-    palette = build_palette(palette_module)
+    palette = build_palette(palette_module, opened_for)
     palette.shell = FakeShell(responses=[FakeSSEResponse(text_chunks("Résumé."))])
     palette.shell.switched_off = set(switched_off)
     palette.shell.wait_for_config = (
         lambda _purpose: palette.shell.switched_off.update(cut_while_waiting))
-    doc = FakeWriterDoc(paragraphs=["Un paragraphe."])
+    if document_app == "calc":
+        doc = FakeCalcDoc(FakeCalcSheet(grid={(0, 0): "pomme"}), selection_ref="A1")
+    else:
+        doc = FakeWriterDoc(paragraphs=["Un paragraphe."], selection_text="Un texte.")
     palette._current_context = lambda: ToolContext(
-        doc, doc.controller, "writer", palette.shell, dispatcher=palette.dispatcher)
+        doc, doc.controller, document_app, palette.shell, dispatcher=palette.dispatcher)
     palette._models["prompt"].Text = "résume"
-    palette._start_run()
+    palette._start_run(preset=preset)
     if palette._worker is not None:
         palette._worker.join(5)
     return palette
@@ -2516,7 +2521,7 @@ def _writer_request(palette_module, switched_off, cut_while_waiting=()):
 def test_a_request_is_refused_once_the_assistant_of_the_application_is_switched_off(
         palette_module):
     """Rien ne part vers l'IA, la ligne d'état le dit et le parc le sait."""
-    palette = _writer_request(palette_module, {"writer_assistant"})
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"})
 
     assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
     assert palette.busy is False
@@ -2526,14 +2531,14 @@ def test_a_request_is_refused_once_the_assistant_of_the_application_is_switched_
 
 
 def test_a_request_goes_through_when_another_function_is_switched_off(palette_module):
-    palette = _writer_request(palette_module, {"calc_assistant", "document_analysis"})
+    palette = _request_from_an_open_palette(palette_module, {"calc_assistant", "document_analysis"})
 
     assert palette.shell.urlopen_calls == 1
     assert "FeatureDisabled" not in [name for name, _ in palette.shell.telemetry_events]
 
 
 def test_a_hammered_request_on_a_switched_off_assistant_is_reported_once(palette_module):
-    palette = _writer_request(palette_module, {"writer_assistant"})
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"})
     palette._start_run()
 
     assert len(palette.shell.telemetry_events) == 1
@@ -2543,7 +2548,7 @@ def test_a_cut_received_while_the_request_waits_for_the_configuration_stops_it(
         palette_module):
     """La réponse /config que la demande attend coupe l'assistant : rien ne
     part vers l'IA, la ligne d'état le dit et le parc le sait."""
-    palette = _writer_request(palette_module, set(),
+    palette = _request_from_an_open_palette(palette_module, set(),
                               cut_while_waiting={"writer_assistant"})
 
     assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
@@ -2600,3 +2605,38 @@ def test_a_cut_received_while_the_analysis_waits_for_the_configuration_stops_it(
 
     assert started is True and budgets == []
     assert palette._models["suggestions"].Text == suggestions
+
+
+def test_a_chip_sent_to_a_switched_off_assistant_is_refused_like_a_free_prompt(
+        palette_module):
+    """Un preset passe par la même porte qu'une demande libre : rien ne part,
+    la ligne d'état le dit et le parc le sait."""
+    from src.mirai.core import presets
+    summarize = next(p for p in presets.PRESETS if p.id == "summarize")
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"}, preset=summarize)
+
+    assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
+    assert palette.busy is False
+    assert palette._models["status"].Label == SWITCHED_OFF
+    assert palette.shell.telemetry_events == [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"})]
+
+
+def test_a_request_on_a_calc_document_is_refused_by_the_calc_assistant_flag(palette_module):
+    """La palette ouverte pour Writer, posée sur un classeur : c'est le flag de
+    l'assistant de Calc qui décide, pas celui de l'application d'ouverture."""
+    palette = _request_from_an_open_palette(palette_module, {"calc_assistant"},
+                              opened_for="writer", document_app="calc")
+
+    assert palette.shell.urlopen_calls == 0
+    assert palette.shell.telemetry_events == [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "calc_assistant"})]
+
+
+def test_a_request_on_a_calc_document_goes_through_when_only_the_writer_assistant_is_off(
+        palette_module):
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"},
+                              opened_for="writer", document_app="calc")
+
+    assert palette.shell.urlopen_calls == 1
+    assert "FeatureDisabled" not in [name for name, _ in palette.shell.telemetry_events]
