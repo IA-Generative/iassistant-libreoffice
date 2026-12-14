@@ -720,11 +720,12 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         available = fresh()
         log_to_file("config now available" if available
                     else "config still unavailable after wait")
-        self._send_telemetry(span, {
-            "config.wait_ms": waited_ms,
-            "config.available": available,
-            "action": str(action),
-        })
+        if span:
+            self._send_telemetry(span, {
+                "config.wait_ms": waited_ms,
+                "config.available": available,
+                "action": str(action),
+            })
         return waited_ms
 
     def _report_unhandled_action(self, action, model):
@@ -4274,9 +4275,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 if value is not None and str(value).strip()}
 
     def _refresh_models(self):
-        endpoint = str(self.get_config("llm_base_urls", "http://127.0.0.1:5000"))
-        self.runtime.model_lists.refresh(endpoint, lambda: self._fetch_models(
-            endpoint, str(self.get_config("llm_api_tokens", "")), raise_on_failure=True))
+        self.runtime.model_lists.refresh(
+            lambda: str(self.get_config("llm_base_urls", "http://127.0.0.1:5000")),
+            lambda endpoint: self._fetch_models(
+                endpoint, str(self.get_config("llm_api_tokens", "")), raise_on_failure=True),
+            prepare=lambda: self._wait_for_config("models", span=None, ask=True))
 
 
     def _api_probe(self, endpoint, headers, path):

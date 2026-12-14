@@ -382,6 +382,54 @@ def test_an_empty_answer_replaces_the_last_list(tmp_path, network, fast_clock):
     assert job.get_config("llm_default_models", "") == "modele-local"
 
 
+def _restarted_with_the_dm_token_on_its_way(tmp_path, network, config_answer, **settings):
+    """LibreOffice relancé : le jeton du Device Management n'est plus en mémoire, et
+    l'action vient de redemander la configuration (`config_answer`)."""
+    served = {"llmToken": TOKEN, "llm_base_urls": DM_LLM}
+    network.on("GET", CONFIG, {"config": served})
+    config_answer(served)
+    network.on("GET", MODELS, {"data": [{"id": "modele-du-dm"}]})
+    MainJobShell(_job(tmp_path, **settings)).recover_llm_auth()
+    credentials.forget_all()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    return job
+
+
+def test_after_a_restart_the_list_of_models_is_asked_with_the_token_of_the_device_management(
+        tmp_path, network):
+    """La liste attend, dans son thread, la configuration que l'action a demandée :
+    elle part à l'adresse et avec le jeton qu'elle apporte. Son attente n'émet aucun
+    span et ne retient pas l'ouverture de la palette."""
+    network.on("POST", COLLECTOR)
+    network.on("GET", "/v1/models", {"data": [{"id": "modele-du-dm"}]})
+    on_its_way = HeldAnswer()
+    job = _restarted_with_the_dm_token_on_its_way(
+        tmp_path, network,
+        lambda served: network.on("GET", CONFIG, {"config": {
+            "llmToken": "jeton-neuf", "llm_base_urls": NEW_DM_LLM}}, hold=on_its_way),
+        telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    MainJobShell(job).refresh_models()
+    on_its_way.set()
+    network.settle()
+    asked = [(sent.url, sent.header("Authorization"))
+             for sent in network.requests("GET", "/models")]
+    assert (asked, on_its_way.timed_out) == (
+        [(NEW_DM_LLM + "/models", "Bearer jeton-neuf")], False)
+    assert job.runtime.model_lists.known(NEW_DM_LLM) == ["modele-du-dm"]
+    assert not [name for name, attributes in spans_sent(network, COLLECTOR)
+                if "config.wait_ms" in attributes]
+
+
+def test_with_the_device_management_down_the_list_of_models_is_asked_all_the_same(
+        tmp_path, network):
+    job = _restarted_with_the_dm_token_on_its_way(
+        tmp_path, network, lambda served: network.on("GET", CONFIG, status=503))
+    MainJobShell(job).refresh_models()
+    network.settle()
+    assert len(network.requests("GET", MODELS)) == 1
+
+
 def _config_fetches(network):
     network.settle()
     return len(network.requests("GET", CONFIG))

@@ -54,7 +54,8 @@ class ShellServices(Protocol):
     def refresh_models(self):
         """Redemande en arrière-plan la liste des modèles du service d'IA, que
         lit `get_config("llm_default_models")`, si elle date de plus de cinq
-        minutes. Ne bloque pas."""
+        minutes ; comme une demande, elle attend d'abord une configuration
+        fraîche, dans son thread. Ne bloque pas."""
 
     def wait_for_config(self, purpose):
         """Attend, au plus 15 s, une configuration fraîche du Device Management

@@ -92,26 +92,35 @@ def test_with_a_fresh_configuration_the_opening_asks_the_list_of_models_in_the_b
     assert not models.timed_out, "l'ouverture a attendu la liste des modèles"
 
 
-def test_without_a_configuration_the_opening_asks_only_the_list_of_models(
+def test_without_a_configuration_the_list_of_models_waits_for_the_one_it_asks(
         tmp_path, network, palette_module):
-    """L'ouverture ne demande pas la configuration : la demande suivante s'en charge."""
-    network.on("GET", CONFIG, _proxy_answer())
+    """La palette s'affiche sans attendre : le thread de la liste demande la
+    configuration et l'attend avant de demander les modèles, avec son jeton."""
+    config = HeldAnswer()
+    network.on("GET", CONFIG, _proxy_answer(), hold=config)
     network.on("GET", "/models", LIST)
     job = _job(tmp_path, llm_base_urls=PROXY)
-    assert _opening(job, network) == [("GET", "/llm/v1/models", 10, False)]
+    assert _opening(job, network, config) == [
+        ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, False)]
+    assert not config.timed_out, "l'ouverture a attendu la configuration"
+    assert network.requests("GET", "/models")[0].header("Authorization") == "Bearer jeton-du-dm"
 
 
-def test_an_expired_token_of_the_device_management_is_not_renewed_by_the_opening(
+def test_an_expired_token_of_the_device_management_is_renewed_before_the_list_of_models(
         tmp_path, network, palette_module):
-    """La liste des modèles part sans jeton ; la demande suivante renouvelle le
-    jeton avant de partir."""
+    """La liste des modèles attend le renouvellement, hors du thread principal, et
+    part avec le nouveau jeton."""
+    renewal = HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer(llmTokenExpiresAt=1))
-    network.on("GET", CONFIG, _proxy_answer())
+    network.on("GET", CONFIG, _proxy_answer(llmToken="jeton-renouvele"), hold=renewal)
     network.on("GET", "/models", LIST)
     job = _job(tmp_path)
     _warm(job)
-    assert _opening(job, network) == [("GET", "/llm/v1/models", 10, False)]
-    assert network.requests("GET", "/models")[0].header("Authorization") is None
+    assert _opening(job, network, renewal) == [
+        ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, False)]
+    assert not renewal.timed_out, "l'ouverture a attendu le renouvellement"
+    assert network.requests("GET", "/models")[0].header("Authorization") == \
+        "Bearer jeton-renouvele"
 
 
 def test_outside_the_proxy_an_expired_session_is_renewed_in_the_background(

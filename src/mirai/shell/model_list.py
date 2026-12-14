@@ -27,21 +27,25 @@ class ModelLists:
         with self._lock:
             return list(self._lists.get(address, []))
 
-    def refresh(self, address, fetch):
-        """Lance `fetch()` dans un thread si la dernière tentative pour `address`
-        a plus de REFRESH_AFTER_SECONDS. Une tentative qui lève garde la liste
-        précédente ; une réponse, même vide, la remplace."""
+    def refresh(self, address_of, fetch, prepare=lambda: None):
+        """Dans un thread : `prepare()`, puis `fetch(adresse)` pour l'adresse que
+        rend `address_of()`, si la dernière tentative pour elle a plus de
+        REFRESH_AFTER_SECONDS. Une tentative qui lève garde la liste précédente ;
+        une réponse, même vide, la remplace."""
+        threading.Thread(target=self._refresh, args=(address_of, fetch, prepare),
+                         daemon=True).start()
+
+    def _refresh(self, address_of, fetch, prepare):
+        prepare()
+        address = address_of()
         now = time.time()
         with self._lock:
             attempted_at = self._attempted_at.get(address)
             if attempted_at is not None and now - attempted_at < REFRESH_AFTER_SECONDS:
                 return
             self._attempted_at[address] = now
-        threading.Thread(target=self._fetch, args=(address, fetch), daemon=True).start()
-
-    def _fetch(self, address, fetch):
         try:
-            models = list(fetch())
+            models = list(fetch(address))
         except Exception:
             return
         with self._lock:
