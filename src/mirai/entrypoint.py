@@ -511,8 +511,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._fetching_config = False
         self._config_refresh_lock = threading.RLock()
         self._config_refresh_in_progress = False
-        self._config_refresh_last_started_at = 0
-        self._config_async_min_interval = 20
         self._auth_prompt_lock = threading.Lock()
         self._auth_prompt_in_progress = False
         self._auth_prompted_at = 0
@@ -709,7 +707,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         failed_at = self._config_last_failure_at
         paused = failed_at and time.time() - failed_at < self._config_failure_backoff
         if ask and not fresh() and not waiting() and not paused:
-            self._schedule_config_refresh(force=True, reason=f"request:{action}")
+            self._schedule_config_refresh(reason=f"request:{action}")
         if not waiting():
             return 0
         log_to_file(f"waiting for config fetch to complete before {action}")
@@ -905,21 +903,17 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
     def _device_management_enabled(self):
         return self._as_bool(self._get_config_from_file("enabled", False))
 
-    def _schedule_config_refresh(self, force=False, reason="background"):
+    def _schedule_config_refresh(self, reason):
         if not self._device_management_enabled():
             return False
-        now = time.time()
         with self._config_refresh_lock:
             if self._config_refresh_in_progress:
                 return False
-            if not force and (now - self._config_refresh_last_started_at) < self._config_async_min_interval:
-                return False
             self._config_refresh_in_progress = True
-            self._config_refresh_last_started_at = now
 
         def _worker():
             try:
-                self._fetch_config(force=force)
+                self._fetch_config(force=True)
             except Exception as exc:
                 log_to_file(f"DM config async refresh failed ({reason}): {str(exc)}")
             finally:
@@ -5753,7 +5747,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._trigger_source = source
         self._log(f"=== trigger called: action={action} src={source} ===")
         try:
-            self._schedule_config_refresh(force=True, reason=f"trigger:{action}")
+            self._schedule_config_refresh(reason=f"trigger:{action}")
         except Exception:
             pass
 
