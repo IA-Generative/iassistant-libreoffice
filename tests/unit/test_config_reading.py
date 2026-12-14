@@ -707,11 +707,20 @@ def test_a_request_does_not_wait_when_no_configuration_is_on_its_way(tmp_path, n
     assert "ConfigWaitAtRun" not in [name for name, _ in spans_sent(network, COLLECTOR)]
 
 
-@pytest.mark.parametrize("token_key", ["llmToken", "llm_api_tokens"], ids=["proxy", "direct"])
-def test_the_service_announced_by_the_dm_gets_only_the_dm_token(tmp_path, network, token_key):
+WAITING_FOR_THE_DM_TOKEN = {
+    "proxy": {"llmToken": TOKEN},
+    "proxy-sans-jeton-emis": {"llmToken": "", "llm_api_tokens": ""},
+    "direct-avec-cle-du-dm": {"llm_api_tokens": TOKEN},
+}
+
+
+@pytest.mark.parametrize("dm_token", WAITING_FOR_THE_DM_TOKEN)
+def test_after_a_restart_a_service_waiting_for_the_dm_token_gets_no_key_of_the_user(
+        tmp_path, network, dm_token):
     """Relancé sans le jeton du Device Management, le poste n'envoie pas au
     service d'IA du DM la clé enregistrée pour son propre service."""
-    network.on("GET", CONFIG, {"config": {token_key: TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {**WAITING_FOR_THE_DM_TOKEN[dm_token],
+                                          "llm_base_urls": DM_LLM}})
     MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
                       llm_api_tokens="cle-du-poste")).recover_llm_auth()
     credentials.forget_all()
@@ -765,6 +774,37 @@ def test_in_direct_mode_the_key_of_the_user_goes_even_when_the_dm_does_not_answe
     request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
     assert request.full_url.startswith(DM_LLM)
     assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_the_configuration_that_lands_decides_the_key_of_the_user(tmp_path, network):
+    """Le DM est passé en mode direct sans clé pour son service : la configuration
+    qui arrive laisse partir la clé du poste, quel que soit l'instantané relu."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    MainJobShell(_job(tmp_path, llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    credentials.forget_all()
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    job.trigger("Documentation")
+    network.settle()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+
+
+def test_a_request_keeps_the_rule_of_the_snapshot_it_was_given(tmp_path, network):
+    """Une autre action réécrit l'instantané entre-temps : la demande en cours
+    garde la clé du poste pour elle, comme l'exige le service dont elle tient
+    l'adresse."""
+    network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": NEW_DM_LLM}})
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    credentials.forget_all()
+    job = _next_action(tmp_path)
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
 
 
 def test_a_snapshot_left_by_an_earlier_version_keeps_the_key_of_the_user_back(

@@ -39,6 +39,18 @@ def redact_dm_config(config_data):
     return config_data
 
 
+def keeps_user_key_back(snapshot):
+    """Vrai si le service d'IA que l'instantané annonce attend un jeton du DM : son
+    proxy (clé llmToken, même vide) ou un jeton que le DM avait envoyé. Sans cette
+    mention (instantané d'une version antérieure), vrai dès qu'il nomme un jeton."""
+    settings = select_settings(snapshot.get("config_data")) or {}
+    if "llmToken" in settings:
+        return True
+    if "llm_token_withheld" in snapshot:
+        return bool(snapshot["llm_token_withheld"])
+    return any(key in settings for key in LLM_TOKEN_KEYS)
+
+
 _frozen = False
 
 
@@ -284,16 +296,6 @@ class LocalConfig:
         write_json_atomic(path, {"ts": time.time(), "config_data": redacted,
                                  "llm_token_withheld": any(settings.get(key)
                                                            for key in LLM_TOKEN_KEYS)})
-
-    def snapshot_withheld_llm_token(self):
-        """Vrai si l'instantané a vidé un jeton d'IA que le DM avait envoyé. Sans
-        cette mention (instantané d'une version antérieure), vrai dès qu'il nomme
-        un jeton d'IA."""
-        snapshot = self.snapshot()
-        if "llm_token_withheld" in snapshot:
-            return bool(snapshot["llm_token_withheld"])
-        settings = select_settings(snapshot.get("config_data")) or {}
-        return any(key in settings for key in LLM_TOKEN_KEYS)
 
     def delete_snapshot(self):
         path = self._path(SNAPSHOT_FILE)

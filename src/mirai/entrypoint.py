@@ -505,6 +505,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self.config_cache = None
         self.config_loaded_at = 0
         self.config_ttl = 300
+        self.config_keeps_user_key_back = False
         self._config_last_failure_at = 0
         self._config_failure_backoff = 30
         # Bootstrap DM base URL that last answered (failover winner across bootstrap_urls)
@@ -1118,11 +1119,12 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         age = time.time() - ts
         # Jeton vidé dans l'instantané : un nouveau processus n'a rien en mémoire.
         settings = local_config.select_settings(data) or {}
-        token_lost = (("llmToken" in settings or "llm_api_tokens" in settings)
+        token_lost = (any(key in settings for key in local_config.LLM_TOKEN_KEYS)
                       and not credentials.recall(credentials.DM_LLM_TOKEN))
         fresh = 0 <= age < self.config_ttl and not token_lost
         self.config_cache = data
         self.config_loaded_at = ts if fresh else 0
+        self.config_keeps_user_key_back = local_config.keeps_user_key_back(blob)
         log_to_file(f"config cache hydrated from disk (age {int(age)}s, "
                     f"{'fresh' if fresh else 'stale'})")
 
@@ -3672,10 +3674,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if credentials.expires_at(credentials.DM_LLM_TOKEN):
             log_to_file("[llm-auth] llmToken mémorisé expiré — refresh forcé")
             self._schedule_config_refresh(force=True, reason="llm_token_expired")
-        # Instantané relu sans configuration fraîche, qui a vidé le jeton envoyé par
-        # le DM : son service attend ce jeton, la clé de l'utilisateur n'y part pas.
-        # Un DM qui n'envoyait aucun jeton (mode direct) la laisse partir.
-        if not self.config_loaded_at and self._local_config().snapshot_withheld_llm_token():
+        # Instantané relu sans configuration fraîche, dont le service attend un jeton
+        # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
+        # n'envoyait aucune clé pour son service la laisse partir.
+        if not self.config_loaded_at and self.config_keeps_user_key_back:
             return default
         return self._get_config_from_file("llm_api_tokens", default)
 
