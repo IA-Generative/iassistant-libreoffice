@@ -32,7 +32,18 @@ def _device(tmp_path, response=None, settings=None, package=None):
 
 
 @pytest.mark.parametrize("value", [True, "false", 0, None, "off", {}])
-def test_any_value_but_false_leaves_a_function_on(tmp_path, value):
+def test_any_value_but_false_leaves_a_function_on_in_this_process(tmp_path, value):
+    """Le bloc gardé par le processus est celui que le Device Management a servi,
+    sans filtre : seule la valeur `false` coupe."""
+    process = ShellRuntime()
+    process.remember_features(_served({"calc_assistant": value}))
+    assert process.feature_enabled("calc_assistant", _device(tmp_path))
+
+
+@pytest.mark.parametrize("value", [True, "false", 0, None, "off", {}])
+def test_any_value_but_false_leaves_a_function_on_after_a_restart(tmp_path, value):
+    """Relu dans l'instantané, qui ne garde que les booléens : seule la valeur
+    `false` coupe, les autres laissent la fonction allumée."""
     config = _device(tmp_path, _served({"calc_assistant": value}))
     assert feature_flags.enabled("calc_assistant", None, config)
 

@@ -106,15 +106,34 @@ def _open_assistant(new_job, network, document):
 
 def test_an_assistant_switched_off_by_the_device_management_does_not_open(
         tmp_path, network, palette_module):
-    """Le Device Management a coupé l'assistant de Calc : l'action n'y ouvre pas
-    la palette et le dit dans une boîte. L'assistant de Writer s'ouvre."""
+    """Une fois la coupure de l'assistant de Calc connue, l'action n'ouvre pas la
+    palette de Calc et le dit dans une boîte ; celle de Writer reste ouverte."""
     new_job = _device(tmp_path, network, CALC_OFF)
     _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _WriterDocument()) == []
     assert palette_module._open_palette[0] is not None
     palette_module._open_palette[0] = None
 
     assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
     assert palette_module._open_palette[0] is None
+
+
+def test_an_assistant_switched_off_by_the_device_management_leaves_the_other_open(
+        tmp_path, network, palette_module):
+    """Une fois la coupure de l'assistant de Writer connue, l'action n'ouvre pas
+    la palette de Writer et le dit dans une boîte ; celle de Calc s'ouvre."""
+    new_job = _device(tmp_path, network,
+                      enriched_v2(features={"writer_assistant": False}))
+    _open_assistant(new_job, network, _CalcDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _WriterDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == []
+    assert palette_module._open_palette[0] is not None
 
 
 # ── TC-LO-05 : fetch v2 schedule_update appelé si action présente ────
