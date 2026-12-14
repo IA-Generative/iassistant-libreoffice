@@ -271,6 +271,41 @@ curl -s -H "X-Admin-Token: $DM_ADMIN_TOKEN" \
 
 ---
 
+## Fonctions coupées par le Device Management
+
+Le DM peut couper quatre fonctions. Sa réponse `/config` porte un bloc `features` : les flags déjà résolus pour le poste (gabarit, valeur forcée, surcharge de cohorte).
+
+| Flag | Fonction coupée |
+|---|---|
+| `writer_assistant` | La palette dans Writer |
+| `calc_assistant` | La palette dans Calc |
+| `document_analysis` | L'analyse automatique du document par l'IA à l'ouverture de la palette |
+| `calc_prompt_function` | La fonction Calc `=PROMPT()` |
+
+Règles :
+
+- Seule la valeur `false` coupe une fonction. Un flag absent, `true` ou une autre valeur la laisse active. Aucun réglage local ne la rallume.
+- Le bloc servi remplace le précédent en entier. Une réponse sans bloc `features` (accès refusé, ancien schéma) garde les flags en place.
+- Les flags retenus sont ceux de la dernière réponse `/config` reçue par le processus LibreOffice, sinon ceux gardés dans `dm_snapshot.json`, quel que soit leur âge : ils valent après un redémarrage et hors ligne. Un poste qui n'a jamais reçu de réponse du DM a toutes les fonctions actives. `=PROMPT()` lit ceux de l'instantané.
+- Une action n'attend pas `/config` : la coupure prend effet à l'action qui suit l'arrivée de la réponse. Une palette déjà ouverte refuse la requête suivante.
+
+Ce que voit l'utilisateur :
+
+| Cas | Comportement |
+|---|---|
+| Assistant coupé dans l'application courante | L'entrée de menu et le raccourci restent ; rien ne s'ouvre, et « Cette fonction est désactivée par votre administration. » s'affiche |
+| Requête depuis une palette déjà ouverte | Refusée, même message dans la ligne d'état |
+| `document_analysis` coupé | La palette s'ouvre sans analyse, sans message ; les suggestions statiques restent |
+| `calc_prompt_function` coupé | La cellule affiche `#PROMPT_ERROR: fonction désactivée par votre administration`, sans appel réseau |
+
+Réglages, À propos, Documentation et Tester le modèle ne sont jamais coupés.
+
+Un refus à l'ouverture ou d'une requête émet le span `FeatureDisabled`, avec les attributs `action` (`OpenAssistant` ou `AssistantRun`) et `feature` (nom du flag). Aucun contenu de document.
+
+Côté DM : le catalogue ne connaît que les flags du gabarit importé. `dm-config.json` (embarqué dans le `.oxt`, `featureToggles` du profil `default`) doit donc être réimporté sur le DM pour que les quatre flags y figurent ; les surcharges par cohorte et les valeurs forcées se posent alors côté DM. `config.featureToggles`, dans la section `config`, n'est pas lu : seul le bloc `features` de premier niveau compte.
+
+---
+
 ## Diagnostic — par où commencer
 
 | Symptôme | Première chose à regarder |
@@ -279,6 +314,7 @@ curl -s -H "X-Admin-Token: $DM_ADMIN_TOKEN" \
 | « Callback invalide (state inconnu) » | `lsof -nP -iTCP:28443`. Ce message **n'existe pas dans le code du plugin** : s'il s'affiche, il vient d'un autre processus. |
 | Une boîte modale coupe le login SSO | Campagne de mise à jour active : aligner la version ou désactiver la campagne. |
 | Le plugin semble ne rien faire | `mirai/mirai.log` : chercher le span de l'action (`SummarizeSelection`…) puis la réponse HTTP. Si les deux sont présents, l'action a bien tourné — c'est l'affichage qui est en cause. |
+| Fonction absente, ou « désactivée par votre administration » | `mirai/mirai.log` : span `FeatureDisabled` (`action`, `feature`). Le flag vient du dernier `/config` reçu, sinon de `dm_snapshot.json` (clé `features`) : voir la section ci-dessus. |
 | `unopkg` échoue en `NoConnectException` | Launch constraints macOS. Contrôle : `/Applications/LibreOffice.app/Contents/Resources/python --version` doit renvoyer **0**, pas 137 ; sinon re-signer ad hoc (`codesign --force -s -`). |
 | Le conteneur DM redémarre en boucle | `docker logs <conteneur>` : presque toujours `DATABASE_ADMIN_URL`, non surchargeable autrement que par un override compose. |
 

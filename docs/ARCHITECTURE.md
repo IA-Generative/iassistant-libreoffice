@@ -354,6 +354,24 @@ par base et le parcours des candidats vivent dans `shell/config_fetch.py`, qui r
 (`ShellRuntime.enrollment_lock`, `enrollment_generation`) parce que le DM fait tourner la paire à
 chaque `POST /enroll`.
 
+## Fonctions coupées par le DM : `feature_flags.py`
+
+Module commun, bibliothèque standard seulement. Le bloc `features` de la réponse `/config`
+remplace le précédent en entier ; seule la valeur `false` coupe une fonction, un flag absent
+vaut activé (`feature_flags.enabled`).
+
+- `ShellRuntime.features` garde le dernier bloc servi dans le processus, rempli par
+  `remember_features` dans le succès de `_fetch_config`. `local_config.save_dm_snapshot(...,
+  features=)` le recopie sous la clé `features` de `dm_snapshot.json`.
+- La coquille expose `feature_enabled(name)` sur le contrat `ShellServices` et sur
+  `MainJobShell`. `=PROMPT()` n'a pas accès à la coquille : il lit l'instantané.
+- Points de contrôle : `core/entry.py` (`open_palette`, avant l'ouverture),
+  `ui/palette.py` (`_start_run` pour une requête, `start_document_analysis`),
+  `calc_prompt_function.py` (`prompt()`).
+- Pour qu'une fonction soit coupable, elle appelle `shell.feature_enabled(nom)` avant d'agir, et
+  `nom` figure dans `FLAGS` et dans `featureToggles` de `dm-config.json` :
+  `tests/unit/test_feature_flags.py` vérifie que les deux concordent.
+
 ## Fichiers locaux et secrets — modules partagés de `src/mirai/`
 
 - `local_config.py` : dossier `<UserConfig>/mirai/`, écritures atomiques, aucune valeur secrète
