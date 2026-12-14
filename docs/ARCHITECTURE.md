@@ -361,8 +361,10 @@ remplace le précédent en entier ; seule la valeur `false` coupe une fonction, 
 vaut activé (`feature_flags.enabled`).
 
 - `ShellRuntime.features` garde le dernier bloc servi dans le processus, rempli par
-  `remember_features` dans le succès de `_fetch_config`. `local_config.save_dm_snapshot(...,
-  features=)` le recopie sous la clé `features` de `dm_snapshot.json`.
+  `remember_features` dans le succès de `_fetch_config` (réponse de schéma 2 seulement).
+  `local_config.save_dm_snapshot(..., features=)` en recopie les valeurs booléennes sous la
+  clé `features` de `dm_snapshot.json` ; `delete_snapshot(keep_features=True)` les y laisse
+  quand une mise à jour de l'extension efface le reste de l'instantané.
 - La coquille expose `feature_enabled(name)` sur le contrat `ShellServices` et sur
   `MainJobShell`. `=PROMPT()` n'a pas accès à la coquille : il lit l'instantané.
 - Points de contrôle : `core/entry.py` (`open_palette`, avant l'ouverture),
