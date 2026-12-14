@@ -132,8 +132,9 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
         announce_load: keep the telemetry span sent when the extension loads;
                        the other startup tasks stay disarmed.
         background_refresh: once built, keep the refresh of the Device
-                            Management configuration that a read starts in
-                            the background.
+                            Management configuration that an action, a
+                            request or the list of models starts in the
+                            background.
         extension_version: version of the installed extension, as LibreOffice's
                            extension registry gives it; empty, none is known.
     Returns:

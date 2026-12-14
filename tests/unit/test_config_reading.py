@@ -1,5 +1,6 @@
-"""Lecture d'un réglage par la coquille : la source qui l'emporte, ce que la
-lecture déclenche et les caches qu'elle tient."""
+"""Lecture d'un réglage par la coquille : la source qui l'emporte et les caches
+qu'elle tient. Une lecture ne demande rien au réseau ; la demande à l'IA va
+chercher la configuration dont elle a besoin."""
 
 import json
 import os
