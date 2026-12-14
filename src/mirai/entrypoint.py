@@ -1017,8 +1017,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 base_url, (config_data, relay_present) = winner
                 # Handle EnrichedConfigResponse (schema_version=2)
                 meta = config_data.get("meta") if isinstance(config_data.get("meta"), dict) else {}
-                self.runtime.remember_features(config_data)
                 if meta.get("schema_version") == 2:
+                    self.runtime.remember_features(config_data)
                     update_directive = config_data.get("update")
                     if isinstance(update_directive, dict) and update_directive.get("action") in ("update", "rollback"):
                         target_ver = str(update_directive.get("target_version", "")).strip()

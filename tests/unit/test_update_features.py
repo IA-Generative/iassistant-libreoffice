@@ -154,11 +154,14 @@ def _update_the_extension(tmp_path):
     dm_response("flat"),
     {**enriched_v2(), "features": None},
     {**enriched_v2(), "features": ["calc_assistant"]},
-], ids=["acces-refuse", "ancien-schema", "bloc-vide", "bloc-qui-n-est-pas-un-objet"])
+    {"meta": {"schema_version": 3}, "config": {}, "features": {}},
+], ids=["acces-refuse", "ancien-schema", "bloc-vide", "bloc-qui-n-est-pas-un-objet",
+        "autre-schema"])
 def test_a_response_without_flags_leaves_the_last_ones_in_place(
         tmp_path, network, palette_module, response):
-    """Une réponse qui ne porte pas de bloc `features` ne rallume rien : ce que
-    le Device Management avait coupé le reste, d'un redémarrage à l'autre."""
+    """Une réponse sans bloc `features`, ou d'un autre schéma que celui qui le
+    définit, ne rallume rien : ce que le Device Management avait coupé le reste,
+    d'un redémarrage à l'autre."""
     new_job = _device(tmp_path, network, CALC_OFF, response)
     _open_assistant(new_job, network, _WriterDocument())
     _open_assistant(new_job, network, _WriterDocument())
