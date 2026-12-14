@@ -145,18 +145,20 @@ def _restart_libreoffice():
     dm_response("access_denied"),
     dm_response("flat"),
     {**enriched_v2(), "features": None},
-], ids=["acces-refuse", "ancien-schema", "bloc-absent"])
+    {**enriched_v2(), "features": ["calc_assistant"]},
+], ids=["acces-refuse", "ancien-schema", "bloc-vide", "bloc-qui-n-est-pas-un-objet"])
 def test_a_response_without_flags_leaves_the_last_ones_in_place(
         tmp_path, network, palette_module, response):
     """Une réponse qui ne porte pas de bloc `features` ne rallume rien : ce que
-    le Device Management avait coupé le reste, y compris après un redémarrage."""
+    le Device Management avait coupé le reste, d'un redémarrage à l'autre."""
     new_job = _device(tmp_path, network, CALC_OFF, response)
     _open_assistant(new_job, network, _WriterDocument())
     _open_assistant(new_job, network, _WriterDocument())
 
     assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
-    _restart_libreoffice()
-    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    for _ in range(2):
+        _restart_libreoffice()
+        assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
 
 
 def test_a_flag_absent_from_the_next_response_is_on_again(tmp_path, network, palette_module):

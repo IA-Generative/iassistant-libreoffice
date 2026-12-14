@@ -22,13 +22,8 @@ FLAGS = (WRITER_ASSISTANT, CALC_ASSISTANT, DOCUMENT_ANALYSIS, CALC_PROMPT_FUNCTI
 
 def served(response):
     """Bloc `features` de cette réponse /config ; None si elle n'en porte pas
-    (accès refusé, autre schéma)."""
-    if not isinstance(response, dict):
-        return None
-    meta = response.get("meta")
-    features = response.get("features")
-    if not isinstance(meta, dict) or meta.get("schema_version") != 2:
-        return None
+    (accès refusé, ancien schéma)."""
+    features = response.get("features") if isinstance(response, dict) else None
     return dict(features) if isinstance(features, dict) else None
 
 

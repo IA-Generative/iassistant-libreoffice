@@ -9,6 +9,7 @@ import os
 import pytest
 
 from src.mirai import feature_flags, local_config
+from src.mirai.shell.runtime import ShellRuntime
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -61,6 +62,15 @@ def test_the_block_served_in_this_process_wins_over_the_snapshot(tmp_path):
     assert not feature_flags.enabled("calc_assistant", {"calc_assistant": False}, config)
     assert feature_flags.enabled("calc_assistant", {}, _device(tmp_path, _served(
         {"calc_assistant": False})))
+
+
+def test_the_process_keeps_its_last_flags_when_a_response_carries_none(tmp_path):
+    """Sans instantané pour s'en souvenir (dossier refusé en écriture), une
+    réponse d'accès refusé ne rallume rien non plus."""
+    process = ShellRuntime()
+    process.remember_features(_served({"calc_assistant": False}))
+    process.remember_features({"meta": {"schema_version": 2, "access_denied": True}})
+    assert not process.feature_enabled("calc_assistant", _device(tmp_path))
 
 
 def test_the_template_given_to_the_device_management_declares_the_flags_the_plugin_reads():
