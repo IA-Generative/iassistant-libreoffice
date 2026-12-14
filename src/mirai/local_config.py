@@ -300,7 +300,9 @@ class LocalConfig:
         if features is None:
             features = self.snapshot().get("features")
         if isinstance(features, dict):
-            snapshot["features"] = features
+            # Un flag est un booléen : rien d'autre du bloc n'est écrit.
+            snapshot["features"] = {name: value for name, value in features.items()
+                                    if isinstance(value, bool)}
         write_json_atomic(path, snapshot)
 
     def delete_snapshot(self, keep_features=False):

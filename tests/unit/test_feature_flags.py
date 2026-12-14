@@ -43,6 +43,14 @@ def test_false_switches_a_function_off_and_leaves_the_others_on(tmp_path):
     assert feature_flags.enabled("writer_assistant", None, config)
 
 
+def test_the_snapshot_keeps_nothing_of_the_served_block_but_its_on_off_values(tmp_path):
+    """Un flag est un booléen : aucune autre valeur du bloc n'atteint le disque."""
+    config = _device(tmp_path, _served({"calc_assistant": False, "writer_assistant": True,
+                                        "llmToken": "jeton-factice",
+                                        "nested": {"client_secret": "secret-factice"}}))
+    assert config.snapshot()["features"] == {"calc_assistant": False, "writer_assistant": True}
+
+
 def test_a_device_that_never_reached_the_device_management_has_everything_on(tmp_path):
     config = _device(tmp_path)
     assert all(feature_flags.enabled(name, None, config) for name in feature_flags.FLAGS)
