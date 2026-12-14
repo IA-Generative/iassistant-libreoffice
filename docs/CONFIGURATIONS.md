@@ -286,7 +286,7 @@ Règles :
 
 - Seule la valeur `false` coupe une fonction. Un flag absent, `true` ou une autre valeur la laisse active. Aucun réglage local ne la rallume.
 - Le bloc servi remplace le précédent en entier. Une réponse sans bloc `features` (accès refusé, ancien schéma) garde les flags en place.
-- Les flags retenus sont ceux de la dernière réponse `/config` reçue par le processus LibreOffice, sinon ceux gardés dans `dm_snapshot.json`, quel que soit leur âge : ils valent après un redémarrage et hors ligne. Un poste qui n'a jamais reçu de réponse du DM a toutes les fonctions actives. `=PROMPT()` lit ceux de l'instantané.
+- Les flags retenus sont ceux de la dernière réponse `/config` reçue par le processus LibreOffice, sinon ceux gardés dans `dm_snapshot.json`, quel que soit leur âge : ils valent après un redémarrage et hors ligne. Une mise à jour de l'extension efface l'instantané mais y laisse ces flags ; un changement de Device Management (transport) les efface avec lui. Un poste qui n'a jamais reçu de réponse du DM a toutes les fonctions actives. `=PROMPT()` lit ceux de l'instantané.
 - L'ouverture de la palette n'attend pas `/config` : elle suit les flags déjà reçus, et la coupure prend effet à l'ouverture qui suit l'arrivée de la réponse. Une requête et l'analyse du document attendent la réponse en cours avant de partir vers l'IA : si elle coupe la fonction, rien ne part. Une palette déjà ouverte refuse donc la requête suivante.
 
 Ce que voit l'utilisateur :

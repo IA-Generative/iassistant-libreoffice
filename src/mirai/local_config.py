@@ -303,11 +303,18 @@ class LocalConfig:
             snapshot["features"] = features
         write_json_atomic(path, snapshot)
 
-    def delete_snapshot(self):
+    def delete_snapshot(self, keep_features=False):
+        """`keep_features` laisse le dernier bloc de flags servi : ce que le DM
+        a coupé le reste tant qu'il n'a pas répondu de nouveau."""
         path = self._path(SNAPSHOT_FILE)
-        if path:
-            with contextlib.suppress(FileNotFoundError):
-                _retried(lambda: _remove(path))
+        if not path:
+            return
+        features = self.snapshot().get("features") if keep_features else None
+        if isinstance(features, dict):
+            write_json_atomic(path, {"features": features})
+            return
+        with contextlib.suppress(FileNotFoundError):
+            _retried(lambda: _remove(path))
 
     def transport_changed(self):
         """Vrai si l'empreinte du transport diffère de celle de la dernière

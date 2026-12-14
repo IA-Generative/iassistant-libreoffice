@@ -843,7 +843,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             credentials.forget("access_token")
         cfg = self._local_config()
         cfg.update(remove=remove)
-        cfg.delete_snapshot()
+        cfg.delete_snapshot(keep_features="transport" not in changes)
         log_to_file(f"[stockage] installation changée ({', '.join(sorted(changes))}) : "
                     "caches effacés"
                     + (", identifiants de l'ancien environnement effacés"

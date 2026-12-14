@@ -7,6 +7,7 @@ Run with:
     pytest tests/unit/test_update_features.py -v --tb=short
 """
 import hashlib
+import os
 import threading
 import urllib.error
 from unittest.mock import MagicMock
@@ -20,7 +21,7 @@ from tests.stubs.uno_stubs import age_dm_snapshot, install, make_job, seed_user_
 
 install()
 
-from src.mirai import entrypoint, feature_flags
+from src.mirai import entrypoint, feature_flags, local_config
 from src.mirai.core import entry
 from src.mirai.shell import runtime as shell_runtime
 
@@ -141,6 +142,13 @@ def _restart_libreoffice():
     shell_runtime.reset_for_tests()
 
 
+def _update_the_extension(tmp_path):
+    """Au redémarrage suivant, la version installée n'est plus celle que
+    l'empreinte d'installation a enregistrée."""
+    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.INSTALL_STATE_FILE)
+    local_config.write_json_atomic(path, {**local_config.read_json(path), "version": "0.0.0"})
+
+
 @pytest.mark.parametrize("response", [
     dm_response("access_denied"),
     dm_response("flat"),
@@ -184,6 +192,20 @@ def test_what_was_switched_off_stays_off_after_a_restart_without_network(
     _restart_libreoffice()
 
     assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+
+
+def test_what_was_switched_off_stays_off_after_an_update_of_the_extension(
+        tmp_path, network, palette_module):
+    """Une mise à jour efface l'instantané, pas les flags : relancé hors ligne
+    dans sa nouvelle version, LibreOffice garde la fonction coupée."""
+    new_job = _device(tmp_path, network, CALC_OFF, urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    network.settle()
+    _update_the_extension(tmp_path)
+    _restart_libreoffice()
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert local_config.LocalConfig(str(tmp_path), []).dm_settings() == {}
 
 
 def test_the_fleet_learns_that_a_switched_off_assistant_was_asked_for(
