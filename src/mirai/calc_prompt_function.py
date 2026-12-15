@@ -2,7 +2,7 @@
 calc_prompt_function.py — UNO CalcAddIn exposing =PROMPT() in LibreOffice Calc.
 
 It never imports entrypoint.py; it shares only the stdlib-only modules local_config,
-credentials and log_setup.
+credentials, feature_flags and log_setup.
 
 Registration:
   - Declared in oxt/META-INF/manifest.xml as a Python UNO component.
