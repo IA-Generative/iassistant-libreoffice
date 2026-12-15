@@ -193,6 +193,11 @@ L'endpoint gere automatiquement :
 - Extraction de `dm-config.json` et `dm-manifest.json` depuis le `.oxt`
 - Creation de la campagne (auto-complete les anciennes)
 
+Le catalogue du DM ne connait que les flags `featureToggles` du gabarit importe : pour
+que les flags de fonctions y figurent, reimporter `dm-config.json` (extrait du `.oxt`) sur
+le DM. Les coupures par cohorte ou les valeurs forcees se posent ensuite cote DM
+(voir CONFIGURATIONS.md, « Fonctions coupées par le Device Management »).
+
 ## Rollback
 
 Redeployer une version anterieure depuis son tag : le script construit l'OXT du

@@ -117,6 +117,7 @@
   "msg.no_browser": "Aucun navigateur n'a pu être ouvert sur ce poste.\n\nDéfinissez un navigateur par défaut, puis réessayez.",
   "msg.action_unavailable_title": "Action indisponible",
   "msg.action_unavailable_body": "L'action « {action} » n'est pas disponible ici.\n\nOuvrez un document Writer ou Calc, puis réessayez.",
+  "msg.feature_disabled": "Cette fonction est désactivée par votre administration.",
   "llm.answer_language": "RÈGLE DE LANGUE : tu DOIS répondre en français, sauf si la tâche demande explicitement une autre langue (par exemple une traduction).",
   "preset.summarize": "📝 Résumer",
   "preset.simplify": "💬 Simplifier",

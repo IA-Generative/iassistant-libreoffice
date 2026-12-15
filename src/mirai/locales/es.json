@@ -117,6 +117,7 @@
   "msg.no_browser": "No se pudo abrir ningún navegador en este equipo.\n\nDefina un navegador predeterminado y vuelva a intentarlo.",
   "msg.action_unavailable_title": "Acción no disponible",
   "msg.action_unavailable_body": "La acción «{action}» no está disponible aquí.\n\nAbra un documento de Writer o Calc e inténtelo de nuevo.",
+  "msg.feature_disabled": "Su administración ha desactivado esta función.",
   "llm.answer_language": "REGLA DE IDIOMA: DEBES responder en español, salvo que la tarea exija explícitamente otro idioma (por ejemplo, una traducción).",
   "preset.summarize": "📝 Resumir",
   "preset.simplify": "💬 Simplificar",

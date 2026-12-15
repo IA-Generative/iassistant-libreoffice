@@ -31,7 +31,7 @@ _EXTENSION_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", 
 if _EXTENSION_ROOT not in sys.path:
     sys.path.insert(0, _EXTENSION_ROOT)
 
-from src.mirai import credentials, local_config, log_setup
+from src.mirai import credentials, feature_flags, local_config, log_setup
 
 
 def _log(message: str) -> None:
@@ -398,6 +398,10 @@ class PromptFunction(unohelper.Base):
         Returns a string.  On error, returns a human-readable error description
         starting with "#PROMPT_ERROR:" so the cell shows useful diagnostic info.
         """
+        user_config = local_config.LocalConfig(_user_config_path(self._ctx), [])
+        if not feature_flags.enabled(feature_flags.CALC_PROMPT_FUNCTION, None, user_config):
+            return "#PROMPT_ERROR: fonction désactivée par votre administration"
+
         try:
             max_tokens_int = int(max_tokens) if max_tokens else 2048
         except (TypeError, ValueError):
@@ -413,7 +417,7 @@ class PromptFunction(unohelper.Base):
             self._config = None
             return ("#PROMPT_ERROR: configuration LLM indisponible — ouvrez l'assistant "
                     "MIrAI puis recalculez la feuille")
-        scope = local_config.LocalConfig(_user_config_path(self._ctx), []).transport_scope()
+        scope = user_config.transport_scope()
         token = (credentials.recall(credentials.DM_LLM_TOKEN)
                  or credentials.recall("llm_api_tokens")
                  or credentials.get_secret("llm_api_tokens", scope)

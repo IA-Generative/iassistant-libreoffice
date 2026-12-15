@@ -117,6 +117,7 @@
   "msg.no_browser": "No browser could be opened on this computer.\n\nSet a default browser, then try again.",
   "msg.action_unavailable_title": "Action unavailable",
   "msg.action_unavailable_body": "The \"{action}\" action is not available here.\n\nOpen a Writer or Calc document, then try again.",
+  "msg.feature_disabled": "This feature has been switched off by your administration.",
   "llm.answer_language": "LANGUAGE RULE: you MUST answer in English, unless the task explicitly requires another language (for example a translation).",
   "preset.summarize": "📝 Summarize",
   "preset.simplify": "💬 Simplify",

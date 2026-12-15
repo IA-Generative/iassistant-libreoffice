@@ -115,6 +115,7 @@ class FakeShell:
         self.recover_auth_calls = 0
         self._recover_auth_result = recover_auth_result
         self.config_waits = []       # (objet, thread, requêtes déjà émises)
+        self.switched_off = set()    # fonctions coupées par le Device Management
 
     # Config
     def get_config(self, key, default=None):
@@ -122,6 +123,9 @@ class FakeShell:
 
     def set_config(self, key, value):
         self.config[key] = value
+
+    def feature_enabled(self, name):
+        return name not in self.switched_off
 
     def refresh_models(self):
         pass

@@ -113,6 +113,13 @@ def open_palette(job, model):
             pass
         return None
 
+    feature = f"{app}_assistant"
+    if not shell.feature_enabled(feature):
+        shell.log(f"[palette] {feature} coupé par le Device Management")
+        shell.telemetry("FeatureDisabled", {"action": "OpenAssistant", "feature": feature})
+        shell.show_message(_t("palette.title"), _t("msg.feature_disabled"))
+        return None
+
     shell.refresh_models()
     shell.telemetry("AssistantOpen", _open_attributes(shell, model, app))
     shell.log(f"[palette] ouverture demandée app={app}")

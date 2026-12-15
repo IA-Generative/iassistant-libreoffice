@@ -7,7 +7,7 @@ objet unique par processus, et non sur la classe MainJob.
 
 import threading
 
-from .. import credentials, local_config, log_setup
+from .. import credentials, feature_flags, local_config, log_setup
 from .model_list import ModelLists
 
 # Un enrôlement de fond rend la main en une ou deux secondes (refresh Keycloak,
@@ -66,7 +66,21 @@ class ShellRuntime:
         self.unhandled_reported = set()
         # Anti-tempête LlmRelayError : heure du dernier envoi par code d'erreur.
         self.llm_error_last_sent = {}
+        # Dernier bloc `features` servi par /config dans ce processus : une
+        # palette restée ouverte suit ainsi la réponse reçue par une action
+        # ultérieure. None tant qu'aucune réponse n'en a porté.
+        self.features = None
         self.model_lists = ModelLists()
+
+    def remember_features(self, response):
+        """Une réponse sans bloc `features` laisse le dernier en place : elle
+        ne doit rien rallumer."""
+        features = feature_flags.served(response)
+        if features is not None:
+            self.features = features
+
+    def feature_enabled(self, name, config):
+        return feature_flags.enabled(name, self.features, config)
 
     def enrollment_settled(self):
         """Attend la fin de l'enrôlement en cours, au plus ENROLLMENT_WAIT_SECONDS ;
