@@ -2537,11 +2537,14 @@ def test_a_request_goes_through_when_another_function_is_switched_off(palette_mo
     assert "FeatureDisabled" not in [name for name, _ in palette.shell.telemetry_events]
 
 
-def test_a_hammered_request_on_a_switched_off_assistant_is_reported_once(palette_module):
+def test_each_request_refused_by_a_switched_off_assistant_is_reported(palette_module):
+    """Le parc compte les demandes refusées, pas les palettes."""
     palette = _request_from_an_open_palette(palette_module, {"writer_assistant"})
+    palette._models["prompt"].Text = "traduis en anglais"
     palette._start_run()
 
-    assert len(palette.shell.telemetry_events) == 1
+    assert palette.shell.telemetry_events == 2 * [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"})]
 
 
 def test_the_refusal_stays_readable_while_the_document_is_being_analysed(

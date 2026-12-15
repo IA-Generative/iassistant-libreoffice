@@ -1881,10 +1881,8 @@ class AssistantPalette:
         ligne d'état à la jauge d'une analyse en cours et y reste après elle."""
         self._stop_pulse()
         self._show_bilan(_t("msg.feature_disabled"), "warning")
-        if self._last_refusal != feature:
-            self._last_refusal = feature
-            self.shell.telemetry("FeatureDisabled",
-                                 {"action": "AssistantRun", "feature": feature})
+        self.shell.telemetry("FeatureDisabled",
+                             {"action": "AssistantRun", "feature": feature})
 
     def _model_can_chain_tools(self):
         """Le modèle sait-il enchaîner lecture → écriture ?
