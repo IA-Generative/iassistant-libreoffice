@@ -1877,10 +1877,13 @@ class AssistantPalette:
 
     def _refuse_switched_off(self, feature):
         """Le Device Management a coupé l'assistant de cette application depuis
-        l'ouverture de la palette : la demande ne part pas. Le message prend la
-        ligne d'état à la jauge d'une analyse en cours et y reste après elle."""
+        l'ouverture de la palette : la demande ne part pas."""
+        # Une analyse en cours perd la ligne d'état : sa jauge couvrirait le
+        # message, et sa fin le remplacerait. Jauge neuve plutôt que None :
+        # « Arrêter » peut encore écrire dans celle d'un run refusé en route.
         self._stop_pulse()
-        self._show_bilan(_t("msg.feature_disabled"), "warning")
+        self._progress = RunProgress()
+        self.set_status(_t("msg.feature_disabled"), tone="warning")
         self.shell.telemetry("FeatureDisabled",
                              {"action": "AssistantRun", "feature": feature})
 

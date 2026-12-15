@@ -2581,6 +2581,24 @@ def test_the_refusal_stays_readable_while_the_document_is_being_analysed(
     assert [during, palette._models["status"].Label] == [SWITCHED_OFF, SWITCHED_OFF]
 
 
+def test_the_analysis_that_follows_a_refusal_ends_on_an_idle_status(
+        palette_module, monkeypatch):
+    """Refusée dans Calc, la demande ne laisse pas son message à Writer, où
+    l'analyse du document vient d'aboutir."""
+    palette = build_palette(palette_module)
+    palette.shell.feature_enabled.side_effect = lambda name: name != "calc_assistant"
+    palette._current_context = lambda: SimpleNamespace(app="calc")
+    palette._models["prompt"].Text = "résume"
+    palette._start_run()
+    assert palette._models["status"].Label == SWITCHED_OFF
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition")))
+
+    assert started is True and "Une proposition" in palette._models["suggestions"].Text
+    assert palette._models["status"].Label == _t("palette.ready")
+
+
 def test_a_cut_received_while_the_request_waits_for_the_configuration_stops_it(
         palette_module):
     """La réponse /config que la demande attend coupe l'assistant : rien ne
