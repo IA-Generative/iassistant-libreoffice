@@ -158,7 +158,8 @@ def test_lo06_fetch_v2_no_update_directive():
 
 
 def test_a_legacy_response_without_schema_version_schedules_no_update():
-    job = _dm_job({"config": {"telemetryEnabled": False}, "update_url": "http://old"})
+    job = _dm_job({"config": {"telemetryEnabled": False}, "update_url": "http://old",
+                   "update": make_update_directive()})
 
     job._fetch_config(force=True)
 
@@ -226,6 +227,22 @@ def test_the_block_served_last_replaces_the_remembered_one_after_a_restart(
 
     assert _open_assistant(new_job, network, _CalcDocument()) == []
     assert palette_module._open_palette[0] is not None
+
+
+def test_a_flag_received_in_this_process_wins_over_a_snapshot_that_disagrees(
+        tmp_path, network, palette_module):
+    """Le flag reçu depuis le démarrage fait foi, même quand l'instantané sur
+    disque dit l'inverse et qu'aucune réponse ne peut le remettre à jour."""
+    new_job = _device(tmp_path, network, CALC_OFF, urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+    network.settle()
+    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.SNAPSHOT_FILE)
+    local_config.write_json_atomic(
+        path, {**local_config.read_json(path), "features": {"calc_assistant": True}})
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
 
 
 def test_what_was_switched_off_stays_off_after_a_restart_without_network(

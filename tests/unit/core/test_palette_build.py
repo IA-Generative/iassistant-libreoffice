@@ -2597,12 +2597,23 @@ def test_a_cut_received_while_the_request_waits_for_the_configuration_stops_it(
     assert palette._models["prompt"].Text == "résume"
 
 
+def _writer_with_a_selection(palette):
+    """Document Writer dont la sélection porte une phrase : les suggestions
+    statiques ont alors de quoi s'afficher."""
+    from tests.stubs.fake_docs import FakeWriterDoc
+    desktop = MagicMock()
+    desktop.getCurrentComponent.return_value = FakeWriterDoc(selection_text="Un texte.")
+    palette.uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = desktop
+
+
 def test_a_switched_off_document_analysis_asks_nothing_and_says_nothing(
         palette_module, monkeypatch):
     """La palette garde ses suggestions statiques : aucune demande d'analyse,
     aucun message."""
     palette = build_palette(palette_module)
+    _writer_with_a_selection(palette)
     palette.shell.feature_enabled.side_effect = lambda name: name != "document_analysis"
+    palette.select_tab("suggestions")
     suggestions, status = palette._models["suggestions"].Text, palette._models["status"].Label
     budgets = []
 
@@ -2610,8 +2621,10 @@ def test_a_switched_off_document_analysis_asks_nothing_and_says_nothing(
                        _client(_Reponse(text="- Une proposition"), budgets=budgets))
 
     assert started is False and budgets == []
+    assert _t("suggestion.w_spellcheck") in suggestions
     assert palette._models["suggestions"].Text == suggestions
     assert palette._models["status"].Label == status
+    palette.shell.urlopen.assert_not_called()
 
 
 def test_the_analysis_of_a_writer_document_follows_the_writer_assistant(
@@ -2633,8 +2646,10 @@ def test_a_cut_received_while_the_analysis_waits_for_the_configuration_stops_it(
         palette_module, monkeypatch, cut_flag):
     """La réponse /config que l'analyse attend coupe la fonction qu'elle suit
     (l'analyse, ou l'assistant de Writer dont elle envoie le texte) : aucune
-    demande ne part, les suggestions statiques restent."""
+    demande ne part, les suggestions statiques restent affichées."""
     palette = build_palette(palette_module)
+    _writer_with_a_selection(palette)
+    palette.select_tab("suggestions")
     cut = set()
     palette.shell.feature_enabled.side_effect = lambda name: name not in cut
     palette.shell.wait_for_config.side_effect = lambda _purpose: cut.add(cut_flag)
@@ -2645,7 +2660,9 @@ def test_a_cut_received_while_the_analysis_waits_for_the_configuration_stops_it(
                        _client(_Reponse(text="- Une proposition"), budgets=budgets))
 
     assert started is True and budgets == []
+    assert _t("suggestion.w_spellcheck") in suggestions
     assert palette._models["suggestions"].Text == suggestions
+    assert palette._models["status"].Label == _t("palette.ready")
 
 
 def test_a_chip_sent_to_a_switched_off_assistant_is_refused_like_a_free_prompt(
