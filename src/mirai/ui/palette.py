@@ -1877,8 +1877,10 @@ class AssistantPalette:
 
     def _refuse_switched_off(self, feature):
         """Le Device Management a coupé l'assistant de cette application depuis
-        l'ouverture de la palette : la demande ne part pas."""
-        self.set_status(_t("msg.feature_disabled"), tone="warning")
+        l'ouverture de la palette : la demande ne part pas. Le message prend la
+        ligne d'état à la jauge d'une analyse en cours et y reste après elle."""
+        self._stop_pulse()
+        self._show_bilan(_t("msg.feature_disabled"), "warning")
         if self._last_refusal != feature:
             self._last_refusal = feature
             self.shell.telemetry("FeatureDisabled",
@@ -1953,7 +1955,6 @@ class AssistantPalette:
             self.shell.wait_for_config("run")
             # La réponse attendue a pu couper l'assistant.
             if not self.shell.feature_enabled(f"{ctx.app}_assistant"):
-                self._stop_pulse()
                 self._refuse_switched_off(f"{ctx.app}_assistant")
                 summary = {"ok": False, "reason": "feature_disabled"}
                 return

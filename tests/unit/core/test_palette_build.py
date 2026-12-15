@@ -2544,6 +2544,40 @@ def test_a_hammered_request_on_a_switched_off_assistant_is_reported_once(palette
     assert len(palette.shell.telemetry_events) == 1
 
 
+def test_the_refusal_stays_readable_while_the_document_is_being_analysed(
+        palette_module, monkeypatch):
+    """La jauge de l'analyse occupe la ligne d'état : le refus prend sa place et
+    y reste, pendant l'analyse comme après."""
+    monkeypatch.setattr(palette_module, "PULSE_INTERVAL_S", 0.01)
+    asked, answered = threading.Event(), threading.Event()
+
+    class _SlowClient:
+        def __init__(self, _shell, max_tokens=None):
+            pass
+
+        def step(self, _messages, progress=None):
+            asked.set()
+            answered.wait(5)
+            return _Reponse(text="- Une proposition")
+
+    monkeypatch.setattr(palette_module, "LLMClient", _SlowClient)
+    palette = build_palette(palette_module)
+    monkeypatch.setattr(palette, "_document_text", lambda: "Un texte. " * 60)
+    palette._current_context = lambda: SimpleNamespace(app="writer")
+    palette._models["prompt"].Text = "résume"
+    assert palette.start_document_analysis() is True and asked.wait(5)
+
+    palette.shell.feature_enabled.side_effect = lambda name: name != "writer_assistant"
+    palette._start_run()
+    time.sleep(0.1)
+    during = palette._models["status"].Label
+    analysis = next(t for t in threading.enumerate() if t.name == "mirai-doc-analysis")
+    answered.set()
+    analysis.join(5)
+
+    assert [during, palette._models["status"].Label] == [SWITCHED_OFF, SWITCHED_OFF]
+
+
 def test_a_cut_received_while_the_request_waits_for_the_configuration_stops_it(
         palette_module):
     """La réponse /config que la demande attend coupe l'assistant : rien ne
