@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from types import SimpleNamespace
 
 
@@ -213,6 +214,14 @@ class FakeEloignementShell:
         self.session = "connected"     # état de la session SSO de l'agent
         self.sign_in_answer = "jeton"   # ce que rend une connexion proposée
         self.sign_ins = 0
+        self.renewal_answer = "jeton"   # ce que rend un renouvellement
+        self.renewals = []              # thread de chaque renouvellement
+
+    def renew_session(self):
+        self.renewals.append(threading.current_thread().name)
+        if self.renewal_answer:
+            self.session = "connected"
+        return self.renewal_answer
 
     def session_state(self):
         return self.session

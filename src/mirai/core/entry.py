@@ -127,10 +127,24 @@ def open_palette(job, model):
         return None
 
 
+def eloignement_switch(shell):
+    """Vrai si Éloignement est allumé, sans attendre le Device Management.
+
+    Le MainJob d'une action vient d'être créé : tant que sa configuration
+    n'est pas arrivée, il ne sait rien. Le processus, lui, tient la réponse
+    du DM depuis le démarrage : c'est elle qui a posé le menu que l'agent
+    vient d'utiliser."""
+    state = shell.feature_state("eloignement")
+    if state is None:
+        from ..ui.eloignement import known_switch
+        state = known_switch()
+    return state is True
+
+
 def open_eloignement(job, model, action="Eloignement"):
     """Commandes « Éloignement… » (barre d'outils, menu Éloignement)."""
     shell = MainJobShell(job)
-    if not shell.feature_enabled("eloignement"):
+    if not eloignement_switch(shell):
         shell.log("[eloignement] commande ignorée : interrupteur éteint")
         return None
     try:

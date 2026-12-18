@@ -7,6 +7,7 @@ import pytest
 from src.mirai.core import entry
 from src.mirai.core.shell_facade import build_tools_request, feature_from
 from src.mirai.ui import eloignement as ui
+from tests.stubs.fake_eloignement import FakeEloignementShell
 
 
 @pytest.mark.parametrize("features,config,expected", [
@@ -82,6 +83,36 @@ def test_switch_off_means_no_effect_at_document_load():
 def test_command_with_switch_off_does_nothing():
     job = SimpleNamespace(get_config=lambda key, default=None: default, _log=lambda _m: None)
     assert entry.open_eloignement(job, None) is None
+
+
+def _unaware_job():
+    """Le MainJob d'une action, avant que sa configuration soit arrivée."""
+    return SimpleNamespace(get_config=lambda key, default=None: default,
+                           _features_cache={}, _log=lambda _m: None)
+
+
+@pytest.mark.parametrize("known, opens", [(True, True), (False, False), (None, False)])
+def test_a_command_follows_the_switch_the_process_already_knows(monkeypatch, known, opens):
+    """L'action n'attend pas le Device Management : la session du processus
+    sait déjà si Éloignement est allumé."""
+    opened = []
+    monkeypatch.setattr(ui, "known_switch", lambda: known)
+    monkeypatch.setattr(ui, "open_eloignement",
+                        lambda _shell, _model, action: opened.append(action))
+    entry.open_eloignement(_unaware_job(), None)
+    assert opened == (["Eloignement"] if opens else [])
+
+
+def test_the_process_knows_the_switch_from_the_shell_that_watches_documents(monkeypatch):
+    """Sans écoute des documents, le processus ne sait rien ; ensuite il lit
+    ce que lit le menu, y compris après une bascule à chaud."""
+    monkeypatch.setattr(ui, "_watching", [None])
+    assert ui.known_switch() is None
+    shell = FakeEloignementShell()
+    ui._watching[0] = SimpleNamespace(shell=shell)
+    assert ui.known_switch() is True
+    shell.enabled = False
+    assert ui.known_switch() is False
 
 
 DOSSIER = {
