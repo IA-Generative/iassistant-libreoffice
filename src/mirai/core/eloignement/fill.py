@@ -2,8 +2,8 @@
 
 Éloignement reste la seule source des balises et de leurs valeurs : ce module
 ne connaît aucune balise par son nom. Il lit celles que le document contient
-(champs « espace réservé » des modèles Relatorio, ou texte `<prefixe.feuille>`
-resté visible) et y écrit les valeurs reçues.
+(champs « espace réservé » des modèles Relatorio, ou texte `<balise>` resté
+visible) et y écrit les valeurs reçues.
 
 Une valeur reçue est une DONNÉE : elle est insérée comme texte brut, jamais
 comme champ, macro ou lien. Un signet entoure chaque valeur insérée ; son nom
@@ -26,9 +26,11 @@ MARK_PREFIX = "MirAI.balise|"
 SERVER_MARK_PREFIX = "balise:"
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$")
-# Texte resté visible : seulement les balises à espace de noms (`a.b`), pour
-# ne pas prendre `<br>` ou `<x>` pour une balise.
-LITERAL_PATTERN = r"<[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+>"
+# Texte resté visible : un identifiant entre chevrons, avec ou sans point, en
+# minuscules ou en majuscules (`<etranger.nom>`, `<delai_depart_volontaire>`,
+# `<DATE_ENTREE_EN_FRANCE>`). Ni espace ni ponctuation : `a < b > c` ou
+# `<a b>` ne sont pas des balises. `balise_name` écarte ensuite `<a.>`.
+LITERAL_PATTERN = r"<[A-Za-z_][A-Za-z0-9_.]*>"
 _JUMP_EDIT = "com.sun.star.text.TextField.JumpEdit"
 
 
@@ -192,6 +194,29 @@ def placeholder_names(placeholders):
     return names
 
 
+def _find_literal(model, name):
+    """Première occurrence du texte `<name>`, tel quel, ou None."""
+    try:
+        descriptor = model.createSearchDescriptor()
+        descriptor.SearchString = f"<{name}>"
+        descriptor.SearchCaseSensitive = True
+        return model.findFirst(descriptor)
+    except Exception:
+        return None
+
+
+def remaining(model, reported=()):
+    """Balises encore à compléter : celles que le document montre, dans
+    l'ordre du document, puis celles qu'Éloignement a signalées (`reported`)
+    et dont le texte `<balise>` est encore là, quelle que soit leur forme.
+    Une balise signalée que l'agent a remplie n'y est plus."""
+    names = placeholder_names(find_placeholders(model))
+    for name in reported:
+        if name not in names and _find_literal(model, name) is not None:
+            names.append(name)
+    return names
+
+
 def read_marks(model):
     marks = []
     try:
@@ -321,6 +346,14 @@ def go_to(model, balise):
             return True
         except Exception:
             return False
+    try:
+        # Balise signalée par Éloignement, hors du motif des identifiants.
+        found = _find_literal(model, balise)
+        if found is not None:
+            model.getCurrentController().select(found)
+            return True
+    except Exception:
+        pass
     return False
 
 

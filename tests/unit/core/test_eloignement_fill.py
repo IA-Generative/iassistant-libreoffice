@@ -1,10 +1,12 @@
 """Balises : valeurs insérées comme données, actualisation sans écraser la main de l'agent."""
 
+import re
 from unittest.mock import MagicMock
 
 import pytest
 
 from src.mirai.core.eloignement import fill
+from tests.stubs.fake_eloignement import FakeWriterDoc
 
 
 @pytest.mark.parametrize("raw,name", [
@@ -111,3 +113,59 @@ def test_fill_inserts_values_as_text_and_creates_only_bookmarks():
     assert text.removeTextContent.call_count == 2           # les deux champs remplis
     doc.getUndoManager.return_value.enterUndoContext.assert_called_once_with(fill.UNDO_LABEL)
     doc.getUndoManager.return_value.leaveUndoContext.assert_called_once()
+
+
+# -- « À compléter » : ce que le document montre encore ---------------------------
+
+@pytest.mark.parametrize("text,found", [
+    ("Nom : <etranger.nom>", ["<etranger.nom>"]),
+    ("Délai : <delai_depart_volontaire>.", ["<delai_depart_volontaire>"]),
+    ("Entrée le <DATE_ENTREE_EN_FRANCE>", ["<DATE_ENTREE_EN_FRANCE>"]),
+    ("si a < b > c alors", []),
+    ("<a b>, <12>, <x-y>, <délai>, <>, <.a>", []),
+    ("revenus <1 000 euros> par mois", []),
+])
+def test_the_text_pattern_takes_identifiers_between_angle_brackets_only(text, found):
+    assert [m.group(0) for m in re.finditer(fill.LITERAL_PATTERN, text)] == found
+
+
+def test_balises_without_a_dot_or_in_capitals_are_seen_as_text_and_as_fields():
+    doc = FakeWriterDoc(
+        text="<etranger.nom> <delai_depart_volontaire> <DATE_ENTREE_EN_FRANCE> a < b > c <a.>",
+        fields=["<tribunal_administratif>", "<DELEGATION.SIGNATURE>", "saisir un texte libre"])
+    found = fill.find_placeholders(doc)
+    assert [(p.name, p.kind) for p in found] == [
+        ("tribunal_administratif", "champ"), ("DELEGATION.SIGNATURE", "champ"),
+        ("etranger.nom", "texte"), ("delai_depart_volontaire", "texte"),
+        ("DATE_ENTREE_EN_FRANCE", "texte")]
+
+
+def test_a_balise_reported_by_eloignement_stays_listed_while_it_is_in_the_document():
+    reported = ["delai_depart_volontaire", "DATE_ENTREE_EN_FRANCE", "délai-recours",
+                "etranger.alias"]
+    doc = FakeWriterDoc(text="Délai <delai_depart_volontaire>, entrée <DATE_ENTREE_EN_FRANCE>, "
+                             "recours <délai-recours>, nom <etranger.nom>.")
+    # « etranger.alias » n'est pas dans le document ; « etranger.nom » n'a été vu que sur place.
+    assert fill.remaining(doc, reported) == [
+        "delai_depart_volontaire", "DATE_ENTREE_EN_FRANCE", "etranger.nom", "délai-recours"]
+
+    doc.text = doc.text.replace("<delai_depart_volontaire>", "30 jours")   # rempli par l'agent
+    doc.text = doc.text.replace("<délai-recours>", "48 heures")
+    assert fill.remaining(doc, reported) == ["DATE_ENTREE_EN_FRANCE", "etranger.nom"]
+
+    doc.text = doc.text.replace("30 jours", "<delai_depart_volontaire>")   # Ctrl+Z
+    assert "delai_depart_volontaire" in fill.remaining(doc, reported)
+
+
+def test_nothing_reported_and_nothing_in_the_document_means_nothing_to_complete():
+    assert fill.remaining(FakeWriterDoc(text="Acte complet."), ["etranger.alias"]) == []
+    assert fill.remaining(FakeWriterDoc(text="Acte complet.")) == []
+
+
+def test_go_to_selects_a_balise_without_a_dot():
+    doc = FakeWriterDoc(text="Délai <delai_depart_volontaire>, recours <délai-recours>.")
+    assert fill.go_to(doc, "delai_depart_volontaire") is True
+    assert fill.go_to(doc, "délai-recours") is True          # signalée, hors du motif
+    assert [r.getString() for r in doc.selected] == ["<delai_depart_volontaire>",
+                                                     "<délai-recours>"]
+    assert fill.go_to(doc, "etranger.alias") is False

@@ -28,6 +28,8 @@ class ShellRuntime:
         # Le SSO fait tourner le jeton de renouvellement : un seul échange à la
         # fois (shell/token_refresh.py).
         self.token_refresh_lock = threading.Lock()
+        # Fil qui garde la session SSO en vie : un seul par processus.
+        self.session_keepalive_started = False
         # Bases DM (normalisées) qui n'ont répondu à aucune récupération de config
         # dans ce processus : essayées en dernier et ignorées par la passation,
         # sinon chaque récupération paierait leur délai ; une base redevient saine

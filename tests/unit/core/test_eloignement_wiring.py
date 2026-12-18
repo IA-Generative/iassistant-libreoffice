@@ -128,6 +128,31 @@ def test_a_hand_edited_passage_is_shown_but_never_offered_for_replacement():
     assert "non remplacé" in line and "« J »" not in line   # l'étendue retouchée n'est pas sûre
 
 
+def test_a_value_empty_at_generation_is_reported_with_its_own_wording():
+    appeared = {"balise": "etranger.accord_sexe", "bookmark": "", "current": "", "new": "e",
+                "modified_by_hand": True}
+    line = ui.change_line(appeared, {"etranger.accord_sexe": "Accord"})
+    assert line == "Accord : vide à la génération, à reporter à la main (dossier : « e »)"
+    in_place = {**appeared, "balise": "etranger.civilite", "new": "Madame",
+                "modified_by_hand": False}
+    assert ui.change_line(in_place, {}) == "etranger.civilite : (vide) → « Madame »"
+    emptied_by_hand = {**appeared, "bookmark": "m3"}
+    assert "modifié à la main" in ui.change_line(emptied_by_hand, {})
+
+
+@pytest.mark.parametrize("current,new,line", [
+    ("e", "", "Accord : valeur trop courte pour être remplacée sans risque, à reporter à la "
+              "main (« e » → (vide))"),
+    ("M", "Mme", "Accord : valeur trop courte pour être remplacée sans risque, à reporter à la "
+                 "main (« M » → « Mme »)"),
+    ("", "e", "Accord : vide à la génération, à reporter à la main (dossier : « e »)"),
+])
+def test_a_very_short_value_is_reported_for_the_agent_to_carry_over(current, new, line):
+    change = {"balise": "etranger.accord_sexe", "bookmark": "", "current": current, "new": new,
+              "modified_by_hand": True}
+    assert ui.change_line(change, {"etranger.accord_sexe": "Accord"}) == line
+
+
 def test_the_panel_says_that_ctrl_s_saves_into_the_dossier():
     assert ui.save_hint("13") == "Ctrl+S enregistre dans le dossier n° 13 d'Éloignement."
 

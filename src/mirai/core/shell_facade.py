@@ -44,6 +44,23 @@ def feature_from(features, name, config_value):
     return config_value is True or str(config_value).strip().lower() in ("1", "true", "yes", "on")
 
 
+SESSION_CONNECTED = "connected"
+SESSION_RENEWABLE = "renewable"
+SESSION_SIGNED_OUT = "signed_out"
+
+
+def session_state(read, is_expired):
+    """État de la session SSO de l'agent, sans réseau : jeton d'accès valide
+    (connectée), jeton de renouvellement seul (renouvelable), ni l'un ni
+    l'autre (déconnectée). `read(clé)` lit la configuration."""
+    access = str(read("access_token") or "").strip()
+    if access and not is_expired(access):
+        return SESSION_CONNECTED
+    if str(read("refresh_token") or "").strip():
+        return SESSION_RENEWABLE
+    return SESSION_SIGNED_OUT
+
+
 def build_tools_request(endpoint, method, path, body, headers, relay_headers, token):
     """Requête vers le relais d'outils du DM (https, sauf poste local)."""
     endpoint = str(endpoint or "").strip().rstrip("/")
@@ -138,6 +155,20 @@ class MainJobShell:
     def feature_enabled(self, name):
         """Éteint par défaut, y compris tant que le DM n'a pas répondu."""
         return self.feature_state(name) is True
+
+    def session_state(self):
+        """État de la session SSO de l'agent (`session_state`), sans réseau."""
+        return session_state(lambda key: self._job._get_config_from_file(key, ""),
+                             self._job._token_is_expired)
+
+    def sign_in(self):
+        """Geste de l'agent : renouvelle la session, et si elle est perdue,
+        propose la connexion dans le navigateur, une fois (anti-rebond de la
+        coquille). Rend le jeton d'accès, ou "". Thread principal seulement :
+        la connexion ouvre des boîtes de dialogue. Le client SSO vient du
+        dernier instantané du DM, sans réseau."""
+        config_data = self._job._local_config().snapshot().get("config_data") or {}
+        return self._job._ensure_access_token(config_data, interactive=True) or ""
 
     def tools_request(self, method, path, body=None, headers=None, timeout=20):
         """Appel au relais d'outils du DM : `{toolsEndpoint}/<path>`.

@@ -28,14 +28,19 @@ ce point (audience vérifiée par le DM).
 ### 1. Interrupteur éteint : aucun effet
 
 1. Interrupteur éteint, ouvrez Writer et la palette (Ctrl+Alt+Espace).
-2. **Attendu** : pas de chip « 🏛️ Éloignement », pas de barre « MIrAI — Éloignement ».
+2. **Attendu** : pas de chip « 🏛️ Éloignement », pas de barre « MIrAI — Éloignement »,
+   pas de menu « Éloignement ».
 3. Enregistrez un document quelconque (Ctrl+S). **Attendu** : rien ne change.
 
 ### 2. Allumer, découvrir
 
 1. Allumez l'interrupteur pour la cohorte, relancez LibreOffice.
 2. Ouvrez un document Writer. **Attendu** : la barre « MIrAI — Éloignement »
-   apparaît (bouton « Éloignement ») ; la palette montre la chip.
+   apparaît (bouton « Éloignement ») ; la palette montre la chip ; le menu
+   « Éloignement » apparaît à côté de « 🤖 MIrAI » (au plus quelques secondes
+   après l'ouverture, le temps que le DM réponde), avec « Nouvel acte… »,
+   « Remplir depuis un dossier » et « Session MirAI / Se reconnecter… ».
+3. Ouvrez une seconde fenêtre (Ctrl+N). **Attendu** : elle a aussi le menu.
 
 ### 3. Nouvel acte (parcours A)
 
@@ -59,6 +64,12 @@ ce point (audience vérifiée par le DM).
    « Version : 1 », et la liste « À compléter » des balises restées vides.
 8. Cliquez une balise de la liste. **Attendu** : elle est sélectionnée dans
    le document.
+   La liste suit le document : une balise y figure tant que son texte
+   `<balise>` (ou son champ) est dans l'acte, corps, en-tête ou pied de page,
+   avec ou sans point, en minuscules ou en majuscules
+   (`<delai_depart_volontaire>`, `<DATE_ENTREE_EN_FRANCE>`). Remplacez-en une
+   par sa valeur, rouvrez le volet : elle a quitté la liste, les autres y sont
+   toujours. Ctrl+Z la fait revenir.
 9. Fichier > Propriétés > Propriétés personnalisées. **Attendu** :
    `MirAI.Eloignement.Dossier`, `.Modele`, `.Document`, `.Version`. Rien dans
    le texte.
@@ -98,6 +109,26 @@ dossier ne permet pas), le message en donne la raison.
 2. Fermez LibreOffice, rétablissez le réseau, rouvrez l'acte (Fichier >
    Documents récents). **Attendu** : le volet revient, l'envoi repart seul
    (au plus tard 30 s après) : « Enregistré dans le dossier n° … ».
+
+### 5 bis. Session MirAI expirée
+
+1. Simulez une session perdue : LibreOffice fermé, retirez le jeton de
+   renouvellement du coffre du système (macOS : trousseau, service
+   `MIrAI-LibreOffice`, compte `refresh_token` ; Windows : gestionnaire
+   d'identifiants, `MIrAI-LibreOffice/refresh_token`), puis relancez.
+   L'assistant reste utilisable : c'est le cas qui passait inaperçu.
+2. Éloignement ▸ Session MirAI / Se reconnecter…. **Attendu** : « Session
+   MirAI expirée : reconnectez-vous… Se reconnecter maintenant ? ».
+3. Répondez Oui, puis acceptez « Connexion MIrAI requise » et connectez-vous
+   dans le navigateur. **Attendu** : dans `mirai.log`, « Keycloak refresh token
+   type: Offline » et « [eloignement] reconnexion sur geste : réussie » ;
+   Éloignement ▸ Nouvel acte… charge le catalogue.
+4. Sur un acte lié, sans session : le volet affiche « Session MirAI expirée »
+   et le bouton « Se reconnecter » ; un Ctrl+S met l'acte en file et propose
+   la connexion.
+5. Session longue : connecté, fermez LibreOffice et laissez le poste en veille
+   plus de 15 minutes, puis rouvrez. **Attendu** : « Nouvel acte… » marche sans
+   redemander la connexion.
 
 ### 6. Conflit de version
 
@@ -155,6 +186,17 @@ dossier ne permet pas), le message en donne la raison.
    prénom changé dans le dossier, lieu de naissance retouché dans Writer.
    **Attendu** : le prénom est proposé ; le lieu de naissance est listé
    « modifié à la main, non remplacé » et reste tel quel.
+6. Sur un acte généré alors qu'une valeur manquait au dossier, renseignez-la
+   dans Éloignement puis « Actualiser depuis le dossier ». **Attendu** : si la
+   balise est restée en texte dans l'acte, « (vide) → « valeur » » est
+   proposé et l'écrit à sa place ; sinon (un accord, une balise en champ) la
+   ligne dit « vide à la génération, à reporter à la main » et rien n'est
+   écrit.
+7. Une valeur de moins de 3 caractères (accord « e », civilité « M ») n'est
+   jamais cherchée dans le texte ordinaire. **Attendu** : la ligne dit
+   « valeur trop courte pour être remplacée sans risque, à reporter à la
+   main (« M » → « Mme ») », elle n'est pas cochable et rien n'est écrit ; seule
+   une balise `<nom>` restée dans l'acte reçoit une valeur courte.
 
 ### 11. Données et traces
 

@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 
+from ..shell_facade import SESSION_CONNECTED, SESSION_RENEWABLE, SESSION_SIGNED_OUT
 from ..ui_thread import MainThreadDispatcher
 from . import api
 from . import link as link_mod
@@ -42,8 +43,14 @@ MAX_SLEEP_S = 600
 
 DISABLED = "Éloignement est désactivé sur ce poste."
 NOT_OFFERED = "Éloignement n'est pas proposé par le device management de ce poste."
-NOT_SIGNED_IN = ("Session MirAI indisponible : reconnectez-vous depuis le menu « 🤖 MIrAI », "
-                 "puis recommencez.")
+NOT_SIGNED_IN = ("Session MirAI expirée : reconnectez-vous (« Se reconnecter », dans le menu "
+                 "« Éloignement » ou le volet du document), puis recommencez.")
+SESSION_TEXT = {
+    SESSION_CONNECTED: ("Session MirAI : connectée", "success"),
+    SESSION_RENEWABLE: ("Session MirAI : connectée", "success"),
+    SESSION_SIGNED_OUT: ("Session MirAI expirée : reconnectez-vous pour envoyer "
+                         "et lire les dossiers.", "error"),
+}
 UNREACHABLE = "Device management injoignable pour le moment : réessayez dans un instant."
 
 _session = [None]
@@ -60,6 +67,11 @@ def get_session(shell):
 
 def reset_for_tests():
     _session[0] = None
+
+
+def session_lost(text):
+    """Vrai si un message d'erreur dit que la session MirAI est perdue."""
+    return api.SESSION_LOST.lower() in str(text or "").lower()
 
 
 # -- fichiers -----------------------------------------------------------------------
@@ -166,7 +178,8 @@ class Session:
         root = os.path.join(shell.data_dir(), "eloignement")
         self.root = root
         self.workdir = os.path.join(root, "actes")
-        self.client = api.Client(shell.tools_request)
+        self._api = api.Client(shell.tools_request)
+        self.prefecture = read_prefecture(root)
         self.outbox = outbox_mod.Outbox(root)
         self.known = KnownLinks(root)
         self.dispatcher = MainThreadDispatcher(shell.uno_ctx, log=shell.log)
@@ -179,6 +192,33 @@ class Session:
 
     def log(self, message):
         self.shell.log(message)
+
+    # -- préfecture de l'agent ----------------------------------------------------
+
+    @property
+    def client(self):
+        """Client au nom de la préfecture choisie (aucune : celle de l'agent)."""
+        return self._api.within(self.prefecture)
+
+    def client_for(self, prefecture):
+        """Client d'un document lié : la préfecture de son dossier prime."""
+        return self._api.within(prefecture) if prefecture else self.client
+
+    def prefectures(self):
+        """Préfectures proposées à l'agent, et la retenue. Réseau : thread de travail.
+
+        Un choix gardé qui n'est plus accordé (rattachement retiré) est oublié."""
+        offer = self._api.within("").prefectures()
+        names = offer["prefectures"]
+        if self.prefecture and names and self.prefecture not in names:
+            self.choose_prefecture("")
+        offer["choisie"] = self.prefecture or offer["courante"]
+        return offer
+
+    def choose_prefecture(self, prefecture):
+        self.prefecture = str(prefecture or "").strip()
+        write_prefecture(self.root, self.prefecture)
+        self.log(f"[eloignement] préfecture choisie : {self.prefecture or 'par défaut'}")
 
     # -- activation -------------------------------------------------------------
 
@@ -218,6 +258,39 @@ class Session:
         if not announced:
             raise api.EloignementError(status, NOT_OFFERED)
         self._discovery = (time.time(), True)
+
+    # -- session de l'agent -------------------------------------------------------------
+
+    def sign_in_state(self):
+        """État de la session SSO de l'agent, sans réseau ; illisible = connectée,
+        pour ne jamais crier à la déconnexion sur une absence d'information."""
+        try:
+            return self.shell.session_state()
+        except Exception:
+            return SESSION_CONNECTED
+
+    def session_line(self, model=None):
+        """(texte, ton, reconnexion proposée) pour le volet. Une session
+        renouvelable est perdue aussi quand un envoi l'a constaté."""
+        state = self.sign_in_state()
+        entry = None
+        if model is not None:
+            doc = self._docs.get(id(model))
+            entry = self.outbox.get(doc.key) if doc is not None and doc.key else None
+        if state != SESSION_SIGNED_OUT and entry is not None and session_lost(entry.message):
+            state = SESSION_SIGNED_OUT
+        text, tone = SESSION_TEXT.get(state, SESSION_TEXT[SESSION_SIGNED_OUT])
+        return text, tone, state == SESSION_SIGNED_OUT
+
+    def sign_in(self):
+        """Geste de l'agent : renouvelle ou propose la connexion (thread
+        principal), puis relance la file d'envoi. Rend vrai si connecté."""
+        ok = bool(self.shell.sign_in())
+        self.log(f"[eloignement] reconnexion sur geste : {'réussie' if ok else 'non aboutie'}")
+        if ok:
+            self._discovery = (0.0, False)
+            self.kick()
+        return ok
 
     def require(self):
         """Lève une EloignementError lisible si la fonction n'est pas utilisable."""
@@ -303,11 +376,19 @@ class Session:
                 return None
             self.known.add(link.dossier, key)
         entry = self.outbox.put(key, link.dossier, link.document, link.version,
-                                os.path.basename(path), path, modele=link.modele)
+                                os.path.basename(path), path, modele=link.modele,
+                                prefecture=link.prefecture)
         if not self.enabled():
             self.set_status(model, "En attente d'envoi : " + DISABLED, "warning")
             return entry
         self.set_status(model, "En attente d'envoi…", "warning")
+        if self.sign_in_state() == SESSION_SIGNED_OUT:
+            # Ctrl+S est un geste de l'agent : c'est le moment de proposer la
+            # connexion, l'envoi part ensuite de la file.
+            offer = getattr(self.ui, "offer_sign_in", None)
+            if offer is not None:
+                offer(model)
+                return entry
         self.kick()
         return entry
 
@@ -451,7 +532,7 @@ class Session:
         version = entry.server_version if entry else ""
         if not version:
             try:
-                for acte in self.client.actes(dossier):
+                for acte in self.client_for(entry.prefecture if entry else "").actes(dossier):
                     if str(acte.get("acte_id") or acte.get("id")) == str(document):
                         version = str(acte.get("version") or "")
                         break
@@ -460,9 +541,9 @@ class Session:
         self.outbox.keep_mine(key, version)
         self.kick()
 
-    def download_act(self, dossier, document, nom, suffix=""):
+    def download_act(self, dossier, document, nom, suffix="", prefecture=""):
         """Télécharge l'acte dans le dossier de travail. Rend (chemin, version)."""
-        data, version = self.client.contenu(dossier, document)
+        data, version = self.client_for(prefecture).contenu(dossier, document)
         name = safe_filename(nom or f"acte-{document}")
         if suffix:
             stem, ext = os.path.splitext(name)
@@ -504,3 +585,24 @@ class Session:
         if self.ui is not None:
             self.ui.show_panel(model)
         return model
+
+
+PREFECTURE_FILE = "prefecture.json"
+
+
+def read_prefecture(root):
+    """Préfecture choisie par l'agent, gardée d'une session à l'autre ("" : aucune)."""
+    try:
+        with open(os.path.join(root, PREFECTURE_FILE), encoding="utf-8") as fh:
+            value = json.load(fh).get("prefecture")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return str(value or "").strip()
+
+
+def write_prefecture(root, prefecture):
+    try:
+        outbox_mod.atomic_write(os.path.join(root, PREFECTURE_FILE),
+                     json.dumps({"prefecture": prefecture}).encode("utf-8"))
+    except OSError:
+        pass
