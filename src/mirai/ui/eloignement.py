@@ -912,6 +912,11 @@ class Panel:
 
 # -- contrôleur -------------------------------------------------------------------------
 
+RENEWAL_FAILED = ("La session MirAI n'a pas pu être renouvelée : le service de connexion "
+                  "ne répond pas, ou il a refusé.\n\nOuvrir la connexion dans votre "
+                  "navigateur ? Sans réseau, mieux vaut réessayer plus tard.")
+
+
 class EloignementUI:
     """L'interface branchée sur la session (`session.ui`)."""
 
@@ -959,8 +964,11 @@ class EloignementUI:
         def renewed(ok, _error):
             self._renewing = False
             # Jeton refusé par le SSO : il a été effacé, reste le navigateur.
-            # Réseau en panne : le jeton est gardé, rien n'est ouvert.
-            if not ok and self.session.sign_in_state() == SESSION_SIGNED_OUT:
+            # Jeton gardé : le SSO n'a pas répondu, ou pas par un refus. Le
+            # navigateur reste possible, sur accord, pour ne laisser personne
+            # sans issue si le renouvellement échoue à chaque fois.
+            if not ok and (self.session.sign_in_state() == SESSION_SIGNED_OUT
+                           or ask(self.session, TITLE, RENEWAL_FAILED)):
                 ok = self.session.sign_in()
             finish(bool(ok))
 

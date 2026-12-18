@@ -134,10 +134,10 @@ def eloignement_switch(shell):
     n'est pas arrivée, il ne sait rien. Le processus, lui, tient la réponse
     du DM depuis le démarrage : c'est elle qui a posé le menu que l'agent
     vient d'utiliser."""
-    state = shell.feature_state("eloignement")
+    from ..ui.eloignement import known_switch
+    state = known_switch()
     if state is None:
-        from ..ui.eloignement import known_switch
-        state = known_switch()
+        state = shell.feature_state("eloignement")
     return state is True
 
 

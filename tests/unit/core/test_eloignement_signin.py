@@ -206,12 +206,17 @@ def test_impatient_clicks_start_a_single_renewal(env, monkeypatch):
     assert len(started) == 2
 
 
-def test_reconnecting_without_network_opens_no_browser(env, monkeypatch):
-    """Le renouvellement n'a pas abouti mais le jeton reste : l'agent n'a pas
-    à se reconnecter, le service est injoignable."""
+@pytest.mark.parametrize("agrees, sign_ins", [(False, 0), (True, 1)])
+def test_a_renewal_that_fails_with_its_token_kept_opens_the_browser_only_on_request(
+        env, monkeypatch, agrees, sign_ins):
+    """Le SSO n'a pas répondu, ou pas par un refus : l'agent décide, pour ne
+    jamais rester sans issue."""
+    asked = []
+    monkeypatch.setattr(ui, "ask", lambda _s, _title, text: asked.append(text) or agrees)
     shell, screen, doc = _reconnecting(env, monkeypatch, "renewable", "")
-    assert shell.sign_ins == 0
-    assert screen.refreshed == [doc] and screen.loaded == []
+    assert asked == [ui.RENEWAL_FAILED]
+    assert shell.sign_ins == sign_ins
+    assert screen.refreshed == [doc]
 
 
 def test_reconnecting_with_a_refused_token_opens_the_browser(env, monkeypatch):
