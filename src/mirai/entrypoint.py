@@ -6234,9 +6234,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         # it up to date). Only block when we have nothing cached at all.
         self._hydrate_config_cache()
 
-        # Wait for any in-progress config fetch to finish (e.g. from __init__)
-        # so the trigger has access to config/token for LLM calls
-        self._wait_for_config(action)
+        # Attend la configuration en vol, dont l'action tire son service d'IA.
+        # Éloignement n'attend pas : son interrupteur vient de la session du
+        # processus (core/entry.py) et son réseau part d'un fil de travail.
+        if not action.startswith("Eloignement"):
+            self._wait_for_config(action)
 
         # First-time enrollment: intercept before any action
         # Informational/navigation actions bypass enrollment check

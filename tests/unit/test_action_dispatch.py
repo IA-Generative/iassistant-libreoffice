@@ -7,6 +7,8 @@ se diagnostique pas.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.mirai.i18n import t
 from tests.stubs.uno_stubs import make_job
 
@@ -105,6 +107,24 @@ def test_an_action_no_route_serves_is_announced_and_traced():
     assert ("ActionUnhandled", "ExtendSelection") in [(s, a.get("action")) for s, a in spans]
     assert messages == [(t("msg.action_unavailable_title"),
                          t("msg.action_unavailable_body", action="ExtendSelection"))]
+
+
+@pytest.mark.parametrize("action, waits", [
+    ("Eloignement", False), ("EloignementNew&src=menu", False), ("TestModel", True)])
+def test_only_eloignement_starts_without_waiting_for_the_configuration(
+        monkeypatch, action, waits):
+    """Une commande Éloignement ne retient pas le thread principal le temps
+    que le Device Management réponde."""
+    job = make_job()
+    waited = []
+    job._wait_for_config = waited.append
+    job.runtime.enrollment_dismissed = True
+    job._handle_shell_action = lambda _action: True
+    monkeypatch.setattr("src.mirai.core.entry.open_eloignement", lambda *_a: None)
+
+    job.trigger(action)
+
+    assert bool(waited) is waits
 
 
 # ── Santé technique : les pannes muettes deviennent des spans ───────────

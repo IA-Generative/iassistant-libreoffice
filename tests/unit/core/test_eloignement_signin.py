@@ -1,6 +1,7 @@
 """Session MirAI dans Éloignement : état visible, « Se reconnecter », connexion
 proposée sur un geste de l'agent (jamais en fond), menu posé selon l'interrupteur."""
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -153,10 +154,99 @@ def test_a_session_error_offers_to_sign_in_and_others_do_not():
     assert sess.sign_ins == 1
 
 
-def test_a_refusal_with_a_valid_token_is_not_retried_forever():
-    sess = _ui_session(state="connected")
+@pytest.mark.parametrize("state", ["connected", "renewable"])
+def test_a_session_error_opens_nothing_while_a_token_remains(state):
+    """Jeton valide : le relais refuse pour une autre raison. Jeton à
+    renouveler : le fil de travail vient d'échouer à le faire. Dans les deux
+    cas, rien ne se joue sur le thread principal."""
+    sess = _ui_session(state=state)
     assert ui.offer_reconnect(sess, api.NO_SESSION) is False
     assert sess.sign_ins == 0
+
+
+def _reconnecting(env, monkeypatch, state, renewal):
+    """« Se reconnecter » sur un acte lié ; rend (shell, fils du travail de fond)."""
+    sess, shell, doc = env
+    shell.session, shell.renewal_answer = state, renewal
+    threads = []
+
+    def background(_session, work, done):
+        worker = threading.Thread(target=lambda: threads.append(work()), name="fond")
+        worker.start()
+        worker.join()
+        done(threads[-1], None)
+
+    monkeypatch.setattr(ui, "background", background)
+    screen = SimpleNamespace(session=sess, refreshed=[], loaded=[], _renewing=False)
+    screen.refresh = screen.refreshed.append
+    screen.load_context = screen.loaded.append
+    ui.EloignementUI.reconnect(screen, doc)
+    return shell, screen, doc
+
+
+def test_reconnecting_renews_the_session_off_the_main_thread(env, monkeypatch):
+    shell, screen, doc = _reconnecting(env, monkeypatch, "renewable", "jeton")
+    assert shell.renewals == ["fond"]
+    assert shell.sign_ins == 0
+    assert screen.refreshed == [doc] and screen.loaded == [doc]
+
+
+def test_impatient_clicks_start_a_single_renewal(env, monkeypatch):
+    sess, shell, doc = env
+    shell.session = "renewable"
+    started = []
+    monkeypatch.setattr(ui, "background", lambda _s, work, done: started.append(done))
+    screen = SimpleNamespace(session=sess, refresh=lambda _m: None,
+                             load_context=lambda _m: None, _renewing=False)
+    for _ in range(3):
+        ui.EloignementUI.reconnect(screen, doc)
+    assert len(started) == 1
+    started[0](True, None)
+    ui.EloignementUI.reconnect(screen, doc)
+    assert len(started) == 2
+
+
+@pytest.mark.parametrize("agrees, sign_ins", [(False, 0), (True, 1)])
+def test_a_renewal_that_fails_with_its_token_kept_opens_the_browser_only_on_request(
+        env, monkeypatch, agrees, sign_ins):
+    """Le SSO n'a pas répondu, ou pas par un refus : l'agent décide, pour ne
+    jamais rester sans issue."""
+    asked = []
+    monkeypatch.setattr(ui, "ask", lambda _s, _title, text: asked.append(text) or agrees)
+    shell, screen, doc = _reconnecting(env, monkeypatch, "renewable", "")
+    assert asked == [ui.RENEWAL_FAILED]
+    assert shell.sign_ins == sign_ins
+    assert screen.refreshed == [doc]
+
+
+def test_reconnecting_with_a_refused_token_opens_the_browser(env, monkeypatch):
+    sess, shell, _doc = env
+    original = shell.renew_session
+
+    def refused():
+        original()
+        shell.session = "signed_out"       # le SSO a refusé : jeton effacé
+        return ""
+    shell.renew_session = refused
+    shell, screen, doc = _reconnecting(env, monkeypatch, "renewable", "")
+    assert shell.sign_ins == 1 and screen.loaded == [doc]
+
+
+def test_reconnecting_with_nothing_to_renew_opens_the_browser_at_once(env, monkeypatch):
+    shell, screen, doc = _reconnecting(env, monkeypatch, "signed_out", "jeton")
+    assert shell.renewals == [] and shell.sign_ins == 1
+    assert screen.loaded == [doc]
+
+
+def test_a_renewal_asks_the_sso_without_any_dialog():
+    calls = []
+    job = SimpleNamespace(
+        _local_config=lambda: SimpleNamespace(snapshot=lambda: {"config_data": {"k": 1}}),
+        _ensure_access_token=lambda config, interactive=True, force=False: calls.append(
+            (config, interactive, force)) or "jeton")
+    assert MainJobShell(job).renew_session() == "jeton"
+    assert calls == [({"k": 1}, False, True)]
+
 
 
 @pytest.mark.parametrize("state,asked,go", [

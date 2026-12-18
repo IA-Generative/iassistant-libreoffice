@@ -283,10 +283,22 @@ class Session:
         return text, tone, state == SESSION_SIGNED_OUT
 
     def sign_in(self):
-        """Geste de l'agent : renouvelle ou propose la connexion (thread
-        principal), puis relance la file d'envoi. Rend vrai si connecté."""
-        ok = bool(self.shell.sign_in())
-        self.log(f"[eloignement] reconnexion sur geste : {'réussie' if ok else 'non aboutie'}")
+        """Geste de l'agent : propose la connexion dans le navigateur (thread
+        principal), puis relance la file d'envoi. Rend vrai si connecté.
+
+        Tant qu'un jeton de renouvellement existe, la coquille l'échange
+        d'abord, sur ce thread : passer par `renew` avant, hors du thread
+        principal, évite de figer LibreOffice le temps du réseau."""
+        return self._signed_in(self.shell.sign_in(), "connexion")
+
+    def renew(self):
+        """Renouvelle la session sans rien afficher ; réseau : thread de
+        travail. Rend vrai si connecté."""
+        return self._signed_in(self.shell.renew_session(), "renouvellement")
+
+    def _signed_in(self, token, how):
+        ok = bool(token)
+        self.log(f"[eloignement] {how} sur geste : {'réussie' if ok else 'non aboutie'}")
         if ok:
             self._discovery = (0.0, False)
             self.kick()
