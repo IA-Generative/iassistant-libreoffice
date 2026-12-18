@@ -32,7 +32,7 @@ from ..core.eloignement import options as options_mod
 from ..core.eloignement import snapshot as snapshot_mod
 from ..core.eloignement.session import DISABLED, FEATURE, get_session, session_lost
 from ..core.eloignement.tools import registry as tools_registry
-from ..core.shell_facade import SESSION_CONNECTED, SESSION_SIGNED_OUT
+from ..core.shell_facade import SESSION_SIGNED_OUT
 from ..core.tool_calls import ToolResult
 from . import dsfr
 
@@ -946,14 +946,26 @@ class EloignementUI:
         self.reconnect(model)
 
     def reconnect(self, model=None):
-        """« Se reconnecter » : renouvelle ou ouvre la connexion, puis
-        rafraîchit le volet (l'envoi en attente repart de la file)."""
-        ok = self.session.sign_in()
-        if model is not None:
-            self.refresh(model)
-            if ok:
-                self.load_context(model)
-        return ok
+        """« Se reconnecter » : renouvelle la session en fond, ou ouvre la
+        connexion quand il n'y a plus rien à renouveler, puis rafraîchit le
+        volet (l'envoi en attente repart de la file)."""
+        def finish(ok):
+            if model is not None:
+                self.refresh(model)
+                if ok:
+                    self.load_context(model)
+
+        def renewed(ok, _error):
+            # Jeton refusé par le SSO : il a été effacé, reste le navigateur.
+            # Réseau en panne : le jeton est gardé, rien n'est ouvert.
+            if not ok and self.session.sign_in_state() == SESSION_SIGNED_OUT:
+                ok = self.session.sign_in()
+            finish(bool(ok))
+
+        if self.session.sign_in_state() == SESSION_SIGNED_OUT:
+            finish(self.session.sign_in())
+        else:
+            background(self.session, self.session.renew, renewed)
 
     def show_session(self, model=None):
         """Menu « Session MirAI » : l'état, et la reconnexion si elle manque."""
@@ -963,7 +975,8 @@ class EloignementUI:
             return True
         if ask(self.session, TITLE, text + "\n\nSe reconnecter maintenant ? La connexion "
                "s'ouvre dans votre navigateur."):
-            return self.reconnect(model)
+            self.reconnect(model)
+            return True
         return False
 
     def confirm_unknown_link(self, _model, link):
@@ -1184,9 +1197,11 @@ def offer_reconnect(session, error):
     """Une erreur dit la session perdue : la connexion est proposée (la
     coquille demande d'abord l'accord de l'agent). Vrai si reconnecté.
 
-    Avec un jeton d'accès encore valide, rien n'est proposé : le relais le
-    refuse pour une autre raison, et réessayer tournerait en boucle."""
-    if not session_lost(error) or session.sign_in_state() == SESSION_CONNECTED:
+    Rien n'est proposé tant qu'il reste un jeton : valide, le relais le
+    refuse pour une autre raison et réessayer tournerait en boucle ; à
+    renouveler, le fil de travail vient d'échouer à le faire, et recommencer
+    ici figerait LibreOffice le temps du réseau."""
+    if not session_lost(error) or session.sign_in_state() != SESSION_SIGNED_OUT:
         return False
     return session.sign_in()
 

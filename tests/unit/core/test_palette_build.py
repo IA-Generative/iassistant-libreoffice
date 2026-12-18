@@ -152,6 +152,39 @@ def test_closing_the_palette_during_an_action_leaves_undo_working(
     assert (len(doc.undo.entered), doc.undo.left) == (1, 1)
 
 
+def test_a_run_waits_for_the_configuration_in_its_own_thread_before_asking(
+        palette_module):
+    """La configuration en route s'attend dans le thread du run, avant sa
+    première requête, et non sur le thread principal."""
+    from src.mirai.core.context import ToolContext
+    from src.mirai.core.ui_thread import MainThreadDispatcher
+    from tests.stubs.fake_async_callback import FakeAsyncCallback, FakeUnoContext
+    from tests.stubs.fake_docs import FakeWriterDoc
+    from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
+
+    palette = build_palette(palette_module)
+    event_loop = FakeAsyncCallback()
+    palette.dispatcher = MainThreadDispatcher(FakeUnoContext(event_loop))
+    palette.shell = FakeShell(responses=[FakeSSEResponse(text_chunks("Résumé."))])
+    doc = FakeWriterDoc(paragraphs=["Un paragraphe."])
+    palette._current_context = lambda: ToolContext(
+        doc, doc.controller, "writer", palette.shell,
+        dispatcher=palette.dispatcher)
+    palette._models["prompt"].Text = "résume"
+
+    palette._start_run()
+    worker = palette._worker
+    for _ in range(500):
+        worker.join(0.01)
+        if not worker.is_alive():
+            break
+        event_loop.drain()
+    palette.close()
+
+    assert palette.shell.config_waits == [("run", "mirai-run", 0)]
+    assert palette.shell.requests, "le run n'a rien demandé au modèle"
+
+
 def test_conversation_shows_most_recent_first(palette_module):
     """Main courante : le dernier échange doit apparaître EN HAUT."""
     palette = build_palette(palette_module)
@@ -210,9 +243,21 @@ def _activate_window(palette_module):
         listener.windowActivated(None)
 
 
+@pytest.mark.parametrize("allowed", [True, False], ids=["writes-allowed", "frozen"])
+def test_the_palette_keeps_its_conversation_only_while_the_shell_allows_writes(
+        palette_module, tmp_path, allowed):
+    """La garde est lue à chaque écriture : un refus après l'ouverture compte."""
+    from tests.stubs.fake_shell import FakeShell
+    shell = FakeShell(config_dir=str(tmp_path))
+    palette = palette_module.AssistantPalette(MagicMock(), shell, "writer")
+    shell.writes_allowed = allowed
+    palette.conversation.append("user", "salut", "writer")
+    assert (tmp_path / "assistant_conversation.json").exists() is allowed
+
+
 def _store_with_both_applications(directory):
     from src.mirai.core.conversation import ConversationStore
-    store = ConversationStore(str(directory))
+    store = ConversationStore(str(directory), can_write=lambda: True)
     for app in ("writer", "calc"):
         store.append("user", f"question {app}", app)
         store.append("assistant", f"réponse {app}", app)
@@ -223,7 +268,7 @@ def _store_with_both_applications(directory):
 def test_conversation_tab_shows_only_the_current_application(
         palette_module, monkeypatch, tmp_path, app, other):
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     build_palette(palette_module, app)
 
     shown = palette_module._fake_dialog.getControl("response").shown_text
@@ -234,7 +279,7 @@ def test_conversation_tab_shows_only_the_current_application(
 def test_conversation_tab_follows_a_switch_to_another_application(
         palette_module, monkeypatch, tmp_path):
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     palette = build_palette(palette_module, "writer")
     palette._append_response("MIrAI : ", "dernier échange writer")
     _make_calc_the_active_document(palette)
@@ -251,7 +296,7 @@ def test_a_failed_run_message_survives_a_round_trip_to_the_other_application(
     """Un run en échec n'est pas persisté : son message ne vit que dans le tour
     en cours, qui réapparaît quand on revient sur son application."""
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     palette = build_palette(palette_module, "writer")
     palette._append_response("MIrAI : ", "⚠ Erreur HTTP 500")
 
@@ -276,7 +321,7 @@ def test_a_queued_end_of_run_render_does_not_overwrite_the_switched_thread(
     monkeypatch.setattr(palette_module, "MainThreadDispatcher",
                         lambda _ctx, log=None: MainThreadDispatcher(FakeUnoContext(callback)))
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     palette = build_palette(palette_module, "writer")
     worker = threading.Thread(
         target=lambda: palette._append_response("MIrAI : ", "réponse finale writer"))
@@ -296,7 +341,7 @@ def test_a_window_that_is_neither_writer_nor_calc_keeps_the_displayed_thread(
     """Aucun run n'est possible depuis le Centre de démarrage ou Impress : le
     fil affiché reste celui de la dernière application."""
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     palette = build_palette(palette_module, "writer")
     _make_calc_the_active_document(palette)
     _activate_window(palette_module)
@@ -313,7 +358,7 @@ def test_a_window_that_is_neither_writer_nor_calc_keeps_the_displayed_thread(
 def test_new_conversation_clears_only_the_displayed_application(
         palette_module, monkeypatch, tmp_path):
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     palette = build_palette(palette_module, "writer")
 
     palette._on_clear()
@@ -328,7 +373,7 @@ def test_starting_a_run_shows_the_thread_of_its_application(
     """Document changé sans que la palette soit réactivée (pendant un run,
     l'activation est ignorée) : l'envoi suivant affiche le fil qu'il réinjecte."""
     store = _store_with_both_applications(tmp_path)
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     palette = build_palette(palette_module, "writer")
     monkeypatch.setattr(palette, "_run_in_worker", lambda *_a: None)
     _make_calc_the_active_document(palette)
@@ -738,8 +783,8 @@ def test_a_stopped_pipeline_preset_reports_the_stop(palette_module, monkeypatch,
     from tests.stubs.fake_docs import FakeWriterDoc
     from tests.stubs.fake_shell import FakeShell, StoppedSSEResponse, text_chunks
 
-    store = ConversationStore(str(tmp_path))
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    store = ConversationStore(str(tmp_path), can_write=lambda: True)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     cancel = threading.Event()
     relay = FakeShell(responses=[
         StoppedSSEResponse(text_chunks("Un ", "texte ", "court."), cancel)])
@@ -775,8 +820,8 @@ def test_a_calc_preset_shows_the_model_text_in_the_palette(palette_module, monke
     from tests.stubs.fake_docs import FakeCalcDoc, FakeCalcSheet
     from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
 
-    store = ConversationStore(str(tmp_path))
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    store = ConversationStore(str(tmp_path), can_write=lambda: True)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     relay = FakeShell(responses=[FakeSSEResponse(text_chunks("APP", "LE"))])
     monkeypatch.setattr(presets, "_text_client",
                         lambda _shell, max_tokens: LLMClient(relay))
@@ -1473,6 +1518,32 @@ def test_pump_is_armed_before_the_worker_starts(palette_module, monkeypatch):
     _analyse(palette, palette_module, monkeypatch,
              _client(_Reponse(text="- Une proposition")))
     assert armee == [1]
+
+
+def test_an_analysis_waits_for_the_configuration_in_its_own_thread_before_asking(
+        palette_module, monkeypatch):
+    from tests.stubs.fake_shell import FakeShell
+
+    palette = build_palette(palette_module)
+    palette.shell = FakeShell()
+    asked, waits_before_asking = threading.Event(), []
+
+    class _Client:
+        def __init__(self, _shell, max_tokens=None):
+            pass
+
+        def step(self, _messages, progress=None):
+            waits_before_asking.append(list(palette.shell.config_waits))
+            asked.set()
+            return _Reponse(text="- Une proposition")
+
+    monkeypatch.setattr(palette, "_document_text", lambda: "Un texte. " * 60)
+    monkeypatch.setattr(palette_module, "LLMClient", _Client)
+    palette.start_document_analysis()
+    assert asked.wait(5)
+    palette.close()
+
+    assert waits_before_asking == [[("analysis", "mirai-doc-analysis", 0)]]
 
 
 def test_successful_analysis_lands_in_the_tab(palette_module, monkeypatch):
@@ -2296,8 +2367,8 @@ def test_the_model_text_of_a_preset_stays_in_the_conversation(palette_module, mo
     from tests.stubs.fake_docs import FakeCalcDoc, FakeCalcSheet
     from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
 
-    store = ConversationStore(str(tmp_path))
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    store = ConversationStore(str(tmp_path), can_write=lambda: True)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     relay = FakeShell(responses=[FakeSSEResponse(text_chunks("APP", "LE"))])
     monkeypatch.setattr(presets, "_text_client",
                         lambda _shell, max_tokens: LLMClient(relay))
@@ -2324,8 +2395,8 @@ def test_a_stop_after_streamed_text_starts_its_own_line(palette_module, monkeypa
     from tests.stubs.fake_docs import FakeCalcDoc, FakeCalcSheet
     from tests.stubs.fake_shell import FakeShell, StoppedSSEResponse, text_chunks
 
-    store = ConversationStore(str(tmp_path))
-    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir: store)
+    store = ConversationStore(str(tmp_path), can_write=lambda: True)
+    monkeypatch.setattr(palette_module, "ConversationStore", lambda _dir, can_write: store)
     cancel = threading.Event()
     relay = FakeShell(responses=[StoppedSSEResponse(text_chunks("PE", "AR"), cancel)])
     monkeypatch.setattr(presets, "_text_client",

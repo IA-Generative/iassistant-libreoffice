@@ -13,6 +13,7 @@ import dataclasses
 import json
 import os
 import re
+from collections import Counter
 from functools import partial
 
 from ..i18n import get_locale
@@ -649,6 +650,10 @@ def _resize_document(ctx, shell, ratio, undo_label, tee, cancel_event, append_mo
                           _t("preset.resized", target=max(1, int(round(body_words * ratio)))))
 
 
+_FORMULA_IN_DATA = ("Une cellule à formule se lit « valeur (formule =…) » : la "
+                    "formule explique la valeur, elle n'en fait pas partie.")
+
+
 # Transformer fait un appel au modèle par ligne (500 lignes : 10 à 15 min), et
 # lit toute la plage d'un seul appel qui fige l'interface (50 000 cellules :
 # environ 1 s).
@@ -665,6 +670,7 @@ class _TransformPlan:
     sources: list        # (ligne, texte source) des lignes non vides
     out_col: int
     header: str          # en-tête à poser avec la première écriture, puis ""
+    locked: bool = False  # une cellule à écrire est verrouillée
 
     @property
     def too_large(self):
@@ -681,33 +687,52 @@ def _read_transform(ctx):
     plan = _TransformPlan(sheet, col_range, len(row_range), [], col_range.stop, "")
     if plan.too_large:
         return plan
-    for row in row_range:
-        source_text = _row_text(sheet, col_range, row)
+    for row, cells in zip(row_range, calc_tools.read_rows(sheet, col_range, row_range),
+                          strict=True):
+        source_text = _source_text(cells)
         if source_text:
             plan.sources.append((row, source_text))
     if plan.sources:
         plan.out_col, needs_header = calc_tools.find_free_output_column(
             sheet, col_range, row_range)
         plan.header = calc_tools.next_result_header(sheet) if needs_header else ""
+        plan.locked = calc_tools.any_locked(
+            sheet, _result_cells(plan, [row for row, _ in plan.sources]))
     return plan
+
+
+def _result_cells(plan, rows):
+    """Cellules que Transformer écrit pour `rows` : l'en-tête tant qu'il reste
+    à poser, puis le résultat de chaque ligne."""
+    if plan.header:
+        yield plan.sheet.getCellByPosition(plan.out_col, 0)
+    for row in rows:
+        yield plan.sheet.getCellByPosition(plan.out_col, row)
 
 
 SOURCE_CHANGED = "source modifiée pendant le run"
 
 
-def _row_text(sheet, col_range, row):
-    parts = [sheet.getCellByPosition(col, row).getString() for col in col_range]
-    return " | ".join(p for p in parts if p)
+def _source_text(cells):
+    """Cellules de la ligne qui affichent une valeur, chacune suivie de sa
+    formule. Une formule qui n'affiche rien ne fait pas de la ligne une
+    source : une feuille modèle aux formules recopiées sous les données ne
+    coûte pas un appel au modèle par ligne."""
+    return " | ".join(calc_tools.cell_text(value, formula)
+                      for value, formula in cells if value)
 
 
 def _write_result_row(plan, row, source_text, text):
     """Écrit le résultat d'une ligne, précédé de l'en-tête à la première
     écriture du run, et rend la raison d'un refus. Une ligne qui ne porte
     plus la source lue avant le run n'est pas écrite : le résultat ne lui
-    correspond plus. Thread principal exclusivement."""
+    correspond plus. Une ligne dont une cellule à écrire a été verrouillée
+    depuis ne l'est pas non plus. Thread principal exclusivement."""
     sheet = plan.sheet
-    if _row_text(sheet, plan.col_range, row) != source_text:
+    if _source_text(calc_tools.row_cells(sheet, plan.col_range, row)) != source_text:
         return SOURCE_CHANGED
+    if calc_tools.any_locked(sheet, _result_cells(plan, [row])):
+        return calc_tools.LOCKED
     if plan.header:
         try:
             header_cell = sheet.getCellByPosition(plan.out_col, 0)
@@ -746,22 +771,43 @@ def _fit_result_column(plan):
         pass
 
 
-def _transform_message(out_col, transformed, refused, skipped):
+def _row_outcome(sink):
+    """Ce qu'une ligne est devenue : "written", la raison qui l'a laissée
+    sans résultat (SOURCE_CHANGED, calc_tools.LOCKED), "refused" pour une
+    formule refusée, "" pour une réponse vide."""
+    if sink.written:
+        return "written"
+    if sink.refusal in (SOURCE_CHANGED, calc_tools.LOCKED):
+        return sink.refusal
+    return "refused" if sink.refusal else ""
+
+
+def _transform_message(out_col, outcomes):
+    transformed = outcomes["written"]
     message = _t("preset.done_transform", count=transformed,
                  col=calc_tools.col_letter(out_col))
-    if refused:
-        message += " " + _t("preset.refused_transform", count=refused)
-    if skipped:
-        message += " " + _t("preset.skipped_transform", count=skipped)
+    if outcomes["refused"]:
+        message += " " + _t("preset.refused_transform", count=outcomes["refused"])
+    if outcomes[SOURCE_CHANGED]:
+        message += " " + _t("preset.skipped_transform", count=outcomes[SOURCE_CHANGED])
+    if outcomes[calc_tools.LOCKED]:
+        message += " " + _t("preset.locked_transform", count=outcomes[calc_tools.LOCKED])
     return Written(message) if transformed else message
 
 
-def _no_source_message(plan):
+def _transform_refusal(plan):
+    """Pourquoi Transformer ne peut pas partir, avant tout appel au modèle ;
+    "" s'il le peut."""
     if plan.too_large:
         return _t("preset.transform_too_large", rows=plan.row_count,
                   cols=len(plan.col_range), max_rows=TRANSFORM_MAX_ROWS,
                   max_cells=TRANSFORM_MAX_CELLS)
-    return _t("preset.need_transform_values")
+    if not plan.sources:
+        return _t("preset.need_transform_values")
+    if plan.locked:
+        return _t("preset.transform_locked_column",
+                  col=calc_tools.col_letter(plan.out_col))
+    return ""
 
 
 def run_transform(ctx, shell, user_text, tee, cancel_event=None,
@@ -771,20 +817,22 @@ def run_transform(ctx, shell, user_text, tee, cancel_event=None,
     plan = ctx.on_main(lambda: _read_transform(ctx))
     _legacy_telemetry(ctx, "TransformToColumn",
                       {"context": "calc", "rows": str(plan.row_count)})
-    if not plan.sources:
-        return _no_source_message(plan)
+    refusal = _transform_refusal(plan)
+    if refusal:
+        return refusal
 
     system_prompt = _system(
         "Tu es un assistant de transformation de données. "
         "Pour chaque valeur fournie, applique l'instruction demandée. "
-        "Réponds UNIQUEMENT avec le résultat transformé, sans explication ni "
+        + _FORMULA_IN_DATA
+        + " Réponds UNIQUEMENT avec le résultat transformé, sans explication ni "
         "ponctuation autour. N'utilise aucun formatage markdown "
         "(pas de **, *, _, #, `, etc.).")
     llm = _text_client(shell, 2000)
 
     # Chaque ligne est écrite dès sa réponse complète, dans un seul contexte
     # d'annulation ouvert à la première écriture : un Ctrl+Z retire le run.
-    transformed = refused = skipped = 0
+    outcomes = Counter()
     interrupted = ""
     try:
         for row, source_text in plan.sources:
@@ -806,20 +854,15 @@ def run_transform(ctx, shell, user_text, tee, cancel_event=None,
                 break
             ctx.undo_begin(_t("preset.undo_transform"))
             sink.finish(step.text, step.streamed)
-            if sink.written:
-                transformed += 1
-            elif sink.refusal == SOURCE_CHANGED:
-                skipped += 1
-            elif sink.refusal:
-                refused += 1
-        if transformed or refused:
+            outcomes[_row_outcome(sink)] += 1
+        if outcomes["written"] or outcomes["refused"]:
             ctx.on_main(lambda: _fit_result_column(plan))
     finally:
         ctx.undo_end()
 
     if interrupted:
         return Failed(interrupted)
-    return _transform_message(plan.out_col, transformed, refused, skipped)
+    return _transform_message(plan.out_col, outcomes)
 
 
 def _read_table(ctx, max_chars):
@@ -832,13 +875,15 @@ def _read_table(ctx, max_chars):
     lines = []
     has_data = False
     size = 0
-    for r in rows:
-        cells = [sheet.getCellByPosition(c, r).getString() for c in cols]
-        line = " | ".join(cells)
+    for cells in calc_tools.read_rows(sheet, cols, rows):
+        # Une formule qui n'affiche rien ne prend pas au budget la place des
+        # données : une feuille modèle en recopie loin sous le tableau.
+        line = " | ".join(calc_tools.cell_text(value, formula if value else "")
+                          for value, formula in cells)
         if lines and size + len(line) > max_chars:
             break
         size += len(line) + 1
-        has_data = has_data or any(cells)
+        has_data = has_data or any(value for value, _ in cells)
         lines.append(line)
     return sheet, cols, rows, lines, has_data
 
@@ -859,10 +904,22 @@ def _excerpt_note(read, total):
     return ""
 
 
+def _analysis_locked(sheet, cols, rows):
+    """Vrai si une cellule de la ligne que l'analyse occupe, fusionnée sur
+    `cols` deux lignes sous le tableau, est verrouillée. Thread principal
+    exclusivement."""
+    out_row = rows.stop + 1
+    return calc_tools.any_locked(
+        sheet, (sheet.getCellByPosition(col, out_row) for col in cols))
+
+
 def _write_analysis(sheet, cols, rows, note, text):
     """Écrit l'analyse dans une cellule fusionnée deux lignes sous le tableau,
-    précédée de `note`, et rend la raison d'un refus. Thread principal
-    exclusivement."""
+    précédée de `note`, et rend la raison d'un refus. Rien n'est écrit ni
+    fusionné si une de ces cellules a été verrouillée depuis le début du run.
+    Thread principal exclusivement."""
+    if _analysis_locked(sheet, cols, rows):
+        return calc_tools.LOCKED
     out_row = rows.stop + 1
     target_cell = sheet.getCellByPosition(cols.start, out_row)
     try:
@@ -890,6 +947,9 @@ def run_analyze(ctx, shell, user_text, tee, cancel_event=None,
     _legacy_telemetry(ctx, "AnalyzeRange", {"context": "calc"})
     if not has_data:
         return _t("preset.need_range")
+    if ctx.on_main(lambda: _analysis_locked(sheet, cols, rows)):
+        return _t("preset.analyze_locked_cells", range=calc_tools.block_ref(
+            cols, range(rows.stop + 1, rows.stop + 2)))
 
     prompt = (
         "DONNÉES :\n" + _table_text(lines, len(rows)) + "\n\n"
@@ -900,7 +960,8 @@ def run_analyze(ctx, shell, user_text, tee, cancel_event=None,
     )
     system_prompt = _system(
         "Tu es un analyste de données. Tu produis des analyses courtes, "
-        "factuelles et actionnables, en texte brut sans markdown.")
+        "factuelles et actionnables, en texte brut sans markdown. "
+        + _FORMULA_IN_DATA)
     max_tokens = int(shell.get_config("analyze_range_max_tokens", 4000))
     llm = _text_client(shell, max_tokens)
 
@@ -917,6 +978,8 @@ def run_analyze(ctx, shell, user_text, tee, cancel_event=None,
         sink.finish(step.text, step.streamed)
     finally:
         ctx.undo_end()
+    if sink.refusal == calc_tools.LOCKED:
+        return _t("preset.locked_analyze")
     if sink.refusal:
         return _t("preset.refused_analyze")
     if not sink.written:

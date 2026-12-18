@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "schema_version": 2,
+    "generated_at": "2026-12-01T09:00:00+00:00",
+    "device_type": "libreoffice",
+    "device_name": "libreoffice",
+    "platform_variant": "",
+    "client_uuid": "poste-1",
+    "profile": "prod"
+  },
+  "config": {
+    "api_type": "chat",
+    "llm_base_urls": "https://ia.example/v1",
+    "keycloakIssuerUrl": "https://sso.example",
+    "keycloakRealm": "mirai",
+    "keycloakClientId": "bureautique",
+    "keycloak_redirect_uri": "http://localhost:28443/callback",
+    "keycloak_allowed_redirect_uri": "http://localhost:28443/callback"
+  },
+  "update": null,
+  "features": {},
+  "communications": []
+}

@@ -90,7 +90,10 @@ Chaque règle d'architecture est un test, dans `tests/unit/rules/` (ADR 0001).
      par messages asynchrones a besoin d'un tel filet.
 2. **Zéro import de la coquille** dans `core/` et `ui/` — la façade
    `shell_facade.MainJobShell` duck-type l'objet MainJob. Règle exécutable :
-   `tests/unit/rules/test_no_entrypoint_import.py`.
+   `tests/unit/rules/test_no_entrypoint_import.py`. Ce que le moteur demande à
+   la coquille est écrit dans le contrat `ShellServices` (même module) ; la
+   façade et le faux des tests `FakeShell` le suivent, membres et paramètres :
+   `tests/unit/rules/test_shell_contract.py`.
 3. **Pas de pip** : stdlib uniquement (validateur JSON-schema = sous-ensemble
    maison documenté dans `core/tool_calls.py`).
 4. **Jamais de contenu documentaire en télémétrie** — uniquement compteurs,
@@ -119,7 +122,7 @@ Chaque règle d'architecture est un test, dans `tests/unit/rules/` (ADR 0001).
 | writer_insert_text | W | ✔ | insère après sélection / fin de doc |
 | writer_find_replace | W | ✔ | paires find/replace exactes |
 | calc_get_selection | C | | plage, dimensions, en-têtes, aperçu |
-| calc_read_range | C | | plage → tableau texte |
+| calc_read_range | C | | plage → tableau texte, cellule à formule « valeur (formule =…) » |
 | calc_get_sheet_overview | C | | structure de la feuille |
 | calc_write_cells | C | ✔ | écrit des cellules |
 | calc_write_result_column | C | ✔ | colonne « Résultat IA » non destructive |
@@ -322,6 +325,10 @@ essai de bout en bout : [eloignement-recette.md](eloignement-recette.md).
   d'annulation qui comprend l'en-tête ; un arrêt garde les lignes finies ;
   une ligne dont la source a changé pendant le run n'est pas écrite,
   et une réponse refusée par la garde des formules est comptée et signalée.
+  Sur une feuille protégée, Transformer et Analyser refusent avant le premier
+  appel au modèle si une cellule qu'ils écriraient est verrouillée ; ils
+  revérifient à chaque écriture, car la feuille peut être protégée pendant le
+  run.
 - **agentique** (le LLM pilote les tools) : Formule (Calc — contexte de feuille
   + retrieval `config/calc-functions.json`) et le **prompt libre**, qui couvre
   désormais les demandes documentaires (« restructure en deux paragraphes »)
@@ -381,7 +388,9 @@ chaque `POST /enroll`.
   l'add-in `=PROMPT()` sous le même nom de module.
 - `log_setup.py` : journal `mirai/mirai.log`, rotation 1 Mo × 1. Ni jeton, ni réponse `/config`
   brute du DM, ni corps de requête envoyé au modèle, ni texte du document (les lignes `[journal]`
-  n'y portent que la taille des extraits, affichés dans l'onglet « Actions »).
+  n'y portent que la taille des extraits, affichés dans l'onglet « Actions »). Porte aussi le
+  User-Agent commun à tous les appels HTTP de l'extension et le masquage des en-têtes sensibles
+  (Authorization, clés d'API, relais, proxy) avant qu'ils n'atteignent le journal.
 
 ## Ajouter un tool en 5 étapes
 
@@ -392,7 +401,9 @@ chaque `POST /enroll`.
 > au lieu d'agir.
 
 1. Handler `def mon_tool(ctx, args) -> ToolResult` dans `core/tools/…`. Un tool
-   Calc écrit par `safe_set_string` ou après `formula_refusal` (règle 6).
+   Calc écrit par `safe_set_string` ou après `formula_refusal` (règle 6). Il
+   teste d'abord `calc_tools.any_locked` : la protection de feuille ne bloque
+   que l'interface.
 2. `registry.register(ToolSpec(name="app_mon_tool", description=…, parameters=
    {schema}, handler=…, apps=(…), mutates=bool))` dans `register()`.
 3. Libellé du journal d'actions : une clé `tool.<nom>` dans
@@ -408,6 +419,24 @@ Outils partagés des tests (`tests/stubs/`, `tests/unit/conftest.py`) :
 - `fast_clock` : les `sleep` de la coquille rendent la main tout de suite et
   `time()` avance d'autant, si bien que les boucles à échéance se terminent.
 - `helpers.http_response` : réponse `urllib` factice.
+- `network` : faux réseau placé sous la coquille (`fake_network.FakeNetwork`). Il
+  montre chaque requête telle qu'elle partirait (en-têtes, corps, délai, proxy,
+  vérification des certificats) sans citer un membre de `MainJob`, et fait
+  échouer le test si une requête part sans réponse prévue. Sans lui, un test
+  unitaire reste hors ligne : toute requête échoue comme sur un poste sans réseau.
+  `network.on(..., hold=evt)` garde la requête en vol (déjà visible dans
+  `network.sent`) jusqu'à ce que le `threading.Event` `evt` soit levé, deux
+  secondes au plus : un test peut observer un envoi encore en cours. `network.settle()` attend les envois
+  faits en arrière-plan, et `helpers.spans_sent` rend les spans reçus par le
+  collecteur de télémétrie.
+- `dm_responses.dm_response(nom)` : une réponse `/config` du Device Management,
+  lue dans `tests/fixtures/dm/` (`v2`, `settings_section`, `flat`,
+  `access_denied`, `keycloak`) ; un dict neuf à chaque appel.
+- `make_job()` : `MainJob` sur un UNO simulé. `announce_load=True` garde le span
+  de télémétrie envoyé au chargement ; `background_refresh=True` garde le
+  rafraîchissement en arrière-plan de la configuration du Device Management, que
+  remplace un mock par défaut ; `extension_version="1.4.0"` donne la version
+  installée de l'extension, inconnue sinon.
 - `thread_guard` : enveloppe un faux document ou ServiceManager dans un
   `ThreadGuard` ; tout accès hors du thread propriétaire fait échouer le test.
 

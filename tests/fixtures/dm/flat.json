@@ -1,0 +1,5 @@
+{
+  "api_type": "chat",
+  "llm_base_urls": "https://ia.example/v1",
+  "llm_default_models": "modele-du-dm"
+}

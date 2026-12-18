@@ -237,6 +237,9 @@ class Session:
         geste suivant."""
         if time.time() - self._discovery[0] < DISCOVERY_MAX_AGE_S and self._discovery[1]:
             return
+        # L'adresse du relais vient du DM : s'il est en train de répondre, on
+        # l'attend ici, pas sur le thread principal.
+        self.shell.wait_for_config("eloignement")
         try:
             status, _headers, body = self.shell.tools_request(
                 "GET", "", None, {"Accept": "application/json"}, 10)
@@ -283,10 +286,22 @@ class Session:
         return text, tone, state == SESSION_SIGNED_OUT
 
     def sign_in(self):
-        """Geste de l'agent : renouvelle ou propose la connexion (thread
-        principal), puis relance la file d'envoi. Rend vrai si connecté."""
-        ok = bool(self.shell.sign_in())
-        self.log(f"[eloignement] reconnexion sur geste : {'réussie' if ok else 'non aboutie'}")
+        """Geste de l'agent : propose la connexion dans le navigateur (thread
+        principal), puis relance la file d'envoi. Rend vrai si connecté.
+
+        Tant qu'un jeton de renouvellement existe, la coquille l'échange
+        d'abord, sur ce thread : passer par `renew` avant, hors du thread
+        principal, évite de figer LibreOffice le temps du réseau."""
+        return self._signed_in(self.shell.sign_in(), "connexion")
+
+    def renew(self):
+        """Renouvelle la session sans rien afficher ; réseau : thread de
+        travail. Rend vrai si connecté."""
+        return self._signed_in(self.shell.renew_session(), "renouvellement")
+
+    def _signed_in(self, token, how):
+        ok = bool(token)
+        self.log(f"[eloignement] {how} sur geste : {'réussie' if ok else 'non aboutie'}")
         if ok:
             self._discovery = (0.0, False)
             self.kick()

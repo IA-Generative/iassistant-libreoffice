@@ -116,7 +116,8 @@ def install():
     })
 
 
-def make_job(config_dir=None, ui_locale="fr"):
+def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load=False,
+             background_refresh=False, extension_version=""):
     """
     Instantiate MainJob with a fully mocked UNO context.
 
@@ -126,6 +127,15 @@ def make_job(config_dir=None, ui_locale="fr"):
                     purged by tests/unit/conftest.py).
                     Pass a real tempfile.mkdtemp() path for tests that write files.
         ui_locale: interface language of the simulated LibreOffice.
+        lo_version: version of the simulated LibreOffice, as sent in the
+                    User-Agent and to the Device Management.
+        announce_load: keep the telemetry span sent when the extension loads;
+                       the other startup tasks stay disarmed.
+        background_refresh: once built, keep the refresh of the Device
+                            Management configuration that a read starts in
+                            the background.
+        extension_version: version of the installed extension, as LibreOffice's
+                           extension registry gives it; empty, none is known.
     Returns:
         A MainJob instance ready for unit testing.
     """
@@ -137,7 +147,12 @@ def make_job(config_dir=None, ui_locale="fr"):
     path_settings.UserConfig = config_dir or "/tmp/test_libreoffice_config"
     # The same mock answers every service, including the configuration access
     # that holds LibreOffice's interface language (/org.openoffice.Setup/L10N).
-    path_settings.createInstanceWithArguments.return_value.ooLocale = ui_locale
+    configuration_access = path_settings.createInstanceWithArguments.return_value
+    configuration_access.ooLocale = ui_locale
+    configuration_access.getByName.return_value = lo_version
+    if extension_version:
+        path_settings.getExtensionList.return_value = (
+            ("fr.gouv.interieur.mirai", extension_version),)
 
     service_manager = MagicMock()
     service_manager.createInstanceWithContext.return_value = path_settings
@@ -153,18 +168,21 @@ def make_job(config_dir=None, ui_locale="fr"):
     # charge, l'un d'eux écrase la valeur que le test vient d'écrire, et l'échec
     # se déplace d'un test à l'autre. Elles sont donc masquées sur l'instance le
     # temps de la construction.
+    disarmed = [name for name in MainJob.STARTUP_TASKS
+                if not (announce_load and name == "_send_telemetry")]
     job = MainJob.__new__(MainJob)
-    for name in MainJob.STARTUP_TASKS:
+    for name in disarmed:
         setattr(job, name, lambda *a, **k: None)
     job.__init__(ctx)
-    for name in MainJob.STARTUP_TASKS:
+    for name in disarmed:
         delattr(job, name)
 
     deadline = time.time() + 2.0
     while getattr(job, "_fetching_config", False) and time.time() < deadline:
         time.sleep(0.01)
     job._fetching_config = False
-    job._schedule_config_refresh = MagicMock()
+    if not background_refresh:
+        job._schedule_config_refresh = MagicMock()
     return job
 
 
@@ -189,6 +207,15 @@ def read_user_config(config_dir):
     from src.mirai import local_config
     return local_config.read_json(
         os.path.join(local_config.data_dir(config_dir), local_config.SETTINGS_FILE))
+
+
+def age_dm_snapshot(config_dir, seconds):
+    """Vieillit de `seconds` secondes l'instantané du Device Management."""
+    from src.mirai import local_config
+    path = os.path.join(local_config.data_dir(config_dir), local_config.SNAPSHOT_FILE)
+    snapshot = local_config.read_json(path)
+    snapshot["ts"] -= seconds
+    local_config.write_json_atomic(path, snapshot)
 
 
 def make_jwt(payload):

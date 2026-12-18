@@ -9,7 +9,7 @@ from src.mirai.core.conversation import ConversationStore
 
 def _store(**kwargs):
     directory = tempfile.mkdtemp()
-    return ConversationStore(directory, **kwargs)
+    return ConversationStore(directory, can_write=lambda: True, **kwargs)
 
 
 def test_roundtrip():

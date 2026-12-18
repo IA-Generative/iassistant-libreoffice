@@ -7,8 +7,9 @@ impossible de savoir quelle part du parc travaille en mode dégradé faute
 d'avoir lancé la sonde une seule fois.
 """
 
-from src.mirai.core import capabilities
+from src.mirai.core import capabilities, entry
 from src.mirai.core.entry import _open_attributes
+from src.mirai.i18n import t
 from tests.stubs.fake_shell import FakeShell
 
 
@@ -93,3 +94,24 @@ def test_open_attributes_never_raise():
 def test_calc_has_no_meaningful_text_selection():
     attrs = _open_attributes(FakeShell(), object(), "calc")
     assert attrs["selection.active"] is False
+
+
+def _opened_from_menu(monkeypatch, shell, model):
+    monkeypatch.setattr(entry, "MainJobShell", lambda _job: shell)
+    return entry.open_palette(object(), model)
+
+
+def test_the_palette_opens_on_the_libreoffice_context_of_the_shell(
+        palette_module, monkeypatch, tmp_path):
+    shell = FakeShell(config_dir=str(tmp_path))
+
+    palette = _opened_from_menu(monkeypatch, shell, _WriterModel())
+
+    assert palette.uno_ctx is shell.uno_ctx
+
+
+def test_without_a_document_the_assistant_asks_for_one(monkeypatch):
+    shell = FakeShell()
+
+    assert _opened_from_menu(monkeypatch, shell, object()) is None
+    assert shell.message_boxes == [(t("palette.title"), t("entry.need_document"))]

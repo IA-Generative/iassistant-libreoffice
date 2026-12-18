@@ -50,16 +50,6 @@ INTERRUPTED = {
 }
 
 
-class _Job:
-    """Ce que « Tester le modèle » affiche à l'utilisateur."""
-
-    def __init__(self):
-        self.messages = []
-
-    def _show_message(self, _title, text):
-        self.messages.append(text)
-
-
 def _shell(responses, previous=None):
     shell = FakeShell(config={"llm_base_urls": ENDPOINT,
                               "llm_default_models": MODEL},
@@ -70,10 +60,10 @@ def _shell(responses, previous=None):
 
 
 def _probe_from_menu(monkeypatch, shell):
+    """Les textes que « Tester le modèle » affiche à l'utilisateur."""
     monkeypatch.setattr(entry, "MainJobShell", lambda _job: shell)
-    job = _Job()
-    entry.test_model_capabilities(job)
-    return job.messages
+    entry.test_model_capabilities(object())
+    return [text for _title, text in shell.message_boxes]
 
 
 AGENTIC = capabilities.Capabilities(model=MODEL, accepts_tools=True,
@@ -133,3 +123,35 @@ def test_a_model_answering_without_tools_is_still_a_verdict(monkeypatch):
     assert verdict.calls_tool is False
     assert verdict.supports_agentic is False
     assert t("caps.no_calls") in shown
+
+
+@pytest.mark.parametrize("responses", [
+    lambda: [FakeSSEResponse(text_chunks("Bien sûr"))],
+    lambda: [_http_error(401), _http_error(401)]],
+    ids=["verdict", "interrupted"])
+def test_the_probe_answers_under_the_model_test_title(monkeypatch, responses):
+    shell = _shell(responses())
+
+    _probe_from_menu(monkeypatch, shell)
+
+    assert [title for title, _text in shell.message_boxes] == [t("entry.test_title")]
+
+
+class _UnreadableToolMode(FakeShell):
+    def get_config(self, key, default=None):
+        if key == "llm_tool_mode":
+            raise RuntimeError("réglage illisible")
+        return super().get_config(key, default)
+
+
+def test_a_probe_that_cannot_start_is_reported_as_a_failed_test(monkeypatch):
+    """Rien n'a été mesuré : l'utilisateur lit un échec, aucun verdict n'est
+    mémorisé."""
+    shell = _UnreadableToolMode(config={"llm_base_urls": ENDPOINT,
+                                        "llm_default_models": MODEL})
+
+    [shown] = _probe_from_menu(monkeypatch, shell)
+
+    assert shown == t("entry.test_failed", detail="réglage illisible")
+    assert [title for title, _text in shell.message_boxes] == [t("entry.test_title")]
+    assert capabilities.load_cached(shell, ENDPOINT, MODEL) is None

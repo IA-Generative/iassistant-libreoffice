@@ -9,8 +9,6 @@ un JSON invalide repart vide, jamais de crash.
 import json
 import os
 
-from .. import local_config
-
 FILENAME = "assistant_conversation.json"
 MAX_EXCHANGES = 20            # paires user+assistant conservées
 MAX_BYTES = 100_000
@@ -18,8 +16,10 @@ DEFAULT_CONTEXT_MAX_CHARS = 4000
 
 
 class ConversationStore:
-    def __init__(self, directory, max_exchanges=MAX_EXCHANGES, max_bytes=MAX_BYTES):
+    def __init__(self, directory, max_exchanges=MAX_EXCHANGES, max_bytes=MAX_BYTES, *,
+                 can_write):
         self._path = os.path.join(directory, FILENAME)
+        self._can_write = can_write
         self._max_entries = max_exchanges * 2
         self._max_bytes = max_bytes
 
@@ -69,7 +69,7 @@ class ConversationStore:
         return list(reversed(selected))
 
     def _write(self, entries):
-        if local_config.is_frozen():
+        if not self._can_write():
             return
         try:
             os.makedirs(os.path.dirname(self._path), exist_ok=True)

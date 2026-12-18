@@ -2,6 +2,7 @@
 MainJob ni réseau. FakeSSEResponse simule un flux SSE chat/completions."""
 
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -107,9 +108,17 @@ class FakeShell:
         self.llm_errors = []         # (status, body)
         self.logs = []
         self.opened_urls = []        # URL ouvertes dans le navigateur
+        self.message_boxes = []      # (titre, texte) des boîtes affichées
+        self.uno_ctx = MagicMock()
+        self.writes_allowed = True
         self._config_dir = config_dir
         self.recover_auth_calls = 0
         self._recover_auth_result = recover_auth_result
+        self.config_waits = []       # (objet, thread, requêtes déjà émises)
+        self.features = {}           # interrupteurs du DM : nom → True/False
+        self.session = "connected"
+        self.tools_calls = []        # (méthode, chemin, corps, en-têtes)
+        self.tools_answer = (200, {}, b"{}")
 
     # Config
     def get_config(self, key, default=None):
@@ -118,8 +127,39 @@ class FakeShell:
     def set_config(self, key, value):
         self.config[key] = value
 
+    def refresh_models(self):
+        pass
+
+    def wait_for_config(self, purpose):
+        self.config_waits.append(
+            (purpose, threading.current_thread().name, len(self.requests)))
+
     def data_dir(self):
         return self._config_dir
+
+    # Fonctionnalités, session de l'agent, relais d'outils
+    def feature_state(self, name):
+        return self.features.get(name)
+
+    def feature_enabled(self, name):
+        return self.feature_state(name) is True
+
+    def session_state(self):
+        return self.session
+
+    def renew_session(self):
+        return "jeton" if self.session != "signed_out" else ""
+
+    def sign_in(self):
+        self.session = "connected"
+        return "jeton"
+
+    def tools_request(self, method, path, body=None, headers=None, timeout=20):
+        self.tools_calls.append((method, path, body, dict(headers or {})))
+        return self.tools_answer
+
+    def can_write(self):
+        return self.writes_allowed
 
     def get_link(self, link_id):
         from src.mirai.core.links import find_link
@@ -173,5 +213,8 @@ class FakeShell:
         self.logs.append(str(message))
 
     # UNO
+    def show_message(self, title, message):
+        self.message_boxes.append((title, message))
+
     def toolkit(self):
         return MagicMock()

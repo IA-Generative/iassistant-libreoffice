@@ -536,7 +536,7 @@ class AssistantPalette:
         self._laying_out = False       # garde anti-réentrance (_layout → setPosSize)
         self._window_closer = None
         self.registry = register_all(ToolRegistry())
-        self.conversation = ConversationStore(shell.data_dir())
+        self.conversation = ConversationStore(shell.data_dir(), can_write=shell.can_write)
         self.dialog = None
         self._models = {}
         self._handlers = []                 # garde les listeners vivants (GC)
@@ -1408,6 +1408,7 @@ class AssistantPalette:
         Une analyse dont le document a changé entre-temps est écartée.
         """
         try:
+            self.shell.wait_for_config("analysis")
             step = LLMClient(self.shell,
                              max_tokens=doc_analysis.MAX_TOKENS).step(
                                  messages, progress=progress)
@@ -1950,6 +1951,7 @@ class AssistantPalette:
         # couvrent le cas où la branche lève avant d'avoir rendu quoi que ce soit.
         kind, summary = "agentic", {"ok": False, "reason": "exception"}
         try:
+            self.shell.wait_for_config("run")
             if preset is not None and preset.mode == "pipeline":
                 kind = "pipeline"
                 summary = self._run_pipeline(preset, prompt_text, ctx, shown)
