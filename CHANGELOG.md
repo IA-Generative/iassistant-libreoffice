@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.106 (2026-12-18)
+
+
+### Features
+
+* **eloignement:** un onglet Éloignement dans le volet latéral de Writer : le dossier d'abord, puis le modèle d'acte
+* **eloignement:** choix de la préfecture, affichée par son nom
+
+
+### Bug Fixes
+
+* **eloignement:** LibreOffice reste réactif pendant que le serveur ou la connexion répondent
+* **auth:** la session reste ouverte tant que LibreOffice est ouvert ; « Se reconnecter » quand elle a expiré
+
 ## 0.3.0 (2026-10-08)
 
 
