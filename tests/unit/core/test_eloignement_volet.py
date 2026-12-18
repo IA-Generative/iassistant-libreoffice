@@ -349,18 +349,19 @@ def test_the_configuration_is_written_once_per_switch(monkeypatch):
 
 
 class _Decks:
-    def __init__(self, names):
-        self.names, self.activated = names, []
+    def __init__(self, names, active=False):
+        self.names, self.active, self.activated = names, active, []
 
     def hasByName(self, name):
         return name in self.names
 
     def getByName(self, name):
-        return SimpleNamespace(activate=lambda _b: self.activated.append(name))
+        return SimpleNamespace(isActive=lambda: self.active,
+                               activate=lambda _b: self.activated.append(name))
 
 
-def _window(names):
-    decks = _Decks(names)
+def _window(names, active=False):
+    decks = _Decks(names, active)
     shown = []
     sidebar = SimpleNamespace(getDecks=lambda: decks, setVisible=shown.append)
     model = SimpleNamespace(
@@ -375,6 +376,14 @@ def test_opening_shows_the_tab_and_brings_its_content_up_to_date(monkeypatch):
         doc=model, rebuild=lambda: rebuilt.append(True))])
     assert deck.show_deck(model) is True
     assert (shown, decks.activated, rebuilt) == ([True], [deck.DECK], [True])
+
+
+def test_a_tab_already_open_stays_open(monkeypatch):
+    """LibreOffice referme un onglet qu'on active alors qu'il est ouvert."""
+    model, decks, _ = _window([deck.DECK], active=True)
+    monkeypatch.setattr(deck, "volets", [])
+    assert deck.show_deck(model) is True
+    assert decks.activated == []
 
 
 def test_a_window_without_the_tab_keeps_the_dialogs(monkeypatch):

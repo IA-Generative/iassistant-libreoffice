@@ -76,7 +76,9 @@ def show_deck(model):
         if not decks.hasByName(DECK):
             return False
         sidebar.setVisible(True)
-        decks.getByName(DECK).activate(True)
+        tab = decks.getByName(DECK)
+        if not tab.isActive():
+            tab.activate(True)      # sur un onglet déjà ouvert, `activate` le referme
     except Exception:
         return False
     volet = volet_of(model)
