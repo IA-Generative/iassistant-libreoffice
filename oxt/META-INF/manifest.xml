@@ -9,4 +9,6 @@
 		manifest:full-path="src/mirai/calc_prompt_function.py"/>
 	<manifest:file-entry manifest:full-path="CalcAddIn.xcu" manifest:media-type="application/vnd.sun.star.configuration-data"/>
 	<manifest:file-entry manifest:full-path="Jobs.xcu" manifest:media-type="application/vnd.sun.star.configuration-data"/>
+	<manifest:file-entry manifest:full-path="Sidebar.xcu" manifest:media-type="application/vnd.sun.star.configuration-data"/>
+	<manifest:file-entry manifest:full-path="Factories.xcu" manifest:media-type="application/vnd.sun.star.configuration-data"/>
 </manifest:manifest>

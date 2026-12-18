@@ -35,6 +35,7 @@ from ..core.eloignement.tools import registry as tools_registry
 from ..core.shell_facade import SESSION_SIGNED_OUT
 from ..core.tool_calls import ToolResult
 from . import dsfr
+from . import eloignement_deck as deck
 
 try:
     from com.sun.star.awt import XItemListener as _XItemListener
@@ -725,14 +726,20 @@ class RefreshDialog(Form):
 # -- E3 : volet du document lié -------------------------------------------------------------
 
 class Panel:
+    """Le document lié : dossier, état de l'envoi, balises à compléter, actions.
+
+    Fenêtre flottante posée sur le document, ou contenu de l'onglet du volet
+    latéral quand un `form` lui est donné (ui/eloignement_volet.py)."""
+
     WIDTH = 330
     HEIGHT = 600
 
-    def __init__(self, ui, model):
+    def __init__(self, ui, model, form=None):
         self.ui = ui
         self.session = ui.session
         self.doc = model
-        self.form = Form(self.session, TITLE, self.WIDTH, self.HEIGHT)
+        self.floating = form is None
+        self.form = form or Form(self.session, TITLE, self.WIDTH, self.HEIGHT)
         self.labels_shown = []
         f = self.form
         w = self.WIDTH - 32
@@ -756,6 +763,14 @@ class Panel:
                 ("open", "Ouvrir le dossier dans Éloignement", self.open_dossier)):
             f.button(name, text, 16, y, w, 28, action)
             y += 34
+        if self.floating:
+            self._float(model)
+        self.render()
+        if self.floating:
+            f.dialog.setVisible(True)
+
+    def _float(self, model):
+        f = self.form
         closer = _Closer(self.close)
         f.handlers.append(closer)
         frame = model.getCurrentController().getFrame()
@@ -772,10 +787,11 @@ class Panel:
                                     dsfr.POS)
         except Exception:
             pass
-        self.render()
-        f.dialog.setVisible(True)
 
     def bring_to_front(self):
+        if not self.floating:
+            deck.show_deck(self.doc)
+            return
         try:
             self.form.dialog.setVisible(True)
             self.form.dialog.getPeer().toFront()
@@ -902,7 +918,10 @@ class Panel:
                 self.form.set_label("state", f"Ouverture impossible : {exc}", "error")
 
     def close(self):
-        self.ui.panels.pop(id(self.doc), None)
+        for key in [k for k, panel in self.ui.panels.items() if panel is self]:
+            del self.ui.panels[key]
+        if not self.floating:
+            return                    # le volet latéral dispose de sa fenêtre
         try:
             self.form.dialog.setVisible(False)
             self.form.dialog.dispose()
@@ -925,25 +944,51 @@ class EloignementUI:
         self.panels = {}
         self._renewing = False
 
+    def panel_of(self, model):
+        """Le volet de ce document. Deux mandataires UNO du même document sont
+        égaux sans être le même objet Python : l'identité ne suffit pas."""
+        panel = self.panels.get(id(model))
+        if panel is None:
+            for candidate in self.panels.values():
+                try:
+                    if candidate.doc == model:
+                        return candidate
+                except Exception:
+                    continue
+        return panel
+
     # appelés par la session -----------------------------------------------------
     def show_panel(self, model):
-        panel = self.panels.get(id(model))
+        panel = self.panel_of(model)
         if panel is not None:
             panel.render()
             panel.bring_to_front()
             return panel
+        if deck.show_deck(model):
+            return self.panel_of(model)          # posé par le volet de la fenêtre
         panel = Panel(self, model)
         self.panels[id(model)] = panel
         self.load_context(model)
         return panel
 
+    def embed_panel(self, model, form):
+        """Le document lié, dans l'onglet du volet latéral de sa fenêtre."""
+        panel = Panel(self, model, form)
+        self.panels[id(model)] = panel
+        self.load_context(model)
+        return panel
+
     def refresh(self, model):
-        panel = self.panels.get(id(model))
+        panel = self.panel_of(model)
         if panel is not None:
             panel.render()
+            return
+        volet = deck.volet_of(model)       # document non lié : le parcours du volet
+        if volet is not None:
+            volet.rebuild()
 
     def document_closed(self, model):
-        panel = self.panels.pop(id(model), None)
+        panel = self.panel_of(model)
         if panel is not None:
             panel.close()
 
@@ -1072,8 +1117,11 @@ class EloignementUI:
         self.new_act(model)
 
     def new_act(self, model):
-        """Catalogue des modèles, dossier, options, génération."""
+        """Dossier, modèle, options, génération : dans le volet latéral quand
+        la fenêtre l'a, sinon par les boîtes de dialogue."""
         is_writer = model is not None and hasattr(model, "Text")
+        if is_writer and deck.show_deck(model):
+            return
         can_fill = is_writer and bool(fill.find_placeholders(model))
         choice = ModeleDialog(self.session, model if is_writer else None, can_fill).run()
         if not choice:
@@ -1118,8 +1166,11 @@ class EloignementUI:
         dossier = DossierDialog(self.session, model,
                                 "Remplir ce document avec les valeurs d'un dossier",
                                 pick_prefecture=True).run()
-        if not dossier:
-            return
+        if dossier:
+            self.fill_from(model, dossier)
+
+    def fill_from(self, model, dossier):
+        """Remplit les balises du document avec les valeurs du dossier choisi."""
         progress = Progress(self.session, "Lecture des valeurs du dossier…")
 
         def done(result):
@@ -1414,6 +1465,7 @@ class _DocumentWatch(*_bases(_XDocumentEventListener)):
 
     def focused(self, model):
         state = self.shell.feature_state(FEATURE)
+        _sync_deck(self.shell, state)
         if state is True or (state is False and _menu_shown[0]):
             sync_menu(self.shell, state, _frame_of(model))
 
@@ -1430,7 +1482,10 @@ def watch_documents(shell, opened):
     watch = _DocumentWatch(shell, opened)
     broadcaster.addDocumentEventListener(watch)
     _watching[0] = watch
-    if shell.feature_state(FEATURE) is None:
+    deck.rebuild_all()      # onglets que LibreOffice a créés avant cette écoute
+    state = shell.feature_state(FEATURE)
+    _sync_deck(shell, state)
+    if state is None:
         _catch_up_when_known(shell, opened)
     return True
 
@@ -1467,6 +1522,7 @@ def _catch_up_when_known(shell, opened, wait_s=FEATURE_WAIT_S, step=1.0):
     def done(state, error):
         if error is not None or state is None:
             return
+        _sync_deck(shell, state)
         ctx = shell.uno_ctx
         desktop = ctx.getServiceManager().createInstanceWithContext(
             "com.sun.star.frame.Desktop", ctx)
@@ -1501,8 +1557,29 @@ def open_eloignement(shell, model, action="Eloignement"):
     _sync_bars(shell, session.enabled(), model)
 
 
+def _sync_deck(shell, state):
+    """L'onglet du volet latéral suit l'interrupteur, dès qu'il est connu."""
+    if state is None:
+        return
+    try:
+        deck.sync_deck(shell, state)
+    except Exception as exc:
+        shell.log(f"[eloignement] onglet du volet latéral : {exc}")
+
+
+def process_shell():
+    """Le shell qui vit depuis le démarrage (écoute des documents, sinon
+    session), pour un écran que LibreOffice crée sans passer par une action."""
+    if _watching[0] is not None:
+        return _watching[0].shell
+    from ..core.eloignement import session as session_mod
+    session = session_mod.current()
+    return session.shell if session is not None else None
+
+
 def _sync_bars(shell, enabled, model):
     """Barre d'outils de Writer ; menu de la fenêtre si c'est un document Writer."""
+    _sync_deck(shell, enabled)
     frame = _frame_of(model)
     syncs = (sync_toolbar, sync_menu) if _is_writer(model) else (sync_toolbar,)
     for sync in syncs:
