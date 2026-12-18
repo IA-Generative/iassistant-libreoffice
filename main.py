@@ -12,3 +12,14 @@ if _THIS_DIR and _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 from src.mirai.entrypoint import *  # noqa: F401,F403
+
+# L'onglet « Éloignement » du volet latéral est un second service du même
+# composant : ses modules sont ainsi ceux de la coquille, état compris. Une
+# panne à son import ne doit pas emporter l'assistant.
+try:
+    from src.mirai.ui.eloignement_volet import FACTORY as _FACTORY
+    from src.mirai.ui.eloignement_volet import PanelFactory as _PanelFactory
+
+    g_ImplementationHelper.addImplementation(_PanelFactory, _FACTORY, (_FACTORY,))  # noqa: F405
+except Exception:
+    pass

@@ -1,0 +1,564 @@
+"""Onglet « Éloignement » du volet latéral de Writer.
+
+LibreOffice crée un `SidebarPanel` par fenêtre de document, par la fabrique
+déclarée dans oxt/Factories.xcu. Le panneau héberge un `Volet`, qui montre
+selon le document :
+
+- un document lié à un dossier : son état, ses balises, ses actions (le
+  `Panel` de ui/eloignement.py, posé ici au lieu d'une fenêtre flottante) ;
+- tout autre document : le parcours d'un nouvel acte, dans l'ordre du métier.
+  Le dossier d'abord, puis le modèle, proposé d'après la mesure envisagée du
+  dossier, puis la création.
+
+Les contrôles sont ceux des boîtes de dialogue (`Form`), posés dans un
+conteneur AWT enfant de la fenêtre que le volet latéral fournit.
+"""
+
+import unicodedata
+
+import uno
+
+from ..core.eloignement import fill
+from ..core.eloignement import link as link_mod
+from ..core.eloignement import options as options_mod
+from ..core.eloignement.session import get_session
+from . import dsfr
+from . import eloignement as ui
+from . import eloignement_deck as deck
+
+try:
+    from com.sun.star.awt import XTextListener as _XTextListener
+    from com.sun.star.lang import XComponent as _XComponent
+    from com.sun.star.lang import XServiceInfo as _XServiceInfo
+    from com.sun.star.ui import XSidebarPanel as _XSidebarPanel
+    from com.sun.star.ui import XToolPanel as _XToolPanel
+    from com.sun.star.ui import XUIElement as _XUIElement
+    from com.sun.star.ui import XUIElementFactory as _XUIElementFactory
+except ImportError:  # hors LibreOffice (tests)
+    _XTextListener = _XComponent = _XServiceInfo = _XSidebarPanel = None
+    _XToolPanel = _XUIElement = _XUIElementFactory = None
+
+try:
+    from com.sun.star.ui.UIElementType import TOOLPANEL
+except Exception:
+    TOOLPANEL = 7
+
+FACTORY = "fr.gouv.interieur.mirai.EloignementPanelFactory"
+WIDTH = 330             # largeur de dessin, et largeur minimale demandée au volet
+MARGIN = 16
+
+
+# -- mesure envisagée du dossier → modèles proposés (pur) ------------------------------------
+
+# Éloignement nomme les mesures qu'un modèle crée par un code (`natures`) ; la
+# mesure envisagée d'un dossier est un texte libre. Ces libellés font le lien.
+NATURES = {
+    "OQTF": ("oqtf", "obligation de quitter"),
+    "PLACEMENT_CRA": ("placement cra", "placement en cra", "cra", "retention"),
+    "PROSECUTOR_INFORMATION": ("information procureur", "procureur"),
+    "AAR": ("aar", "assignation a residence", "assignation"),
+    "ADVERSARIAL_PROCEDURE": ("procedure contradictoire", "contradictoire"),
+    "RETURN_BAN": ("irtf", "interdiction de retour"),
+}
+
+
+def _plain(text):
+    text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
+    return " ".join(text.lower().replace("_", " ").replace("-", " ").split())
+
+
+def natures_of(mesure):
+    """Codes de mesure que désigne le texte d'une mesure envisagée."""
+    text = _plain(mesure)
+    if not text:
+        return set()
+    words = f" {text} "
+    return {code for code, names in NATURES.items()
+            if _plain(code) == text or any(f" {name} " in words for name in names)}
+
+
+def proposed(modeles, mesure):
+    """Les modèles qui créent la mesure envisagée ; vide si rien ne le dit."""
+    wanted = natures_of(mesure)
+    return [m for m in modeles if wanted & set(m.get("natures") or ())] if wanted else []
+
+
+def filtered(modeles, text):
+    """Les modèles dont le chemin ou le nom contient tous les mots saisis."""
+    words = _plain(text).split()
+    return [m for m in modeles if all(w in _plain(ui.modele_line(m)) for w in words)]
+
+
+def dossier_line(dossier):
+    """Une ligne de la liste, courte pour la largeur du volet : « NOM Prénom ·
+    JJ/MM/AAAA · mesure · n° X ». L'en-tête sous la liste dit le reste."""
+    born = ui.fr_date((dossier.get("identite") or {}).get("date_naissance"))
+    parts = [ui.person_label(dossier), born, ui.mesure_label(dossier),
+             f"n° {dossier.get('id')}"]
+    return " · ".join(p for p in parts if p)
+
+
+# -- contrôles dans la fenêtre du volet -------------------------------------------------------
+
+def make_container(uno_ctx, parent):
+    """Un conteneur AWT visible, enfant de la fenêtre `parent`."""
+    smgr = uno_ctx.getServiceManager()
+    container = smgr.createInstanceWithContext("com.sun.star.awt.UnoControlContainer", uno_ctx)
+    model = smgr.createInstanceWithContext("com.sun.star.awt.UnoControlContainerModel", uno_ctx)
+    try:
+        model.BackgroundColor = dsfr.TOKENS["bg"]   # les textes DSFR sont sombres
+    except Exception:
+        pass
+    container.setModel(model)
+    container.createPeer(parent.getToolkit(), parent)
+    container.setVisible(True)
+    return container
+
+
+class Host:
+    """Un conteneur AWT enfant de la fenêtre du volet, vu par `dsfr` comme le
+    couple (dialogue, modèle) d'une boîte : même façon d'y poser un contrôle.
+
+    Une boîte reçoit tous ses contrôles avant d'être affichée ; ce conteneur
+    l'est déjà. Un contrôle n'y entre donc qu'une fois ses propriétés posées
+    (à l'arrivée du suivant, ou par `flush`) : liste déroulante et texte sur
+    plusieurs lignes se décident à la création de la fenêtre du contrôle."""
+
+    def __init__(self, uno_ctx, parent):
+        self.ctx = uno_ctx
+        self.smgr = uno_ctx.getServiceManager()
+        self.container = make_container(uno_ctx, parent)
+        self._service = ""
+        self._pending = None
+
+    def _make(self, service):
+        return self.smgr.createInstanceWithContext(service, self.ctx)
+
+    def createInstance(self, service):
+        self._service = service
+        return self._make(service)
+
+    def insertByName(self, name, model):
+        self.flush()
+        control = self._make(self._service[:-len("Model")])
+        control.setModel(model)
+        self._pending = (name, control)
+
+    def getControl(self, name):
+        if self._pending is not None and self._pending[0] == name:
+            return self._pending[1]
+        return self.container.getControl(name)
+
+    def flush(self):
+        """Fait entrer dans le conteneur le dernier contrôle créé."""
+        if self._pending is not None:
+            name, control = self._pending
+            self._pending = None
+            self.container.addControl(name, control)
+
+
+class PanelForm(ui.Form):
+    """Les contrôles d'une boîte (`Form`), posés dans la fenêtre du volet."""
+
+    def __init__(self, session, parent):
+        self.session = session
+        self.dialog = self.model = Host(session.shell.uno_ctx, parent)
+        self.font = dsfr.probe_font(session.shell.toolkit())
+        self.models = {}
+        self.handlers = []
+        self.result = None
+
+    @property
+    def window(self):
+        return self.dialog.container
+
+    def on_typing(self, name, on_change):
+        handler = _Typing(on_change)
+        self.control(name).addTextListener(handler)
+        self.handlers.append(handler)
+
+    def flush(self):
+        self.dialog.flush()
+
+    def dispose(self):
+        try:
+            self.window.dispose()
+        except Exception:
+            pass
+
+
+class _Typing(*ui._bases(_XTextListener)):
+    def __init__(self, on_change):
+        self._on_change = on_change
+
+    def textChanged(self, _event):
+        try:
+            self._on_change()
+        except Exception:
+            pass
+
+    def disposing(self, _event):
+        pass
+
+
+# -- nouvel acte : dossier, modèle, création ---------------------------------------------------
+
+NO_DOSSIER = "Cherchez un dossier, puis choisissez-le dans la liste."
+PICK_DOSSIER = "Choisissez d'abord le dossier."
+PICK_MODELE = "Choisissez un modèle d'acte."
+ALL_MODELES = "Voir tous les modèles"
+ONLY_PROPOSED = "Voir les modèles proposés"
+
+
+class _Picker(ui.PrefecturePicker):
+    WIDTH = WIDTH - 2 * MARGIN      # toute la largeur du volet : le nom se lit en entier
+
+
+class NewAct:
+    """Le parcours d'un nouvel acte dans le volet : ① dossier ② modèle ③ création.
+
+    `form` offre les contrôles (`Form`), `ui_` les parcours déjà écrits
+    (génération, remplissage), `tool(nom, arguments, suite)` un tool Éloignement
+    joué en fond."""
+
+    HEIGHT = 730
+
+    def __init__(self, form, ui_, model, tool):
+        self.form, self.ui, self.doc, self.tool = form, ui_, model, tool
+        self.session = form.session
+        self.dossiers, self.header = [], {}
+        self.catalogue, self.shown, self.everything = [], [], False
+        self._build()
+        self.picker = _Picker(form, MARGIN, 8, self._prefecture)
+        self.render()
+
+    def _build(self):
+        f, w = self.form, WIDTH - 2 * MARGIN
+        f.label("d_title", "① Dossier", MARGIN, 44, w, 18, bold=True, size=9)
+        f.label("d_hint", "Nom et prénom, numéro étranger ou numéro de dossier.",
+                MARGIN, 64, w, 16, tone="text_mention", size=7)
+        f.edit("q", MARGIN, 82, w - 90, 28, on_enter=self.search)
+        f.button("go", "Chercher", MARGIN + w - 84, 82, 84, 28, self.search)
+        f.listbox("dossiers", MARGIN, 116, w, 92, on_select=self.dossier_picked)
+        f.label("header", NO_DOSSIER, MARGIN, 212, w, 90, multiline=True, tone="text_mention")
+        f.label("m_title", "② Modèle d'acte", MARGIN, 308, w, 18, bold=True, size=9)
+        f.label("m_hint", "", MARGIN, 328, w, 16, tone="text_mention", size=7)
+        f.label("filter_label", "Filtrer :", MARGIN, 353, 50, 18)
+        f.edit("filter", MARGIN + 52, 348, w - 52, 26)
+        f.on_typing("filter", self.show_modeles)
+        f.listbox("modeles", MARGIN, 380, w, 124)
+        f.link("scope", ALL_MODELES, MARGIN, 508, w, 20, self.toggle_scope)
+        f.label("status", "", MARGIN, 532, w, 34, multiline=True, tone="text_mention")
+        f.button("create", "③ Créer l'acte", MARGIN, 572, w, 32, self.create, primary=True)
+        f.button("fill", "Remplir ce document depuis le dossier", MARGIN, 612, w, 28,
+                 self.fill_document)
+        f.label("session", "", MARGIN, 648, w, 36, multiline=True)
+        f.button("reconnect", "Se reconnecter", MARGIN, 688, w, 28, self.reconnect)
+        f.show("scope", False)
+
+    def _has_placeholders(self):
+        try:
+            return bool(fill.find_placeholders(self.doc))
+        except Exception:
+            return False
+
+    def status(self, text, tone="text_mention"):
+        self.form.set_label("status", text, tone)
+
+    def render(self):
+        """Ce qui dépend de la session et du document, relu à chaque retour."""
+        text, tone, offer = self.session.session_line()
+        self.form.set_label("session", text if offer else "", ui.TONES.get(tone, "text_body"))
+        self.form.show("reconnect", offer)
+        self.form.show("fill", self._has_placeholders())
+
+    def reconnect(self):
+        self.ui.reconnect(self.doc)
+
+    # préfecture -------------------------------------------------------------------
+    def _prefecture(self, chosen):
+        """Dossiers et modèles sont ceux de la préfecture : tout repart du choix."""
+        self.dossiers, self.header, self.catalogue = [], {}, []
+        self.form.set_items("dossiers", [])
+        self.form.set_label("header", NO_DOSSIER, "text_mention")
+        self.show_modeles()
+        if not chosen:
+            self.status(ui.CHOOSE_PREFECTURE, "warning")
+            return
+        self.status("")
+        self.tool("eloignement_lister_modeles", {"q": ""}, self._catalogue)
+
+    def _failed(self, what, result):
+        self.status(f"{what} : {result.error}", "error")
+        self.render()
+
+    def _catalogue(self, result):
+        if not result.ok:
+            self._failed("Modèles indisponibles", result)
+            return
+        self.catalogue = [m for m in result.data.get("modeles", []) if isinstance(m, dict)]
+        self.show_modeles()
+
+    # ① dossier ---------------------------------------------------------------------
+    def search(self):
+        if self.picker.missing():
+            self.status(ui.CHOOSE_PREFECTURE, "warning")
+            return
+        q = self.form.text("q").strip()
+        if len(q) < 2:
+            self.status("Saisissez au moins deux caractères.", "warning")
+            return
+        self.status("Recherche du dossier…")
+        self.tool("eloignement_rechercher_dossier", {"q": q},
+                  lambda result: self._found(result, q))
+
+    def _found(self, result, q):
+        if not result.ok:
+            self._failed("Recherche impossible", result)
+            return
+        self.dossiers = [d for d in result.data.get("dossiers", []) if isinstance(d, dict)]
+        self.header = {}
+        self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers])
+        self.form.set_label("header", NO_DOSSIER, "text_mention")
+        self.show_modeles()
+        self.status(f"{len(self.dossiers)} dossier(s)." if self.dossiers
+                    else f"Aucun dossier ne correspond à « {q} ».")
+
+    def _current(self):
+        picked = self.form.selected("dossiers")
+        if picked and picked[0] < len(self.dossiers):
+            return self.dossiers[picked[0]]
+        return None
+
+    def dossier_picked(self):
+        dossier = self._current()
+        if dossier is None or dossier.get("id") == self.header.get("id"):
+            return                       # rien de choisi, ou le dossier déjà montré
+        self._show_dossier(dict(dossier))
+        wanted = dossier.get("id")
+        self.tool("eloignement_lire_dossier", {"dossier": str(wanted)},
+                  lambda result: self._read(result, wanted))
+
+    def _read(self, result, wanted):
+        current = self._current()
+        if not result.ok or current is None or current.get("id") != wanted:
+            return
+        full = dict(current)
+        full.update(result.data.get("dossier") or {})
+        self._show_dossier(full)
+
+    def _show_dossier(self, dossier):
+        self.header = dossier
+        self.everything = False
+        self.form.set_label("header", ui.header_text(dossier), "text_body")
+        reason = ui.blocked_reason(dossier)
+        self.status(reason, "warning" if reason else "text_mention")
+        self.show_modeles()
+
+    # ② modèle ----------------------------------------------------------------------
+    def toggle_scope(self):
+        self.everything = not self.everything
+        self.show_modeles()
+
+    def show_modeles(self):
+        """La liste : les modèles de la mesure envisagée du dossier quand elle
+        en désigne, tous sinon ou sur demande ; puis le filtre saisi."""
+        mesure = ui.mesure_label(self.header) if self.header else ""
+        suggested = proposed(self.catalogue, mesure)
+        narrowed = bool(suggested) and not self.everything
+        base = suggested if narrowed else self.catalogue
+        self.shown = filtered(base, self.form.text("filter"))
+        self.form.set_items("modeles", [ui.modele_line(m) for m in self.shown],
+                            (0,) if len(self.shown) == 1 else ())
+        self.form.set_label("m_hint", self._hint(mesure, suggested, narrowed))
+        self.form.set_label("scope", ONLY_PROPOSED if self.everything else ALL_MODELES)
+        self.form.show("scope", bool(suggested))
+
+    def _hint(self, mesure, suggested, narrowed):
+        if not self.catalogue:
+            return ""
+        if narrowed:
+            return f"Proposés pour la mesure envisagée ({mesure}) : {len(suggested)}."
+        if mesure and not suggested:
+            return f"Aucun modèle propre à « {mesure} » : tous les modèles."
+        return f"Tous les modèles : {len(self.catalogue)}."
+
+    def _modele(self):
+        picked = self.form.selected("modeles")
+        if picked and picked[0] < len(self.shown):
+            return self.shown[picked[0]]
+        return None
+
+    # ③ création ---------------------------------------------------------------------
+    def _dossier_ready(self):
+        if not self.header:
+            self.status(PICK_DOSSIER, "warning")
+            return None
+        reason = ui.blocked_reason(self.header)
+        if reason:
+            self.status(reason, "warning")
+            return None
+        return self.header
+
+    def create(self):
+        dossier = self._dossier_ready()
+        if dossier is None:
+            return
+        modele = self._modele()
+        if modele is None:
+            self.status(PICK_MODELE, "warning")
+            return
+        wanted = options_mod.required(modele)
+        chosen = ui.OptionsDialog(self.session, modele, wanted).run() if wanted else {}
+        if chosen is None:
+            return
+        self.status("")
+        self.ui.generate(self.doc, modele, dossier, chosen)
+
+    def fill_document(self):
+        dossier = self._dossier_ready()
+        if dossier is not None:
+            self.ui.fill_from(self.doc, dossier)
+
+
+# -- un volet par fenêtre ----------------------------------------------------------------------
+
+class Volet:
+    """Le contenu de l'onglet dans une fenêtre : il suit l'état du document.
+
+    `window` est la fenêtre que le volet latéral affiche, la même toute la vie
+    de l'onglet ; le contenu, lui, est remplacé quand le document devient lié."""
+
+    def __init__(self, uno_ctx, frame, parent, on_resized=None):
+        self.ctx, self.parent = uno_ctx, parent
+        self.on_resized = on_resized or (lambda: None)
+        self.doc = frame.getController().getModel()
+        self.window = make_container(uno_ctx, parent)
+        self.form = self.content = None
+        self.linked = None
+        self.height = NewAct.HEIGHT
+        self.disposed = False
+        deck.volets.append(self)
+        self.rebuild()
+
+    def rebuild(self):
+        """Pose le contenu qui convient au document, ou le met à jour s'il est
+        déjà le bon. Sans shell (LibreOffice crée parfois l'onglet avant la fin
+        du démarrage de l'extension), l'onglet reste vide : l'écoute des
+        documents rappelle `rebuild` dès qu'elle est en place."""
+        shell = ui.process_shell()
+        if shell is None or self.disposed:
+            return
+        linked = link_mod.read_link(self.doc) is not None
+        if self.form is not None and linked == self.linked:
+            self.content.render()
+            return
+        session = get_session(shell)
+        if session.ui is None:
+            session.ui = ui.EloignementUI(session)
+        self._clear()
+        self.form = PanelForm(session, self.window.getPeer())
+        self.linked = linked
+        if linked:
+            self.content = session.ui.embed_panel(self.doc, self.form)
+            self.height = ui.Panel.HEIGHT
+        else:
+            self.content = NewAct(self.form, session.ui, self.doc, self._tool(session))
+            self.height = NewAct.HEIGHT
+        self.form.flush()
+        self.fit()
+        self.on_resized()
+
+    def _tool(self, session):
+        return lambda name, args, then: ui.call_tool(session, self.doc, name, args, then)
+
+    def _clear(self):
+        if self.linked and self.content is not None:
+            self.content.close()
+        if self.form is not None:
+            self.form.dispose()
+        self.form = self.content = None
+
+    def fit(self):
+        """Fenêtre et contenu occupent la place que le volet latéral donne."""
+        try:
+            width = max(self.parent.getPosSize().Width, WIDTH)
+            self.window.setPosSize(0, 0, width, self.height, dsfr.POSSIZE)
+            if self.form is not None:
+                self.form.window.setPosSize(0, 0, width, self.height, dsfr.POSSIZE)
+        except Exception:
+            pass
+
+    def dispose(self):
+        self.disposed = True
+        if self in deck.volets:
+            deck.volets.remove(self)
+        self._clear()
+        try:
+            self.window.dispose()
+        except Exception:
+            pass
+
+
+# -- ce que LibreOffice instancie --------------------------------------------------------------
+
+class SidebarPanel(*ui._bases(_XUIElement, _XToolPanel, _XSidebarPanel, _XComponent)):
+    """Le panneau que le volet latéral affiche : une fenêtre, et sa hauteur."""
+
+    def __init__(self, uno_ctx, url, args):
+        self.ResourceURL, self.Type = url, TOOLPANEL
+        self.Frame = args.get("Frame")
+        self.sidebar = args.get("Sidebar")
+        self.volet = Volet(uno_ctx, self.Frame, args["ParentWindow"], self._resized)
+        self.Window = self.volet.window
+
+    def _resized(self):
+        try:
+            self.sidebar.requestLayout()
+        except Exception:
+            pass
+
+    # XUIElement
+    def getRealInterface(self):
+        return self
+
+    # XToolPanel
+    def createAccessible(self, _parent):
+        return None
+
+    # XSidebarPanel
+    def getHeightForWidth(self, _width):
+        self.volet.fit()
+        height = self.volet.height
+        return uno.createUnoStruct("com.sun.star.ui.LayoutSize", height, height, height)
+
+    def getMinimalWidth(self):
+        return WIDTH
+
+    # XComponent
+    def dispose(self):
+        self.volet.dispose()
+
+    def addEventListener(self, _listener):
+        pass
+
+    def removeEventListener(self, _listener):
+        pass
+
+
+class PanelFactory(*ui._bases(_XUIElementFactory, _XServiceInfo)):
+    def __init__(self, uno_ctx):
+        self.ctx = uno_ctx
+
+    def createUIElement(self, url, args):
+        return SidebarPanel(self.ctx, url, {a.Name: a.Value for a in args})
+
+    def getImplementationName(self):
+        return FACTORY
+
+    def supportsService(self, name):
+        return name == FACTORY
+
+    def getSupportedServiceNames(self):
+        return (FACTORY,)
+

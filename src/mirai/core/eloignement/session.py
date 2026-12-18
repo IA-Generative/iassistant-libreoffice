@@ -65,6 +65,11 @@ def get_session(shell):
     return session
 
 
+def current():
+    """La session du processus si elle existe déjà, sinon None."""
+    return _session[0]
+
+
 def reset_for_tests():
     _session[0] = None
 
