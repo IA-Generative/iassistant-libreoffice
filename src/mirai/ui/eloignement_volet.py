@@ -625,9 +625,9 @@ class NewAct:
         self._awaited.pop("dossier", None)      # sa lecture en cours dirait l'ancienne mesure
         self._ask("mesure", "eloignement_changer_mesure",
                   {"dossier": str(dossier_id), "mesure": wanted},
-                  lambda result: self._measure_saved(result, dossier_id))
+                  lambda result: self._measure_saved(result, dossier_id, wanted))
 
-    def _measure_saved(self, result, dossier_id):
+    def _measure_saved(self, result, dossier_id, wanted):
         if not result.ok:
             self._show_measure()         # la liste revient à ce que dit le dossier
             self._failed("Mesure non enregistrée", result)
@@ -644,7 +644,11 @@ class NewAct:
         if natures_of(ui.mesure_label(full)) != natures_of(ui.mesure_label(self.header)):
             self.checked = []            # autres actes : les modèles sont à choisir
         self._show_dossier(full)
-        if not ui.blocked_reason(self.header):
+        if _plain(ui.mesure_label(full)) != _plain(wanted):
+            # Éloignement a répondu sans la mesure demandée : on dit ce qu'il garde.
+            kept = ui.mesure_label(full) or "aucune"
+            self.status(f"Mesure gardée par Éloignement : {kept}.", "warning")
+        elif not ui.blocked_reason(self.header):
             self.status("Mesure envisagée enregistrée dans le dossier.", "success")
 
     # ② modèle ----------------------------------------------------------------------

@@ -268,6 +268,15 @@ def test_choosing_another_measure_writes_it_in_the_dossier_and_proposes_its_mode
     assert "enregistrée" in form.labels["status"]
 
 
+def test_the_measure_eloignement_kept_is_the_one_shown_when_it_is_not_the_one_asked(monkeypatch):
+    kept = _result(dossier={"id": 7, "mesure_envisagee": "OQTF"})
+    act, form, _, _ = _new_act(monkeypatch, saved=kept)
+    _pick_dossier(act, form)
+    _pick_measure(act, form, "Placement en CRA")
+    assert form.picked["mesure"] == [volet.MESURES.index("OQTF")]
+    assert "enregistrée" not in form.labels["status"] and "OQTF" in form.labels["status"]
+
+
 def test_choosing_the_measure_the_dossier_already_has_writes_nothing(monkeypatch):
     act, form, _, calls = _new_act(monkeypatch)
     _pick_dossier(act, form)
@@ -337,7 +346,8 @@ def test_a_measure_saved_after_another_dossier_was_chosen_does_not_change_the_on
     martin = {"id": 9, "identite": {"nom": "Martin", "prenom": "Léa"}, "mesure_envisagee": "AAR"}
     act, form, _, _ = _new_act(monkeypatch, dossiers=[DUPONT, martin])
     _pick_dossier(act, form, 1)
-    act._measure_saved(_result(dossier={"id": 7, "mesure_envisagee": "Placement en CRA"}), 7)
+    act._measure_saved(_result(dossier={"id": 7, "mesure_envisagee": "Placement en CRA"}), 7,
+                       "Placement en CRA")
     assert "MARTIN" in form.labels["header"] and "AAR" in form.labels["header"]
     assert "Placement en CRA" in form.items["dossiers"][0]      # sa ligne, elle, est à jour
 
