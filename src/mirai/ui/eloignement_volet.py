@@ -94,7 +94,8 @@ def filtered(modeles, text):
 STATUS_SIGNS = {"brouillon": "□", "en_construction": "◐", "en_instruction": "●",
                 "signe": "✓", "archive": "▣"}
 HANDLED_SIGN = "★"
-LEGEND = "□ brouillon   ◐ en construction   ● en instruction   ✓ signé   ★ traité par vous"
+# L'étoile est dite en toutes lettres : la police des libellés ne la dessine pas.
+LEGEND = "□ brouillon   ◐ en construction   ● en instruction   ✓ signé   étoile : traité par vous"
 
 
 def dossier_line(dossier):
