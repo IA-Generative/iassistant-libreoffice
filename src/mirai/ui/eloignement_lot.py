@@ -54,11 +54,11 @@ class Lot:
     def _answered(self, modele, result):
         if result.ok:
             self.created.append(modele)
-        elif not self._reconnected(modele, result.error):
+        elif not self._reconnected(result.error):
             self.failed.append((modele, result.error))
         self._next()
 
-    def _reconnected(self, modele, error):
+    def _reconnected(self, error):
         """Vrai si la session vient d'être retrouvée pour cet acte, qui sera
         alors redemandé ; une seconde perte sur le même acte est un échec."""
         key = len(self.created) + len(self.failed)

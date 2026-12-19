@@ -563,7 +563,7 @@ def test_no_control_overlaps_the_one_below_whatever_the_height():
     for height in (volet.BASE_HEIGHT, 901, 1400):
         for grow in (None, -500, 0, 37, 5000):
             at = volet.layout(330, height, grow)
-            for above, below in zip(order, order[1:]):
+            for above, below in zip(order, order[1:], strict=False):
                 assert _bottom(at[above]) <= at[below][1], (height, grow, above, below)
 
 

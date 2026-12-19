@@ -301,7 +301,7 @@ def shares(more, grow=None, lines=None, row=ROW):
     la main (« Agrandir », « Réduire ») : il fixe la part des dossiers, qui
     peut alors prendre sur la liste des modèles sans la rendre illisible."""
     want_d, want_m = (_wanted(n, base, row)
-                      for n, base in zip(lines or (None, None), (D_BASE, M_BASE)))
+                      for n, base in zip(lines or (None, None), (D_BASE, M_BASE), strict=True))
     if grow is not None:
         d = max(LIST_MIN - D_BASE, min(int(grow), more + M_BASE - LIST_MIN))
         return d, min(more - d, want_m)
