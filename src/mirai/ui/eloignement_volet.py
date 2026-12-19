@@ -26,9 +26,11 @@ from ..core.eloignement.session import get_session
 from . import dsfr
 from . import eloignement as ui
 from . import eloignement_deck as deck
+from . import eloignement_lot as lot
 
 try:
     from com.sun.star.awt import XTextListener as _XTextListener
+    from com.sun.star.awt import XWindowListener as _XWindowListener
     from com.sun.star.lang import XComponent as _XComponent
     from com.sun.star.lang import XServiceInfo as _XServiceInfo
     from com.sun.star.ui import XSidebarPanel as _XSidebarPanel
@@ -36,7 +38,7 @@ try:
     from com.sun.star.ui import XUIElement as _XUIElement
     from com.sun.star.ui import XUIElementFactory as _XUIElementFactory
 except ImportError:  # hors LibreOffice (tests)
-    _XTextListener = _XComponent = _XServiceInfo = _XSidebarPanel = None
+    _XTextListener = _XWindowListener = _XComponent = _XServiceInfo = _XSidebarPanel = None
     _XToolPanel = _XUIElement = _XUIElementFactory = None
 
 try:
@@ -192,11 +194,52 @@ class PanelForm(ui.Form):
     def flush(self):
         self.dialog.flush()
 
+    def row_height(self, name):
+        """Hauteur à l'écran d'une ligne de cette liste : celle de sa première
+        ligne, lue par l'accessibilité, seule à la connaître. None si la liste
+        est vide ou si la mesure n'a pas de sens."""
+        try:
+            node = self.control(name).getAccessibleContext()
+            for _ in range(4):                  # la liste, son cadre, puis la ligne
+                if not node.getAccessibleChildCount():
+                    break
+                node = node.getAccessibleChild(0).getAccessibleContext()
+            height = node.getSize().Height
+        except Exception:
+            return None
+        return int(height) if 10 <= height <= 40 else None
+
+    def place(self, name, x, y, w, h):
+        try:
+            self.control(name).setPosSize(x, y, w, h, dsfr.POSSIZE)
+        except Exception:
+            pass
+
     def dispose(self):
         try:
             self.window.dispose()
         except Exception:
             pass
+
+
+class _Resized(*ui._bases(_XWindowListener)):
+    def __init__(self, on_resize):
+        self._on_resize = on_resize
+
+    def windowResized(self, _event):
+        self._on_resize()
+
+    def windowMoved(self, _event):
+        pass
+
+    def windowShown(self, _event):
+        pass
+
+    def windowHidden(self, _event):
+        pass
+
+    def disposing(self, _event):
+        pass
 
 
 class _Typing(*ui._bases(_XTextListener)):
@@ -218,9 +261,79 @@ class _Typing(*ui._bases(_XTextListener)):
 NO_DOSSIER = "Cherchez un dossier, puis choisissez-le dans la liste."
 RECENTS = "Dossiers récents : choisissez-en un, ou cherchez-en un autre."
 PICK_DOSSIER = "Choisissez d'abord le dossier."
-PICK_MODELE = "Choisissez un modèle d'acte."
+PICK_MODELE = "Cochez au moins un modèle d'acte."
+CHECKED, UNCHECKED = "☑", "☐"
+CREATE_ONE = "③ Créer l'acte"
 ALL_MODELES = "Voir tous les modèles"
 ONLY_PROPOSED = "Voir les modèles proposés"
+
+
+BASE_HEIGHT = 742       # hauteur du parcours quand ses listes ont leur taille de base
+LIST_MIN = 56           # hauteur en dessous de laquelle une liste ne se lit plus
+ROW = 19                # hauteur d'une ligne de liste tant qu'elle n'a pas été mesurée
+STEP_LINES = 3          # lignes qu'un clic sur « Agrandir » ou « Réduire » ajoute ou retire
+D_BASE, M_BASE = 92, 124    # hauteur de base des listes : dossiers, modèles
+FILL_ROOM, SESSION_ROOM = 40, 76    # place des boutons du bas quand ils sont montrés
+
+
+def _wanted(lines, base, row):
+    """Ce qu'une liste de `lines` lignes gagnerait à dépasser sa taille de
+    base : rien si tout s'y lit déjà. Sans compte de lignes, sans limite."""
+    if lines is None:
+        return 10 ** 6
+    return max(0, lines * row + 26 - base)      # 26 : bordure et ascenseur horizontal
+
+
+def room(height, tail=(True, True)):
+    """Hauteur que les listes peuvent se partager : ce que l'onglet offre
+    au-delà du minimum, plus la place des boutons du bas quand ils sont
+    cachés (`tail` : « Remplir » montré, session à reconnecter)."""
+    spare = (0 if tail[0] else FILL_ROOM) + (0 if tail[1] else SESSION_ROOM)
+    return max(0, height - BASE_HEIGHT) + spare
+
+
+def shares(more, grow=None, lines=None, row=ROW):
+    """Ce que chaque liste (dossiers, modèles) gagne sur sa taille de base,
+    quand `more` est à partager.
+
+    Le partage se fait par moitié, mais une liste ne grandit pas au-delà de
+    ses lignes : ce qu'elle laisse va à l'autre. `grow` est le réglage fait à
+    la main (« Agrandir », « Réduire ») : il fixe la part des dossiers, qui
+    peut alors prendre sur la liste des modèles sans la rendre illisible."""
+    want_d, want_m = (_wanted(n, base, row)
+                      for n, base in zip(lines or (None, None), (D_BASE, M_BASE), strict=True))
+    if grow is not None:
+        d = max(LIST_MIN - D_BASE, min(int(grow), more + M_BASE - LIST_MIN))
+        return d, min(more - d, want_m)
+    d = min(want_d, more // 2)
+    m = min(want_m, more - d)
+    return min(want_d, more - m), m
+
+
+def layout(width, height, grow=None, lines=None, tail=(True, True), row=ROW):
+    """Place (x, y, largeur, hauteur) de chaque contrôle du parcours dans un
+    onglet de cette taille : tout suit la largeur de l'onglet, et la hauteur
+    disponible va aux deux listes, dans la limite de leurs lignes (`lines` :
+    nombre de dossiers, de modèles ; `row` : hauteur d'une ligne)."""
+    x, w = MARGIN, max(width, WIDTH) - 2 * MARGIN
+    d, m = shares(room(height, tail), grow, lines, row)
+    a = 116 + D_BASE + d                # sous la liste des dossiers
+    b = a + 184 + M_BASE + m            # sous la liste des modèles
+    c = b + 104 + (FILL_ROOM if tail[0] else 0)     # sous « Créer », et « Remplir » s'il est là
+    return {
+        "pref_label": (x, 13, 70, 20), "pref": (x + 72, 8, w - 72, 26),
+        "d_title": (x, 44, w, 18), "d_hint": (x, 64, w, 16),
+        "q": (x, 82, w - 90, 28), "go": (x + w - 84, 82, 84, 28),
+        "dossiers": (x, 116, w, D_BASE + d),
+        "grow": (x + w - 190, a + 2, 110, 18), "shrink": (x + w - 76, a + 2, 76, 18),
+        "header": (x, a + 22, w, 84),
+        "m_title": (x, a + 112, w, 18), "m_hint": (x, a + 132, w, 16),
+        "filter_label": (x, a + 157, 50, 18), "filter": (x + 52, a + 152, w - 52, 26),
+        "modeles": (x, a + 184, w, M_BASE + m),
+        "scope": (x, b + 4, w, 20), "status": (x, b + 28, w, 34),
+        "create": (x, b + 68, w, 32), "fill": (x, b + 108, w, 28),
+        "session": (x, c + 4, w, 36), "reconnect": (x, c + 44, w, 28),
+    }
 
 
 class _Picker(ui.PrefecturePicker):
@@ -234,41 +347,73 @@ class NewAct:
     (génération, remplissage), `tool(nom, arguments, suite)` un tool Éloignement
     joué en fond."""
 
-    HEIGHT = 730
+    HEIGHT = BASE_HEIGHT
 
     def __init__(self, form, ui_, model, tool):
         self.form, self.ui, self.doc, self.tool = form, ui_, model, tool
         self.session = form.session
         self.dossiers, self.header = [], {}
         self.catalogue, self.shown, self.everything = [], [], False
+        self.checked = []           # identifiants des modèles cochés, dans l'ordre des coches
+        self.creating = False       # un lot d'actes est en cours : « Créer » attend sa fin
+        self.size, self.grow = (WIDTH, self.HEIGHT), None    # `grow` : partage réglé à la main
+        self.tail = (True, True)    # boutons du bas montrés : « Remplir », session à reconnecter
+        self.row = None             # hauteur mesurée d'une ligne de liste
         self._awaited, self.closed = {}, False
         self._build()
         self.picker = _Picker(form, MARGIN, 8, self._prefecture)
         self.render()
 
     def _build(self):
-        f, w = self.form, WIDTH - 2 * MARGIN
-        f.label("d_title", "① Dossier", MARGIN, 44, w, 18, bold=True, size=9)
+        f, at = self.form, layout(WIDTH, self.HEIGHT)
+        f.label("d_title", "① Dossier", *at["d_title"], bold=True, size=9)
         f.label("d_hint", "Nom et prénom, numéro étranger ou numéro de dossier.",
-                MARGIN, 64, w, 16, tone="text_mention", size=7)
-        f.edit("q", MARGIN, 82, w - 90, 28, on_enter=self.search)
-        f.button("go", "Chercher", MARGIN + w - 84, 82, 84, 28, self.search)
-        f.listbox("dossiers", MARGIN, 116, w, 92, on_select=self.dossier_picked)
-        f.label("header", NO_DOSSIER, MARGIN, 212, w, 90, multiline=True, tone="text_mention")
-        f.label("m_title", "② Modèle d'acte", MARGIN, 308, w, 18, bold=True, size=9)
-        f.label("m_hint", "", MARGIN, 328, w, 16, tone="text_mention", size=7)
-        f.label("filter_label", "Filtrer :", MARGIN, 353, 50, 18)
-        f.edit("filter", MARGIN + 52, 348, w - 52, 26)
+                *at["d_hint"], tone="text_mention", size=7)
+        f.edit("q", *at["q"], on_enter=self.search)
+        f.button("go", "Chercher", *at["go"], self.search)
+        f.listbox("dossiers", *at["dossiers"], on_select=self.dossier_picked)
+        f.link("grow", "+ Agrandir la liste", *at["grow"], lambda: self.step(STEP_LINES))
+        f.link("shrink", "– Réduire", *at["shrink"], lambda: self.step(-STEP_LINES))
+        f.label("header", NO_DOSSIER, *at["header"], multiline=True, tone="text_mention")
+        f.label("m_title", "② Modèle d'acte", *at["m_title"], bold=True, size=9)
+        f.label("m_hint", "", *at["m_hint"], tone="text_mention", size=7)
+        f.label("filter_label", "Filtrer :", *at["filter_label"])
+        f.edit("filter", *at["filter"])
         f.on_typing("filter", self.show_modeles)
-        f.listbox("modeles", MARGIN, 380, w, 124)
-        f.link("scope", ALL_MODELES, MARGIN, 508, w, 20, self.toggle_scope)
-        f.label("status", "", MARGIN, 532, w, 34, multiline=True, tone="text_mention")
-        f.button("create", "③ Créer l'acte", MARGIN, 572, w, 32, self.create, primary=True)
-        f.button("fill", "Remplir ce document depuis le dossier", MARGIN, 612, w, 28,
+        f.listbox("modeles", *at["modeles"], on_select=self.modele_clicked)
+        f.link("scope", ALL_MODELES, *at["scope"], self.toggle_scope)
+        f.label("status", "", *at["status"], multiline=True, tone="text_mention")
+        f.button("create", CREATE_ONE, *at["create"], self.create, primary=True)
+        f.button("fill", "Remplir ce document depuis le dossier", *at["fill"],
                  self.fill_document)
-        f.label("session", "", MARGIN, 648, w, 36, multiline=True)
-        f.button("reconnect", "Se reconnecter", MARGIN, 688, w, 28, self.reconnect)
+        f.label("session", "", *at["session"], multiline=True)
+        f.button("reconnect", "Se reconnecter", *at["reconnect"], self.reconnect)
         f.show("scope", False)
+
+    def _layout(self, grow):
+        lines = (len(self.dossiers), len(self.shown))
+        return layout(*self.size, grow, lines, self.tail, self._row())
+
+    def _row(self):
+        """Hauteur d'une ligne de liste : elle dépend du système et de la
+        police, on la mesure sur la première liste qui a des lignes."""
+        if self.row is None:
+            for name in ("modeles", "dossiers"):
+                self.row = self.row or self.form.row_height(name)
+        return self.row or ROW
+
+    def resize(self, width, height):
+        """L'onglet a changé de taille : chaque contrôle prend sa nouvelle place."""
+        self.size = (width, height)
+        for name, place in self._layout(self.grow).items():
+            self.form.place(name, *place)
+
+    def step(self, lines):
+        """« Agrandir » ou « Réduire » : la liste des dossiers gagne ou rend
+        quelques lignes, à partir de sa taille du moment."""
+        now = self._layout(self.grow)["dossiers"][3] - D_BASE
+        self.grow = shares(room(self.size[1], self.tail), now + lines * self._row())[0]
+        self.resize(*self.size)
 
     def _has_placeholders(self):
         try:
@@ -284,7 +429,10 @@ class NewAct:
         text, tone, offer = self.session.session_line()
         self.form.set_label("session", text if offer else "", ui.TONES.get(tone, "text_body"))
         self.form.show("reconnect", offer)
-        self.form.show("fill", self._has_placeholders())
+        fill_offered = self._has_placeholders()
+        self.form.show("fill", fill_offered)
+        self.tail = (fill_offered, bool(offer))
+        self.resize(*self.size)         # la place des boutons cachés revient aux listes
 
     def reconnect(self):
         self.ui.reconnect(self.doc)
@@ -301,6 +449,7 @@ class NewAct:
 
         def answered(result):
             if not self.closed and self._awaited.get(kind) is ticket:
+                del self._awaited[kind]
                 then(result)
 
         self.tool(name, args, answered)
@@ -308,7 +457,7 @@ class NewAct:
     # préfecture -------------------------------------------------------------------
     def _prefecture(self, chosen):
         """Dossiers et modèles sont ceux de la préfecture : tout repart du choix."""
-        self.dossiers, self.header, self.catalogue = [], {}, []
+        self.dossiers, self.header, self.catalogue, self.checked = [], {}, [], []
         self._awaited.clear()
         self.form.set_items("dossiers", [])
         self.form.set_label("header", NO_DOSSIER, "text_mention")
@@ -319,6 +468,12 @@ class NewAct:
         self.status("")
         self._ask("modeles", "eloignement_lister_modeles", {"q": ""}, self._catalogue)
         self.show_recents()
+
+    def _catalogue_again(self):
+        """Les modèles n'ont pas pu être lus (service injoignable à
+        l'ouverture) : chaque recherche les redemande, sans rouvrir la fenêtre."""
+        if not self.catalogue and "modeles" not in self._awaited:
+            self._ask("modeles", "eloignement_lister_modeles", {"q": ""}, self._catalogue)
 
     def _failed(self, what, result):
         self.status(f"{what} : {result.error}", "error")
@@ -345,6 +500,7 @@ class NewAct:
             return
         self.status("Recherche du dossier…")
         self._awaited.pop("dossier", None)      # la liste change : sa lecture en cours aussi
+        self._catalogue_again()
         self._ask("recherche", "eloignement_rechercher_dossier", {"q": q},
                   lambda result: self._found(result, q))
 
@@ -353,6 +509,7 @@ class NewAct:
         l'agent a traités d'abord. Une recherche lancée entre-temps prime."""
         self._awaited.pop("dossier", None)
         self._ask("recherche", "eloignement_dossiers_recents", {}, self._recents)
+        self._catalogue_again()
 
     def _recents(self, result):
         """Proposés sans avoir été demandés : un échec ne s'affiche pas."""
@@ -364,7 +521,7 @@ class NewAct:
         self.header = {}
         self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers])
         self.form.set_label("header", invitation if self.dossiers else NO_DOSSIER, "text_mention")
-        self.show_modeles()
+        self.show_modeles()             # qui refait aussi le partage de la hauteur
 
     def _found(self, result, q):
         if not result.ok:
@@ -398,8 +555,13 @@ class NewAct:
         self._show_dossier(full)
 
     def _show_dossier(self, dossier):
+        if dossier.get("id") != self.header.get("id"):
+            self.checked = []           # autre dossier : ses modèles sont à choisir
         self.header = dossier
         self.everything = False
+        suggested = proposed(self.catalogue, ui.mesure_label(dossier))
+        if not self.checked and len(suggested) == 1:
+            self.checked = [str(suggested[0].get("id"))]    # seul à répondre à la mesure
         self.form.set_label("header", ui.header_text(dossier), "text_body")
         reason = ui.blocked_reason(dossier)
         self.status(reason, "warning" if reason else "text_mention")
@@ -418,8 +580,10 @@ class NewAct:
         narrowed = bool(suggested) and not self.everything
         base = suggested if narrowed else self.catalogue
         self.shown = filtered(base, self.form.text("filter"))
-        self.form.set_items("modeles", [ui.modele_line(m) for m in self.shown],
-                            (0,) if len(self.shown) == 1 else ())
+        self.form.set_items("modeles", [self._modele_line(m) for m in self.shown])
+        self.resize(*self.size)         # une liste plus courte ou plus longue : autre partage
+        count = len(self._checked_modeles())
+        self.form.set_label("create", f"③ Créer les {count} actes" if count > 1 else CREATE_ONE)
         self.form.set_label("m_hint", self._hint(mesure, suggested, narrowed))
         self.form.set_label("scope", ONLY_PROPOSED if self.everything else ALL_MODELES)
         self.form.show("scope", bool(suggested))
@@ -433,11 +597,28 @@ class NewAct:
             return f"Aucun modèle propre à « {mesure} » : tous les modèles."
         return f"Tous les modèles : {len(self.catalogue)}."
 
-    def _modele(self):
+    def _modele_line(self, modele):
+        mark = CHECKED if str(modele.get("id")) in self.checked else UNCHECKED
+        return f"{mark} {ui.modele_line(modele)}"
+
+    def modele_clicked(self):
+        """Un clic sur une ligne coche ou décoche son modèle. La liste est
+        redessinée sans ligne choisie : l'écho du même clic ne trouve rien."""
         picked = self.form.selected("modeles")
-        if picked and picked[0] < len(self.shown):
-            return self.shown[picked[0]]
-        return None
+        if not picked or picked[0] >= len(self.shown):
+            return
+        key = str(self.shown[picked[0]].get("id"))
+        if key in self.checked:
+            self.checked.remove(key)
+        else:
+            self.checked.append(key)
+        self.show_modeles()
+
+    def _checked_modeles(self):
+        """Les modèles cochés, dans l'ordre des coches ; un modèle que le
+        filtre cache reste coché."""
+        by_id = {str(m.get("id")): m for m in self.catalogue}
+        return [by_id[key] for key in self.checked if key in by_id]
 
     # ③ création ---------------------------------------------------------------------
     def _dossier_ready(self):
@@ -451,19 +632,48 @@ class NewAct:
         return self.header
 
     def create(self):
+        if self.creating:
+            return
         dossier = self._dossier_ready()
         if dossier is None:
             return
-        modele = self._modele()
-        if modele is None:
+        modeles = self._checked_modeles()
+        if not modeles:
             self.status(PICK_MODELE, "warning")
             return
-        wanted = options_mod.required(modele)
-        chosen = ui.OptionsDialog(self.session, modele, wanted).run() if wanted else {}
-        if chosen is None:
+        jobs = self._with_options(modeles)
+        if jobs is None:
             return
         self.status("")
-        self.ui.generate(self.doc, modele, dossier, chosen)
+        if len(jobs) == 1:
+            self.ui.generate(self.doc, jobs[0][0], dossier, jobs[0][1])
+            return
+        self.creating = True
+        lot.Lot(self.session, self.doc, dossier, jobs,
+                lambda text: self._lot_done(dossier, text)).start()
+
+    def _with_options(self, modeles):
+        """Chaque modèle avec les options qu'il exige, demandées l'une après
+        l'autre avant toute création ; None si l'agent renonce à l'une d'elles."""
+        jobs = []
+        for modele in modeles:
+            wanted = options_mod.required(modele)
+            chosen = ui.OptionsDialog(self.session, modele, wanted).run() if wanted else {}
+            if chosen is None:
+                return None
+            jobs.append((modele, chosen))
+        return jobs
+
+    def _lot_done(self, dossier, text):
+        """Vrai si le compte rendu a pu être montré dans l'onglet."""
+        self.creating = False
+        if self.closed:
+            return False
+        if self.header.get("id") == dossier.get("id"):
+            self.checked = []           # les coches d'un autre dossier, choisi depuis, restent
+        self.show_modeles()
+        self.status(text.split("\n")[0], "success")
+        return True
 
     def fill_document(self):
         dossier = self._dossier_ready()
@@ -484,10 +694,16 @@ class Volet:
         self.on_resized = on_resized or (lambda: None)
         self.doc = frame.getController().getModel()
         self.window = make_container(uno_ctx, parent)
+        self._resized = _Resized(self.fit)
+        try:
+            parent.addWindowListener(self._resized)     # le volet latéral change de taille
+        except Exception:
+            pass
         self.form = self.content = None
         self.linked = None
         self.height = NewAct.HEIGHT
         self.disposed = False
+        self._fitted = None         # dernière taille posée : la reposer ne sert à rien
         deck.volets.append(self)
         self.rebuild()
 
@@ -529,18 +745,37 @@ class Volet:
             self.form.dispose()
         self.form = self.content = None
 
+    @property
+    def stretches(self):
+        """Le parcours d'un nouvel acte prend toute la hauteur offerte : ses
+        listes en profitent. Le volet d'un acte lié garde sa hauteur."""
+        return hasattr(self.content, "resize")
+
     def fit(self):
         """Fenêtre et contenu occupent la place que le volet latéral donne."""
+        if self.disposed:
+            return
         try:
-            width = max(self.parent.getPosSize().Width, WIDTH)
-            self.window.setPosSize(0, 0, width, self.height, dsfr.POSSIZE)
+            given = self.parent.getPosSize()
+            width = max(given.Width, WIDTH)
+            height = max(given.Height, self.height) if self.stretches else self.height
+            if (width, height, id(self.form)) == self._fitted:
+                return
+            self._fitted = (width, height, id(self.form))
+            self.window.setPosSize(0, 0, width, height, dsfr.POSSIZE)
             if self.form is not None:
-                self.form.window.setPosSize(0, 0, width, self.height, dsfr.POSSIZE)
+                self.form.window.setPosSize(0, 0, width, height, dsfr.POSSIZE)
+            if self.stretches:
+                self.content.resize(width, height)
         except Exception:
             pass
 
     def dispose(self):
         self.disposed = True
+        try:
+            self.parent.removeWindowListener(self._resized)
+        except Exception:
+            pass
         if self in deck.volets:
             deck.volets.remove(self)
         self._clear()
@@ -580,7 +815,8 @@ class SidebarPanel(*ui._bases(_XUIElement, _XToolPanel, _XSidebarPanel, _XCompon
     def getHeightForWidth(self, _width):
         self.volet.fit()
         height = self.volet.height
-        return uno.createUnoStruct("com.sun.star.ui.LayoutSize", height, height, height)
+        most = -1 if self.volet.stretches else height      # -1 : autant que le volet en offre
+        return uno.createUnoStruct("com.sun.star.ui.LayoutSize", height, most, height)
 
     def getMinimalWidth(self):
         return WIDTH
