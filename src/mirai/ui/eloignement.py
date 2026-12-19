@@ -972,7 +972,11 @@ class EloignementUI:
         return panel
 
     def embed_panel(self, model, form):
-        """Le document lié, dans l'onglet du volet latéral de sa fenêtre."""
+        """Le document lié, dans l'onglet du volet latéral de sa fenêtre. Il
+        y remplace le volet que ce document aurait déjà ailleurs."""
+        shown = self.panel_of(model)
+        if shown is not None:
+            shown.close()
         panel = Panel(self, model, form)
         self.panels[id(model)] = panel
         self.load_context(model)

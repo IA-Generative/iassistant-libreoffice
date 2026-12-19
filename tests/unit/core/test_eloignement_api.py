@@ -26,6 +26,27 @@ def test_search_sends_the_single_field_as_is():
     assert relay.calls[0]["path"] == "eloignement/v1/dossiers?q=KOFFI+Marc+17%2F04%2F1992&limit=20"
 
 
+def test_recent_dossiers_are_asked_by_status_without_any_text():
+    c, relay = client((200, {}, {"items": [{"id": 7}]}), (200, {}, {"items": []}))
+    assert c.recents() == [{"id": 7}]
+    c.recents(mine=True)
+    assert relay.calls[0]["path"] == (
+        "eloignement/v1/dossiers?statut=en_construction&statut=en_instruction&statut=signe&limit=20")
+    assert relay.calls[1]["path"].endswith("&limit=20&mes_dossiers=true")
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
+def test_an_eloignement_that_cannot_list_without_text_gives_no_recent_dossier(status):
+    c, _ = client((status, {}, {"detail": "q est requis"}))
+    assert c.recents() == []
+
+
+def test_recent_dossiers_still_report_a_lost_session():
+    c, _ = client((401, {}, {}))
+    with pytest.raises(api.EloignementError):
+        c.recents()
+
+
 @pytest.mark.parametrize("bad", ["../admin", "12/../34", "a b", "", "%2e%2e", "x" * 80, None])
 def test_an_identifier_from_a_received_file_never_reaches_the_path(bad):
     c, relay = client()
