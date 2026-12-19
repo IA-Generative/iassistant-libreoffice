@@ -21,6 +21,7 @@ import uno
 from ..core.eloignement import fill
 from ..core.eloignement import link as link_mod
 from ..core.eloignement import options as options_mod
+from ..core.eloignement import recents as recents_mod
 from ..core.eloignement.session import get_session
 from . import dsfr
 from . import eloignement as ui
@@ -89,13 +90,23 @@ def filtered(modeles, text):
     return [m for m in modeles if all(w in _plain(ui.modele_line(m)) for w in words)]
 
 
+# Le statut d'un dossier, en un signe : une liste AWT n'affiche que du texte.
+STATUS_SIGNS = {"brouillon": "□", "en_construction": "◐", "en_instruction": "●",
+                "signe": "✓", "archive": "▣"}
+HANDLED_SIGN = "★"
+LEGEND = "□ brouillon   ◐ en construction   ● en instruction   ✓ signé   ★ traité par vous"
+
+
 def dossier_line(dossier):
-    """Une ligne de la liste, courte pour la largeur du volet : « NOM Prénom ·
+    """Une ligne de la liste, courte pour la largeur du volet : le signe du
+    statut, « ★ » si l'agent a traité le dossier, puis « NOM Prénom ·
     JJ/MM/AAAA · mesure · n° X ». L'en-tête sous la liste dit le reste."""
     born = ui.fr_date((dossier.get("identite") or {}).get("date_naissance"))
     parts = [ui.person_label(dossier), born, ui.mesure_label(dossier),
              f"n° {dossier.get('id')}"]
-    return " · ".join(p for p in parts if p)
+    signs = [STATUS_SIGNS.get(str(dossier.get("statut_detaille") or ""), ""),
+             HANDLED_SIGN if dossier.get(recents_mod.MARK) else ""]
+    return " ".join([s for s in signs if s] + [" · ".join(p for p in parts if p)])
 
 
 # -- contrôles dans la fenêtre du volet -------------------------------------------------------
@@ -204,6 +215,7 @@ class _Typing(*ui._bases(_XTextListener)):
 # -- nouvel acte : dossier, modèle, création ---------------------------------------------------
 
 NO_DOSSIER = "Cherchez un dossier, puis choisissez-le dans la liste."
+RECENTS = "Dossiers récents : choisissez-en un, ou cherchez-en un autre."
 PICK_DOSSIER = "Choisissez d'abord le dossier."
 PICK_MODELE = "Choisissez un modèle d'acte."
 ALL_MODELES = "Voir tous les modèles"
@@ -228,6 +240,7 @@ class NewAct:
         self.session = form.session
         self.dossiers, self.header = [], {}
         self.catalogue, self.shown, self.everything = [], [], False
+        self._awaited, self.closed = {}, False
         self._build()
         self.picker = _Picker(form, MARGIN, 8, self._prefecture)
         self.render()
@@ -275,10 +288,27 @@ class NewAct:
     def reconnect(self):
         self.ui.reconnect(self.doc)
 
+    def close(self):
+        """Le contenu quitte l'onglet : plus aucune réponse n'y est écrite."""
+        self.closed = True
+
+    def _ask(self, kind, name, args, then):
+        """Appelle Éloignement en fond. La réponse n'est écoutée que si elle
+        est encore attendue : une demande plus récente du même genre, un
+        changement de préfecture ou la fermeture du contenu la périment."""
+        ticket = self._awaited[kind] = object()
+
+        def answered(result):
+            if not self.closed and self._awaited.get(kind) is ticket:
+                then(result)
+
+        self.tool(name, args, answered)
+
     # préfecture -------------------------------------------------------------------
     def _prefecture(self, chosen):
         """Dossiers et modèles sont ceux de la préfecture : tout repart du choix."""
         self.dossiers, self.header, self.catalogue = [], {}, []
+        self._awaited.clear()
         self.form.set_items("dossiers", [])
         self.form.set_label("header", NO_DOSSIER, "text_mention")
         self.show_modeles()
@@ -286,7 +316,8 @@ class NewAct:
             self.status(ui.CHOOSE_PREFECTURE, "warning")
             return
         self.status("")
-        self.tool("eloignement_lister_modeles", {"q": ""}, self._catalogue)
+        self._ask("modeles", "eloignement_lister_modeles", {"q": ""}, self._catalogue)
+        self.show_recents()
 
     def _failed(self, what, result):
         self.status(f"{what} : {result.error}", "error")
@@ -305,22 +336,40 @@ class NewAct:
             self.status(ui.CHOOSE_PREFECTURE, "warning")
             return
         q = self.form.text("q").strip()
+        if not q:
+            self.show_recents()
+            return
         if len(q) < 2:
             self.status("Saisissez au moins deux caractères.", "warning")
             return
         self.status("Recherche du dossier…")
-        self.tool("eloignement_rechercher_dossier", {"q": q},
+        self._awaited.pop("dossier", None)      # la liste change : sa lecture en cours aussi
+        self._ask("recherche", "eloignement_rechercher_dossier", {"q": q},
                   lambda result: self._found(result, q))
+
+    def show_recents(self):
+        """Sans texte cherché, la liste montre les dossiers récents : ceux que
+        l'agent a traités d'abord. Une recherche lancée entre-temps prime."""
+        self._awaited.pop("dossier", None)
+        self._ask("recherche", "eloignement_dossiers_recents", {}, self._recents)
+
+    def _recents(self, result):
+        """Proposés sans avoir été demandés : un échec ne s'affiche pas."""
+        if result.ok:
+            self._list(result.data.get("dossiers", []), RECENTS + "\n" + LEGEND)
+
+    def _list(self, dossiers, invitation):
+        self.dossiers = [d for d in dossiers if isinstance(d, dict)]
+        self.header = {}
+        self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers])
+        self.form.set_label("header", invitation if self.dossiers else NO_DOSSIER, "text_mention")
+        self.show_modeles()
 
     def _found(self, result, q):
         if not result.ok:
             self._failed("Recherche impossible", result)
             return
-        self.dossiers = [d for d in result.data.get("dossiers", []) if isinstance(d, dict)]
-        self.header = {}
-        self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers])
-        self.form.set_label("header", NO_DOSSIER, "text_mention")
-        self.show_modeles()
+        self._list(result.data.get("dossiers", []), NO_DOSSIER + "\n" + LEGEND)
         self.status(f"{len(self.dossiers)} dossier(s)." if self.dossiers
                     else f"Aucun dossier ne correspond à « {q} ».")
 
@@ -336,7 +385,7 @@ class NewAct:
             return                       # rien de choisi, ou le dossier déjà montré
         self._show_dossier(dict(dossier))
         wanted = dossier.get("id")
-        self.tool("eloignement_lire_dossier", {"dossier": str(wanted)},
+        self._ask("dossier", "eloignement_lire_dossier", {"dossier": str(wanted)},
                   lambda result: self._read(result, wanted))
 
     def _read(self, result, wanted):
@@ -473,7 +522,7 @@ class Volet:
         return lambda name, args, then: ui.call_tool(session, self.doc, name, args, then)
 
     def _clear(self):
-        if self.linked and self.content is not None:
+        if self.content is not None:
             self.content.close()
         if self.form is not None:
             self.form.dispose()

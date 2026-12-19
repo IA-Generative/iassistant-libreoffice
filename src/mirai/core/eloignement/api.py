@@ -69,6 +69,10 @@ TRANSIENT = {0, 408, 429, 502, 503, 504}
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
+# Statuts détaillés d'un dossier qui peut recevoir un acte.
+OPEN_STATUSES = ("en_construction", "en_instruction", "signe")
+
+
 class EloignementError(Exception):
     """Refus ou panne, avec un message lisible par l'agent."""
 
@@ -272,6 +276,21 @@ class Client:
 
     def rechercher(self, q):
         data, _ = self._call("GET", ROUTES["dossiers"] + self._query({"q": q, "limit": 20}))
+        return _items(data)
+
+    def recents(self, mine=False):
+        """Dossiers ouverts aux actes, sans texte cherché : ceux de la
+        préfecture, ou ceux que l'agent y a créés (`mine`). Une Éloignement qui
+        ne sait pas répondre sans texte rend une liste vide."""
+        pairs = [("statut", statut) for statut in OPEN_STATUSES] + [("limit", 20)]
+        if mine:
+            pairs.append(("mes_dossiers", "true"))
+        try:
+            data, _ = self._call("GET", ROUTES["dossiers"] + "?" + urlencode(pairs))
+        except EloignementError as exc:
+            if exc.status in (400, 404, 405, 422):
+                return []
+            raise
         return _items(data)
 
     def dossier(self, dossier_id):

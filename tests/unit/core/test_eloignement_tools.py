@@ -12,9 +12,10 @@ def _ctx(model=None):
                            on_main=lambda work, timeout=None: work())
 
 
-def _session(monkeypatch, tmp_path, doc, acte, opened=None):
+def _session(monkeypatch, tmp_path, doc, acte, opened=None, handled=None):
     state = SimpleNamespace(empty=[], labels={})
     opened = [] if opened is None else opened
+    handled = [] if handled is None else handled
     client = SimpleNamespace(
         prefecture="lozere",
         generer=lambda dossier, modele, options: acte,
@@ -24,6 +25,7 @@ def _session(monkeypatch, tmp_path, doc, acte, opened=None):
         require=lambda: None, client=client, workdir=str(tmp_path), ui=None,
         open_linked=lambda path, link, **_kwargs: opened.append(link) or doc,
         attach=lambda _model: state,
+        remember_dossier=lambda dossier, prefecture=None: handled.append((dossier, prefecture)),
         log=lambda _message: None)
     monkeypatch.setattr(tools, "get_session", lambda _shell: session)
     return state
@@ -76,3 +78,14 @@ def test_the_generated_act_remembers_the_prefecture_it_was_made_for(monkeypatch,
     tools.generer_acte(_ctx(), {"dossier": "12", "modele": "oqtf"})
 
     assert opened[0].prefecture == "lozere"
+
+
+def test_the_dossier_of_a_generated_act_joins_the_agent_s_recent_dossiers(monkeypatch, tmp_path):
+    acte = {"id": "7", "nom": "oqtf.odt", "version": "1", "modele": {"nom": "OQTF"},
+            "balises_vides": []}
+    handled = []
+    _session(monkeypatch, tmp_path, FakeWriterDoc(text="Acte."), acte, handled=handled)
+
+    tools.generer_acte(_ctx(), {"dossier": "12", "modele": "oqtf"})
+
+    assert handled == [("12", "lozere")]

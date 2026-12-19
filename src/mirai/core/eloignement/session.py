@@ -26,6 +26,7 @@ from ..ui_thread import MainThreadDispatcher
 from . import api
 from . import link as link_mod
 from . import outbox as outbox_mod
+from . import recents as recents_mod
 from . import snapshot as snapshot_mod
 
 try:
@@ -219,6 +220,14 @@ class Session:
             self.choose_prefecture("")
         offer["choisie"] = self.prefecture or offer["courante"]
         return offer
+
+    def handled_dossiers(self):
+        """Numéros des dossiers traités depuis ce poste dans la préfecture choisie."""
+        return recents_mod.handled(self.root, self.prefecture)
+
+    def remember_dossier(self, dossier_id, prefecture=None):
+        recents_mod.remember(self.root, self.prefecture if prefecture is None else prefecture,
+                             dossier_id)
 
     def choose_prefecture(self, prefecture):
         self.prefecture = str(prefecture or "").strip()
