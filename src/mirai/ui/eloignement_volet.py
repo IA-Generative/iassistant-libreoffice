@@ -253,28 +253,70 @@ ALL_MODELES = "Voir tous les modèles"
 ONLY_PROPOSED = "Voir les modèles proposés"
 
 
-BASE_HEIGHT = 730       # hauteur du parcours quand ses listes ont leur taille minimale
+BASE_HEIGHT = 742       # hauteur du parcours quand ses listes ont leur taille de base
+LIST_MIN = 56           # hauteur en dessous de laquelle une liste ne se lit plus
+ROW = 19                # hauteur d'une ligne de liste, à peu près
+STEP = 3 * ROW          # ce qu'un clic sur « Agrandir » ou « Réduire » ajoute ou retire
+D_BASE, M_BASE = 92, 124    # hauteur de base des listes : dossiers, modèles
+FILL_ROOM, SESSION_ROOM = 40, 76    # place des boutons du bas quand ils sont montrés
 
 
-def layout(width, height):
+def _wanted(lines, base):
+    """Ce qu'une liste de `lines` lignes gagnerait à dépasser sa taille de
+    base : rien si tout s'y lit déjà. Sans compte de lignes, sans limite."""
+    if lines is None:
+        return 10 ** 6
+    return max(0, lines * ROW + 26 - base)      # 26 : bordure et ascenseur horizontal
+
+
+def room(height, tail=(True, True)):
+    """Hauteur que les listes peuvent se partager : ce que l'onglet offre
+    au-delà du minimum, plus la place des boutons du bas quand ils sont
+    cachés (`tail` : « Remplir » montré, session à reconnecter)."""
+    spare = (0 if tail[0] else FILL_ROOM) + (0 if tail[1] else SESSION_ROOM)
+    return max(0, height - BASE_HEIGHT) + spare
+
+
+def shares(more, grow=None, lines=None):
+    """Ce que chaque liste (dossiers, modèles) gagne sur sa taille de base,
+    quand `more` est à partager.
+
+    Le partage se fait par moitié, mais une liste ne grandit pas au-delà de
+    ses lignes : ce qu'elle laisse va à l'autre. `grow` est le réglage fait à
+    la main (« Agrandir », « Réduire ») : il fixe la part des dossiers, qui
+    peut alors prendre sur la liste des modèles sans la rendre illisible."""
+    want_d, want_m = (_wanted(n, base) for n, base in zip(lines or (None, None), (D_BASE, M_BASE)))
+    if grow is not None:
+        d = max(LIST_MIN - D_BASE, min(int(grow), more + M_BASE - LIST_MIN))
+        return d, min(more - d, want_m)
+    d = min(want_d, more // 2)
+    m = min(want_m, more - d)
+    return min(want_d, more - m), m
+
+
+def layout(width, height, grow=None, lines=None, tail=(True, True)):
     """Place (x, y, largeur, hauteur) de chaque contrôle du parcours dans un
     onglet de cette taille : tout suit la largeur de l'onglet, et la hauteur
-    au-delà du minimum va aux deux listes, par moitié."""
+    disponible va aux deux listes, dans la limite de leurs lignes (`lines` :
+    nombre de dossiers, de modèles)."""
     x, w = MARGIN, max(width, WIDTH) - 2 * MARGIN
-    more = max(0, height - BASE_HEIGHT)
-    d = more // 2               # ce que gagne la liste des dossiers
+    d, m = shares(room(height, tail), grow, lines)
+    a = 116 + D_BASE + d                # sous la liste des dossiers
+    b = a + 184 + M_BASE + m            # sous la liste des modèles
+    c = b + 104 + (FILL_ROOM if tail[0] else 0)     # sous « Créer », et « Remplir » s'il est là
     return {
         "pref_label": (x, 13, 70, 20), "pref": (x + 72, 8, w - 72, 26),
         "d_title": (x, 44, w, 18), "d_hint": (x, 64, w, 16),
         "q": (x, 82, w - 90, 28), "go": (x + w - 84, 82, 84, 28),
-        "dossiers": (x, 116, w, 92 + d),
-        "header": (x, 212 + d, w, 90),
-        "m_title": (x, 308 + d, w, 18), "m_hint": (x, 328 + d, w, 16),
-        "filter_label": (x, 353 + d, 50, 18), "filter": (x + 52, 348 + d, w - 52, 26),
-        "modeles": (x, 380 + d, w, 124 + more - d),
-        "scope": (x, 508 + more, w, 20), "status": (x, 532 + more, w, 34),
-        "create": (x, 572 + more, w, 32), "fill": (x, 612 + more, w, 28),
-        "session": (x, 648 + more, w, 36), "reconnect": (x, 688 + more, w, 28),
+        "dossiers": (x, 116, w, D_BASE + d),
+        "grow": (x + w - 190, a + 2, 110, 18), "shrink": (x + w - 76, a + 2, 76, 18),
+        "header": (x, a + 22, w, 84),
+        "m_title": (x, a + 112, w, 18), "m_hint": (x, a + 132, w, 16),
+        "filter_label": (x, a + 157, 50, 18), "filter": (x + 52, a + 152, w - 52, 26),
+        "modeles": (x, a + 184, w, M_BASE + m),
+        "scope": (x, b + 4, w, 20), "status": (x, b + 28, w, 34),
+        "create": (x, b + 68, w, 32), "fill": (x, b + 108, w, 28),
+        "session": (x, c + 4, w, 36), "reconnect": (x, c + 44, w, 28),
     }
 
 
@@ -298,6 +340,8 @@ class NewAct:
         self.catalogue, self.shown, self.everything = [], [], False
         self.checked = []           # identifiants des modèles cochés, dans l'ordre des coches
         self.creating = False       # un lot d'actes est en cours : « Créer » attend sa fin
+        self.size, self.grow = (WIDTH, self.HEIGHT), None    # `grow` : partage réglé à la main
+        self.tail = (True, True)    # boutons du bas montrés : « Remplir », session à reconnecter
         self._awaited, self.closed = {}, False
         self._build()
         self.picker = _Picker(form, MARGIN, 8, self._prefecture)
@@ -311,6 +355,8 @@ class NewAct:
         f.edit("q", *at["q"], on_enter=self.search)
         f.button("go", "Chercher", *at["go"], self.search)
         f.listbox("dossiers", *at["dossiers"], on_select=self.dossier_picked)
+        f.link("grow", "+ Agrandir la liste", *at["grow"], lambda: self.step(STEP))
+        f.link("shrink", "– Réduire", *at["shrink"], lambda: self.step(-STEP))
         f.label("header", NO_DOSSIER, *at["header"], multiline=True, tone="text_mention")
         f.label("m_title", "② Modèle d'acte", *at["m_title"], bold=True, size=9)
         f.label("m_hint", "", *at["m_hint"], tone="text_mention", size=7)
@@ -327,10 +373,22 @@ class NewAct:
         f.button("reconnect", "Se reconnecter", *at["reconnect"], self.reconnect)
         f.show("scope", False)
 
+    def _layout(self, grow):
+        lines = (len(self.dossiers), len(self.shown))
+        return layout(*self.size, grow, lines, self.tail)
+
     def resize(self, width, height):
         """L'onglet a changé de taille : chaque contrôle prend sa nouvelle place."""
-        for name, place in layout(width, height).items():
+        self.size = (width, height)
+        for name, place in self._layout(self.grow).items():
             self.form.place(name, *place)
+
+    def step(self, by):
+        """« Agrandir » ou « Réduire » : la liste des dossiers gagne ou rend
+        quelques lignes, à partir de sa taille du moment."""
+        now = self._layout(self.grow)["dossiers"][3] - D_BASE
+        self.grow = shares(room(self.size[1], self.tail), now + by)[0]
+        self.resize(*self.size)
 
     def _has_placeholders(self):
         try:
@@ -346,7 +404,10 @@ class NewAct:
         text, tone, offer = self.session.session_line()
         self.form.set_label("session", text if offer else "", ui.TONES.get(tone, "text_body"))
         self.form.show("reconnect", offer)
-        self.form.show("fill", self._has_placeholders())
+        fill_offered = self._has_placeholders()
+        self.form.show("fill", fill_offered)
+        self.tail = (fill_offered, bool(offer))
+        self.resize(*self.size)         # la place des boutons cachés revient aux listes
 
     def reconnect(self):
         self.ui.reconnect(self.doc)
@@ -426,7 +487,7 @@ class NewAct:
         self.header = {}
         self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers])
         self.form.set_label("header", invitation if self.dossiers else NO_DOSSIER, "text_mention")
-        self.show_modeles()
+        self.show_modeles()             # qui refait aussi le partage de la hauteur
 
     def _found(self, result, q):
         if not result.ok:
@@ -486,6 +547,7 @@ class NewAct:
         base = suggested if narrowed else self.catalogue
         self.shown = filtered(base, self.form.text("filter"))
         self.form.set_items("modeles", [self._modele_line(m) for m in self.shown])
+        self.resize(*self.size)         # une liste plus courte ou plus longue : autre partage
         count = len(self._checked_modeles())
         self.form.set_label("create", f"③ Créer les {count} actes" if count > 1 else CREATE_ONE)
         self.form.set_label("m_hint", self._hint(mesure, suggested, narrowed))

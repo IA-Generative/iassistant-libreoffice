@@ -554,12 +554,87 @@ def test_a_taller_tab_gives_its_extra_height_to_the_two_lists():
 
 
 def test_no_control_overlaps_the_one_below_whatever_the_height():
-    order = ["d_title", "d_hint", "q", "dossiers", "header", "m_title", "m_hint", "filter",
-             "modeles", "scope", "status", "create", "fill", "session", "reconnect"]
+    order = ["d_title", "d_hint", "q", "dossiers", "grow", "header", "m_title", "m_hint",
+             "filter", "modeles", "scope", "status", "create", "fill", "session", "reconnect"]
     for height in (volet.BASE_HEIGHT, 901, 1400):
-        at = volet.layout(330, height)
-        for above, below in zip(order, order[1:]):
-            assert _bottom(at[above]) <= at[below][1], (height, above, below)
+        for grow in (None, -500, 0, 37, 5000):
+            at = volet.layout(330, height, grow)
+            for above, below in zip(order, order[1:]):
+                assert _bottom(at[above]) <= at[below][1], (height, grow, above, below)
+
+
+MANY = [{"id": f"m{n}", "nom": f"Modèle {n}", "chemin": "Divers", "natures": []}
+        for n in range(30)]
+
+
+def test_a_short_list_of_models_does_not_grow_and_leaves_its_room_to_the_dossiers():
+    tall = volet.BASE_HEIGHT + 400
+    few, many = volet.layout(330, tall, lines=(30, 3)), volet.layout(330, tall, lines=(30, 30))
+    assert few["modeles"][3] == volet.M_BASE          # trois lignes tiennent déjà
+    assert few["dossiers"][3] == volet.D_BASE + 400
+    assert many["modeles"][3] == volet.M_BASE + 200
+
+
+def test_a_list_never_grows_beyond_its_lines_even_when_room_is_left():
+    at = volet.layout(330, volet.BASE_HEIGHT + 400, lines=(7, 11))
+    assert at["dossiers"][3] == 7 * volet.ROW + 26
+    assert at["modeles"][3] == 11 * volet.ROW + 26
+    assert _bottom(at["reconnect"]) < volet.BASE_HEIGHT + 400
+
+
+def test_the_room_of_the_hidden_bottom_buttons_goes_to_the_lists():
+    shown = volet.layout(330, volet.BASE_HEIGHT, tail=(True, True))
+    hidden = volet.layout(330, volet.BASE_HEIGHT, tail=(False, False))
+    gained = volet.FILL_ROOM + volet.SESSION_ROOM
+    assert (hidden["dossiers"][3] + hidden["modeles"][3]
+            == shown["dossiers"][3] + shown["modeles"][3] + gained)
+    assert _bottom(hidden["create"]) <= volet.BASE_HEIGHT
+    assert _bottom(shown["reconnect"]) <= volet.BASE_HEIGHT
+
+
+def test_the_lists_share_the_height_again_when_their_content_changes(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, catalogue=MANY, recents=[DUPONT] * 12)
+    act.resize(330, 930)
+    long = form.places["modeles"][3]
+    form.texts["filter"] = "modèle 29"
+    form.clicks["typing:filter"]()
+    assert form.places["modeles"][3] == volet.M_BASE < long
+    assert form.places["dossiers"][3] > volet.D_BASE + 100
+
+
+def _tall_act(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, catalogue=MANY, recents=[DUPONT] * 40)
+    act.resize(330, 930)
+    return act, form
+
+
+def test_enlarging_gives_the_dossiers_three_more_lines_taken_from_the_models(monkeypatch):
+    act, form = _tall_act(monkeypatch)
+    before = dict(form.places)
+    form.clicks["grow"]()
+    assert form.places["dossiers"][3] == before["dossiers"][3] + volet.STEP
+    assert form.places["modeles"][3] == before["modeles"][3] - volet.STEP
+    assert form.places["create"] == before["create"]
+    form.clicks["shrink"]()
+    assert form.places == before
+
+
+def test_neither_list_can_be_resized_down_to_nothing(monkeypatch):
+    act, form = _tall_act(monkeypatch)
+    for _ in range(30):
+        form.clicks["grow"]()
+    assert form.places["modeles"][3] == volet.LIST_MIN
+    for _ in range(30):
+        form.clicks["shrink"]()
+    assert form.places["dossiers"][3] == volet.LIST_MIN
+
+
+def test_the_size_set_by_hand_is_kept_when_the_tab_changes_size(monkeypatch):
+    act, form = _tall_act(monkeypatch)
+    form.clicks["grow"]()
+    tall = form.places["dossiers"][3]
+    act.resize(400, 1000)
+    assert form.places["dossiers"][3] == tall
 
 
 def test_a_wider_tab_widens_the_lists_and_keeps_the_search_button_on_the_right():
@@ -572,7 +647,7 @@ def test_a_wider_tab_widens_the_lists_and_keeps_the_search_button_on_the_right()
 def test_resizing_the_tab_moves_every_control_of_the_flow(monkeypatch):
     act, form, _, _ = _new_act(monkeypatch)
     act.resize(480, 900)
-    assert form.places == volet.layout(480, 900)
+    assert form.places == volet.layout(480, 900, lines=(0, 3), tail=(False, False))
 
 
 # -- dossiers récents ------------------------------------------------------------------------
