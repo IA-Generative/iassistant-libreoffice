@@ -71,6 +71,7 @@ class _Form:
         self.session = session
         self.labels, self.visible, self.items = {}, {}, {}
         self.picked, self.texts, self.clicks, self.places = {}, {}, {}, {}
+        self.rows = {}              # hauteur de ligne que rendrait la mesure, par liste
 
     def label(self, name, text, *_args, **_kwargs):
         self.labels[name] = text
@@ -111,6 +112,9 @@ class _Form:
 
     def place(self, name, x, y, w, h):
         self.places[name] = (x, y, w, h)
+
+    def row_height(self, name):
+        return self.rows.get(name) if self.items.get(name) else None
 
 
 class _Ui:
@@ -610,13 +614,23 @@ def _tall_act(monkeypatch):
 
 def test_enlarging_gives_the_dossiers_three_more_lines_taken_from_the_models(monkeypatch):
     act, form = _tall_act(monkeypatch)
-    before = dict(form.places)
+    before, step = dict(form.places), volet.STEP_LINES * volet.ROW
     form.clicks["grow"]()
-    assert form.places["dossiers"][3] == before["dossiers"][3] + volet.STEP
-    assert form.places["modeles"][3] == before["modeles"][3] - volet.STEP
+    assert form.places["dossiers"][3] == before["dossiers"][3] + step
+    assert form.places["modeles"][3] == before["modeles"][3] - step
     assert form.places["create"] == before["create"]
     form.clicks["shrink"]()
     assert form.places == before
+
+
+def test_lines_are_counted_at_the_height_the_lists_really_draw_them(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, recents=[DUPONT] * 7)
+    form.rows = {"modeles": 13, "dossiers": 13}       # lignes plus serrées que prévu
+    act.resize(330, 1300)
+    assert form.places["dossiers"][3] == 7 * 13 + 26
+    before = form.places["dossiers"][3]
+    form.clicks["grow"]()
+    assert form.places["dossiers"][3] == before + volet.STEP_LINES * 13
 
 
 def test_neither_list_can_be_resized_down_to_nothing(monkeypatch):
@@ -648,6 +662,26 @@ def test_resizing_the_tab_moves_every_control_of_the_flow(monkeypatch):
     act, form, _, _ = _new_act(monkeypatch)
     act.resize(480, 900)
     assert form.places == volet.layout(480, 900, lines=(0, 3), tail=(False, False))
+
+
+def test_models_that_could_not_be_read_are_asked_again_at_the_next_search(monkeypatch):
+    act, form, waiting, answer = _slow_act(monkeypatch)
+    act._prefecture("gard")
+    waiting.pop(0)[2](ToolResult("", False, "", error="service injoignable"))
+    assert "service injoignable" in form.labels["status"]
+    form.texts["q"] = ""
+    act.search()
+    asked = [name for name, _, _ in waiting]
+    assert asked.count("eloignement_lister_modeles") == 1
+    answer(asked.index("eloignement_lister_modeles"), modeles=CATALOGUE)
+    assert len(form.items["modeles"]) == 3
+
+
+def test_models_already_read_are_not_asked_again_by_a_search(monkeypatch):
+    act, form, _, calls = _new_act(monkeypatch)
+    form.texts["q"] = "dupont"
+    act.search()
+    assert [name for name, _ in calls].count("eloignement_lister_modeles") == 1
 
 
 # -- dossiers récents ------------------------------------------------------------------------
