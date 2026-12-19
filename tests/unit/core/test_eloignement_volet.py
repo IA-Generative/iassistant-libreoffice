@@ -136,7 +136,7 @@ def _result(**data):
 
 
 def _new_act(monkeypatch, dossiers=(DUPONT,), catalogue=CATALOGUE, read=None,
-             offer=None, signed_out=False, recents=()):
+             offer=None, signed_out=False, recents=(), saved=None):
     """Un parcours ouvert sur un document vierge, Éloignement répondant aussitôt."""
     monkeypatch.setattr(ui, "background", lambda _s, work, done: done(work(), None))
     monkeypatch.setattr(volet.fill, "find_placeholders", lambda _doc: [])
@@ -154,6 +154,9 @@ def _new_act(monkeypatch, dossiers=(DUPONT,), catalogue=CATALOGUE, read=None,
             then(_result(dossiers=list(dossiers)))
         elif name == "eloignement_lire_dossier":
             then(_result(dossier=read or {}))
+        elif name == "eloignement_changer_mesure":
+            then(saved or _result(dossier={"id": int(args["dossier"]),
+                                           "mesure_envisagee": args["mesure"]}))
         elif name == "eloignement_dossiers_recents":
             then(recents if isinstance(recents, ToolResult) else _result(dossiers=list(recents)))
 
@@ -209,6 +212,134 @@ def test_the_measure_read_from_the_full_dossier_counts(monkeypatch):
                                read={"mesure_envisagee": "Placement en CRA"})
     _pick_dossier(act, form)
     assert form.items["modeles"] == ["☑ Rétention › Placement en rétention"]
+
+
+# -- changer la mesure envisagée ---------------------------------------------------------
+
+def _pick_measure(act, form, text):
+    form.picked["mesure"] = [form.items["mesure"].index(text)]
+    act.measure_picked()
+
+
+def test_every_measure_offered_names_exactly_one_kind_of_act():
+    for mesure in volet.MESURES:
+        assert len(volet.natures_of(mesure)) == 1, mesure
+
+
+def test_the_measure_list_stays_hidden_until_a_dossier_is_chosen(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch)
+    assert form.visible["mesure"] is False
+    _pick_dossier(act, form)
+    assert form.visible["mesure"] is True and form.visible["mesure_label"] is True
+    form.texts["q"] = "martin"
+    act.search()
+    assert form.visible["mesure"] is False
+
+
+def test_the_measure_of_the_chosen_dossier_is_the_one_selected(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, dossiers=[{**DUPONT, "mesure_envisagee": "placement en cra"}])
+    _pick_dossier(act, form)
+    assert form.items["mesure"] == list(volet.MESURES)
+    assert form.picked["mesure"] == [volet.MESURES.index("Placement en CRA")]
+
+
+def test_a_measure_written_in_the_agent_s_own_words_is_offered_as_it_is(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, dossiers=[{**DUPONT, "mesure_envisagee": "OQTF sans délai"}])
+    _pick_dossier(act, form)
+    assert form.items["mesure"] == ["OQTF sans délai"] + list(volet.MESURES)
+    assert form.picked["mesure"] == [0]
+
+
+def test_a_dossier_without_a_measure_offers_the_list_with_nothing_selected(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, dossiers=[{**DUPONT, "mesure_envisagee": ""}])
+    _pick_dossier(act, form)
+    assert form.items["mesure"] == list(volet.MESURES) and form.picked["mesure"] == []
+
+
+def test_choosing_another_measure_writes_it_in_the_dossier_and_proposes_its_models(monkeypatch):
+    act, form, _, calls = _new_act(monkeypatch)
+    _pick_dossier(act, form)
+    _pick_measure(act, form, "Placement en CRA")
+    assert calls[-1] == ("eloignement_changer_mesure", {"dossier": "7", "mesure": "Placement en CRA"})
+    assert form.items["modeles"] == ["☑ Rétention › Placement en rétention"]
+    assert "Mesure envisagée : Placement en CRA" in form.labels["header"]
+    assert "Placement en CRA" in form.items["dossiers"][0]
+    assert form.picked["dossiers"] == [0]            # le dossier reste choisi dans la liste
+    assert "enregistrée" in form.labels["status"]
+
+
+def test_choosing_the_measure_the_dossier_already_has_writes_nothing(monkeypatch):
+    act, form, _, calls = _new_act(monkeypatch)
+    _pick_dossier(act, form)
+    before = len(calls)
+    _pick_measure(act, form, "OQTF")
+    assert len(calls) == before
+
+
+def test_a_measure_eloignement_refuses_leaves_the_dossier_as_it_was_and_says_why(monkeypatch):
+    refusal = ToolResult("", False, "", error="Ce dossier est archivé")
+    act, form, _, _ = _new_act(monkeypatch, saved=refusal)
+    _pick_dossier(act, form)
+    _pick_measure(act, form, "Placement en CRA")
+    assert form.picked["mesure"] == [volet.MESURES.index("OQTF")]
+    assert "Mesure envisagée : OQTF" in form.labels["header"]
+    assert "Ce dossier est archivé" in form.labels["status"]
+
+
+def test_showing_a_dossier_writes_nothing_even_if_the_list_echoes_its_selection(monkeypatch):
+    for written in ("OQTF", "placement en cra", "Assignation a residence", "OQTF sans délai", ""):
+        act, form, _, calls = _new_act(monkeypatch, dossiers=[{**DUPONT, "mesure_envisagee": written}])
+        _pick_dossier(act, form)
+        act.measure_picked()             # ce que fait l'écouteur quand le code pose la sélection
+        assert "eloignement_changer_mesure" not in [name for name, _ in calls], written
+
+
+def test_models_stay_ticked_when_the_new_measure_names_the_same_act(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, dossiers=[{**DUPONT, "mesure_envisagee": "OQTF sans délai"}])
+    _pick_dossier(act, form)
+    act.toggle_scope()
+    _click_modele(form, 2)
+    _pick_measure(act, form, "OQTF")
+    assert act.checked == ["m1", "m3"]
+
+
+def _measure_being_saved(monkeypatch):
+    """Dossier choisi, « Placement en CRA » demandé, Éloignement n'a pas encore répondu."""
+    act, form, waiting, answer = _slow_act(monkeypatch)
+    form.texts["q"] = "dupont"
+    act.search()
+    answer(0, dossiers=[DUPONT])
+    form.picked["dossiers"] = [0]
+    act.dossier_picked()
+    _pick_measure(act, form, "Placement en CRA")
+    return act, form, waiting, answer
+
+
+def test_a_second_choice_waits_for_the_first_measure_to_be_saved(monkeypatch):
+    act, form, waiting, _ = _measure_being_saved(monkeypatch)
+    _pick_measure(act, form, "Assignation à résidence")
+    assert [args["mesure"] for name, args, _ in waiting
+            if name == "eloignement_changer_mesure"] == ["Placement en CRA"]
+
+
+def test_the_dossier_read_before_the_change_does_not_bring_the_old_measure_back(monkeypatch):
+    act, form, waiting, answer = _measure_being_saved(monkeypatch)
+    names = [name for name, _, _ in waiting]
+    answer(names.index("eloignement_changer_mesure"),
+           dossier={"id": 7, "mesure_envisagee": "Placement en CRA"})
+    answer([name for name, _, _ in waiting].index("eloignement_lire_dossier"),
+           dossier={"id": 7, "mesure_envisagee": "OQTF"})
+    assert "Mesure envisagée : Placement en CRA" in form.labels["header"]
+    assert form.picked["mesure"] == [volet.MESURES.index("Placement en CRA")]
+
+
+def test_a_measure_saved_after_another_dossier_was_chosen_does_not_change_the_one_shown(monkeypatch):
+    martin = {"id": 9, "identite": {"nom": "Martin", "prenom": "Léa"}, "mesure_envisagee": "AAR"}
+    act, form, _, _ = _new_act(monkeypatch, dossiers=[DUPONT, martin])
+    _pick_dossier(act, form, 1)
+    act._measure_saved(_result(dossier={"id": 7, "mesure_envisagee": "Placement en CRA"}), 7)
+    assert "MARTIN" in form.labels["header"] and "AAR" in form.labels["header"]
+    assert "Placement en CRA" in form.items["dossiers"][0]      # sa ligne, elle, est à jour
 
 
 def test_typing_narrows_the_list_shown(monkeypatch):
@@ -558,7 +689,7 @@ def test_a_taller_tab_gives_its_extra_height_to_the_two_lists():
 
 
 def test_no_control_overlaps_the_one_below_whatever_the_height():
-    order = ["d_title", "d_hint", "q", "dossiers", "grow", "header", "m_title", "m_hint",
+    order = ["d_title", "d_hint", "q", "dossiers", "grow", "header", "mesure", "m_title", "m_hint",
              "filter", "modeles", "scope", "status", "create", "fill", "session", "reconnect"]
     for height in (volet.BASE_HEIGHT, 901, 1400):
         for grow in (None, -500, 0, 37, 5000):
@@ -628,9 +759,33 @@ def test_lines_are_counted_at_the_height_the_lists_really_draw_them(monkeypatch)
     form.rows = {"modeles": 13, "dossiers": 13}       # lignes plus serrées que prévu
     act.resize(330, 1300)
     assert form.places["dossiers"][3] == 7 * 13 + 26
+
+
+def test_a_click_on_enlarge_adds_three_lines_as_the_list_draws_them(monkeypatch):
+    act, form = _tall_act(monkeypatch)
+    act.row = 13
+    act.resize(330, 930)
     before = form.places["dossiers"][3]
     form.clicks["grow"]()
     assert form.places["dossiers"][3] == before + volet.STEP_LINES * 13
+
+
+def test_a_list_that_already_shows_all_its_dossiers_does_not_grow(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, recents=[DUPONT] * 7)
+    act.resize(330, 1300)
+    before = dict(form.places)
+    form.clicks["grow"]()
+    assert form.places == before
+    form.clicks["shrink"]()                          # réduire reste possible
+    assert form.places["dossiers"][3] < before["dossiers"][3]
+
+
+def test_enlarging_stops_at_the_last_dossier(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, catalogue=MANY, recents=[DUPONT] * 8)
+    act.resize(330, 800)
+    for _ in range(10):
+        form.clicks["grow"]()
+    assert form.places["dossiers"][3] == 8 * volet.ROW + 26
 
 
 def test_neither_list_can_be_resized_down_to_nothing(monkeypatch):

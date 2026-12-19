@@ -118,6 +118,21 @@ def test_new_version_is_posted_with_if_match_and_the_file():
     assert b"PK-odt" in call["body"]
 
 
+def test_the_measure_is_the_only_field_of_the_dossier_sent_to_be_changed():
+    c, relay = client((200, {}, {"id": 12, "mesure_envisagee": "Placement en CRA"}))
+    assert c.changer_mesure("12", "  Placement  en CRA ")["mesure_envisagee"] == "Placement en CRA"
+    call = relay.calls[0]
+    assert (call["method"], call["path"]) == ("PATCH", "eloignement/v1/dossiers/12/fiche")
+    assert json.loads(call["body"]) == {"mesure_envisagee": "Placement en CRA"}
+
+
+def test_an_empty_measure_is_refused_before_any_call():
+    c, relay = client()
+    with pytest.raises(ValueError):
+        c.changer_mesure("12", "  ")
+    assert relay.calls == []
+
+
 def test_a_new_version_without_reference_version_is_refused_before_any_call():
     c, relay = client()
     with pytest.raises(api.EloignementError) as err:

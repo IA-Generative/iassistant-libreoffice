@@ -80,6 +80,25 @@ def natures_of(mesure):
             if _plain(code) == text or any(f" {name} " in words for name in names)}
 
 
+# Les mesures que l'agent peut choisir pour un dossier, dites comme il les dit.
+MESURES = ("OQTF", "Placement en CRA", "Assignation à résidence",
+           "Interdiction de retour (IRTF)", "Procédure contradictoire",
+           "Information du procureur")
+
+
+def measures(current):
+    """Ce que la liste « Mesure envisagée » offre, et la ligne choisie : les
+    mesures usuelles, précédées de celle du dossier quand elle est écrite
+    autrement (un texte libre, qu'on ne réécrit pas à la place de l'agent)."""
+    current = str(current or "").strip()
+    if not current:
+        return list(MESURES), ()
+    for index, mesure in enumerate(MESURES):
+        if _plain(mesure) == _plain(current):
+            return list(MESURES), (index,)
+    return [current] + list(MESURES), (0,)
+
+
 def proposed(modeles, mesure):
     """Les modèles qui créent la mesure envisagée ; vide si rien ne le dit."""
     wanted = natures_of(mesure)
@@ -268,7 +287,7 @@ ALL_MODELES = "Voir tous les modèles"
 ONLY_PROPOSED = "Voir les modèles proposés"
 
 
-BASE_HEIGHT = 742       # hauteur du parcours quand ses listes ont leur taille de base
+BASE_HEIGHT = 772       # hauteur du parcours quand ses listes ont leur taille de base
 LIST_MIN = 56           # hauteur en dessous de laquelle une liste ne se lit plus
 ROW = 19                # hauteur d'une ligne de liste tant qu'elle n'a pas été mesurée
 STEP_LINES = 3          # lignes qu'un clic sur « Agrandir » ou « Réduire » ajoute ou retire
@@ -318,7 +337,7 @@ def layout(width, height, grow=None, lines=None, tail=(True, True), row=ROW):
     x, w = MARGIN, max(width, WIDTH) - 2 * MARGIN
     d, m = shares(room(height, tail), grow, lines, row)
     a = 116 + D_BASE + d                # sous la liste des dossiers
-    b = a + 184 + M_BASE + m            # sous la liste des modèles
+    b = a + 214 + M_BASE + m            # sous la liste des modèles
     c = b + 104 + (FILL_ROOM if tail[0] else 0)     # sous « Créer », et « Remplir » s'il est là
     return {
         "pref_label": (x, 13, 70, 20), "pref": (x + 72, 8, w - 72, 26),
@@ -327,9 +346,10 @@ def layout(width, height, grow=None, lines=None, tail=(True, True), row=ROW):
         "dossiers": (x, 116, w, D_BASE + d),
         "grow": (x + w - 190, a + 2, 110, 18), "shrink": (x + w - 76, a + 2, 76, 18),
         "header": (x, a + 22, w, 84),
-        "m_title": (x, a + 112, w, 18), "m_hint": (x, a + 132, w, 16),
-        "filter_label": (x, a + 157, 50, 18), "filter": (x + 52, a + 152, w - 52, 26),
-        "modeles": (x, a + 184, w, M_BASE + m),
+        "mesure_label": (x, a + 113, 112, 18), "mesure": (x + 114, a + 108, w - 114, 26),
+        "m_title": (x, a + 142, w, 18), "m_hint": (x, a + 162, w, 16),
+        "filter_label": (x, a + 187, 50, 18), "filter": (x + 52, a + 182, w - 52, 26),
+        "modeles": (x, a + 214, w, M_BASE + m),
         "scope": (x, b + 4, w, 20), "status": (x, b + 28, w, 34),
         "create": (x, b + 68, w, 32), "fill": (x, b + 108, w, 28),
         "session": (x, c + 4, w, 36), "reconnect": (x, c + 44, w, 28),
@@ -355,6 +375,7 @@ class NewAct:
         self.dossiers, self.header = [], {}
         self.catalogue, self.shown, self.everything = [], [], False
         self.checked = []           # identifiants des modèles cochés, dans l'ordre des coches
+        self.measures = []          # ce que la liste « Mesure envisagée » offre
         self.creating = False       # un lot d'actes est en cours : « Créer » attend sa fin
         self.size, self.grow = (WIDTH, self.HEIGHT), None    # `grow` : partage réglé à la main
         self.tail = (True, True)    # boutons du bas montrés : « Remplir », session à reconnecter
@@ -375,6 +396,8 @@ class NewAct:
         f.link("grow", "+ Agrandir la liste", *at["grow"], lambda: self.step(STEP_LINES))
         f.link("shrink", "– Réduire", *at["shrink"], lambda: self.step(-STEP_LINES))
         f.label("header", NO_DOSSIER, *at["header"], multiline=True, tone="text_mention")
+        f.label("mesure_label", "Mesure envisagée :", *at["mesure_label"])
+        f.listbox("mesure", *at["mesure"], on_select=self.measure_picked, dropdown=True)
         f.label("m_title", "② Modèle d'acte", *at["m_title"], bold=True, size=9)
         f.label("m_hint", "", *at["m_hint"], tone="text_mention", size=7)
         f.label("filter_label", "Filtrer :", *at["filter_label"])
@@ -389,6 +412,7 @@ class NewAct:
         f.label("session", "", *at["session"], multiline=True)
         f.button("reconnect", "Se reconnecter", *at["reconnect"], self.reconnect)
         f.show("scope", False)
+        self._show_measure()
 
     def _layout(self, grow):
         lines = (len(self.dossiers), len(self.shown))
@@ -410,9 +434,16 @@ class NewAct:
 
     def step(self, lines):
         """« Agrandir » ou « Réduire » : la liste des dossiers gagne ou rend
-        quelques lignes, à partir de sa taille du moment."""
+        quelques lignes, à partir de sa taille du moment. Elle ne grandit pas
+        au-delà de ses dossiers : il n'y aurait que du vide à montrer."""
+        row = self._row()
         now = self._layout(self.grow)["dossiers"][3] - D_BASE
-        self.grow = shares(room(self.size[1], self.tail), now + lines * self._row())[0]
+        target = now + lines * row
+        if lines > 0:
+            target = min(target, _wanted(len(self.dossiers), D_BASE, row))
+            if target <= now:
+                return
+        self.grow = shares(room(self.size[1], self.tail), target)[0]
         self.resize(*self.size)
 
     def _has_placeholders(self):
@@ -461,6 +492,7 @@ class NewAct:
         self._awaited.clear()
         self.form.set_items("dossiers", [])
         self.form.set_label("header", NO_DOSSIER, "text_mention")
+        self._show_measure()
         self.show_modeles()
         if not chosen:
             self.status(ui.CHOOSE_PREFECTURE, "warning")
@@ -521,6 +553,7 @@ class NewAct:
         self.header = {}
         self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers])
         self.form.set_label("header", invitation if self.dossiers else NO_DOSSIER, "text_mention")
+        self._show_measure()
         self.show_modeles()             # qui refait aussi le partage de la hauteur
 
     def _found(self, result, q):
@@ -563,9 +596,56 @@ class NewAct:
         if not self.checked and len(suggested) == 1:
             self.checked = [str(suggested[0].get("id"))]    # seul à répondre à la mesure
         self.form.set_label("header", ui.header_text(dossier), "text_body")
+        self._show_measure()
         reason = ui.blocked_reason(dossier)
         self.status(reason, "warning" if reason else "text_mention")
         self.show_modeles()
+
+    # mesure envisagée ---------------------------------------------------------------
+    def _show_measure(self):
+        """La liste dit la mesure du dossier choisi ; sans dossier, elle n'a
+        rien à dire et ne se montre pas."""
+        current = ui.mesure_label(self.header)
+        self.measures, selected = measures(current) if self.header else ([], ())
+        self.form.set_items("mesure", self.measures, selected)
+        for name in ("mesure_label", "mesure"):
+            self.form.show(name, bool(self.header))
+
+    def measure_picked(self):
+        """Une autre mesure choisie dans la liste est écrite dans le dossier."""
+        picked = self.form.selected("mesure")
+        if not self.header or not picked or picked[0] >= len(self.measures):
+            return
+        if "mesure" in self._awaited:
+            return                       # une écriture à la fois : deux se croiseraient
+        wanted, dossier_id = self.measures[picked[0]], self.header.get("id")
+        if _plain(wanted) == _plain(ui.mesure_label(self.header)):
+            return                       # la mesure du dossier, ou l'écho de son affichage
+        self.status("Enregistrement de la mesure dans le dossier…")
+        self._awaited.pop("dossier", None)      # sa lecture en cours dirait l'ancienne mesure
+        self._ask("mesure", "eloignement_changer_mesure",
+                  {"dossier": str(dossier_id), "mesure": wanted},
+                  lambda result: self._measure_saved(result, dossier_id))
+
+    def _measure_saved(self, result, dossier_id):
+        if not result.ok:
+            self._show_measure()         # la liste revient à ce que dit le dossier
+            self._failed("Mesure non enregistrée", result)
+            return
+        saved = result.data.get("dossier") or {}
+        if any(d.get("id") == dossier_id for d in self.dossiers):
+            self.dossiers = [{**d, **saved} if d.get("id") == dossier_id else d
+                             for d in self.dossiers]
+            self.form.set_items("dossiers", [dossier_line(d) for d in self.dossiers],
+                                self.form.selected("dossiers"))
+        if self.header.get("id") != dossier_id:
+            return                       # un autre dossier a été choisi depuis
+        full = {**self.header, **saved}
+        if natures_of(ui.mesure_label(full)) != natures_of(ui.mesure_label(self.header)):
+            self.checked = []            # autres actes : les modèles sont à choisir
+        self._show_dossier(full)
+        if not ui.blocked_reason(self.header):
+            self.status("Mesure envisagée enregistrée dans le dossier.", "success")
 
     # ② modèle ----------------------------------------------------------------------
     def toggle_scope(self):

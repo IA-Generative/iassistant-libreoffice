@@ -90,6 +90,13 @@ def lire_dossier(ctx, args):
     return ToolResult("", True, "en-tête lu", data={"dossier": dossier})
 
 
+def changer_mesure(ctx, args):
+    """La mesure envisagée que l'agent choisit est écrite dans le dossier."""
+    session = _session(ctx)
+    dossier = session.client.changer_mesure(args["dossier"], args["mesure"])
+    return ToolResult("", True, "mesure enregistrée", data={"dossier": dossier})
+
+
 def generer_acte(ctx, args):
     """Éloignement remplit le modèle avec le dossier ; l'acte s'ouvre lié."""
     session = _session(ctx)
@@ -234,6 +241,11 @@ SPECS = [
     ToolSpec("eloignement_lire_dossier", "Lit l'en-tête d'un dossier.",
              {"type": "object", "properties": {"dossier": _STRING}, "required": ["dossier"]},
              _guard(lire_dossier), apps=("writer",)),
+    ToolSpec("eloignement_changer_mesure",
+             "Écrit dans le dossier la mesure envisagée que l'agent a choisie.",
+             {"type": "object", "properties": {"dossier": _STRING, "mesure": _STRING},
+              "required": ["dossier", "mesure"]},
+             _guard(changer_mesure), apps=("writer",)),
     ToolSpec("eloignement_generer_acte",
              "Fait générer par Éloignement l'acte d'un modèle pour un dossier, et l'ouvre.",
              {"type": "object", "properties": {"dossier": _STRING, "modele": _STRING,
