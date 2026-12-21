@@ -2480,3 +2480,239 @@ def test_the_beta_feedback_row_opens_the_feedback_page_not_the_portal_home(palet
     next(h for h in row.listeners if hasattr(h, "mousePressed")).mousePressed(None)
     palette.shell.open_link.assert_called_once_with(
         "https://p.fake-domain.name/_beta/retour?app=libreoffice")
+
+
+# Fonctions coupées par le Device Management
+#
+# La palette reste ouverte d'une action à l'autre : une coupure reçue entre-temps
+# s'applique à la demande suivante, pas seulement à la prochaine ouverture.
+
+SWITCHED_OFF = "Cette fonction est désactivée par votre administration."
+
+
+def _request_from_an_open_palette(palette_module, switched_off, cut_while_waiting=(),
+                                  preset=None, opened_for="writer", document_app="writer"):
+    """Une demande, libre ou un preset, sur le document de `document_app`, depuis
+    une palette ouverte pour `opened_for`, alors que le Device Management a coupé
+    `switched_off` ; la réponse /config que la demande attend coupe en plus
+    `cut_while_waiting`."""
+    from src.mirai.core.context import ToolContext
+    from tests.stubs.fake_docs import FakeCalcDoc, FakeCalcSheet, FakeWriterDoc
+    from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
+
+    palette = build_palette(palette_module, opened_for)
+    palette.shell = FakeShell(responses=[FakeSSEResponse(text_chunks("Résumé."))])
+    palette.shell.switched_off = set(switched_off)
+    palette.shell.wait_for_config = (
+        lambda _purpose: palette.shell.switched_off.update(cut_while_waiting))
+    if document_app == "calc":
+        doc = FakeCalcDoc(FakeCalcSheet(grid={(0, 0): "pomme"}), selection_ref="A1")
+    else:
+        doc = FakeWriterDoc(paragraphs=["Un paragraphe."], selection_text="Un texte.")
+    palette._current_context = lambda: ToolContext(
+        doc, doc.controller, document_app, palette.shell, dispatcher=palette.dispatcher)
+    palette._models["prompt"].Text = "résume"
+    palette._start_run(preset=preset)
+    if palette._worker is not None:
+        palette._worker.join(5)
+    return palette
+
+
+def test_a_request_is_refused_once_the_assistant_of_the_application_is_switched_off(
+        palette_module):
+    """Rien ne part vers l'IA, la ligne d'état le dit et le parc le sait."""
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"})
+
+    assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
+    assert palette.busy is False
+    assert palette._models["status"].Label == SWITCHED_OFF
+    assert palette.shell.telemetry_events == [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"})]
+
+
+def test_a_request_goes_through_when_another_function_is_switched_off(palette_module):
+    palette = _request_from_an_open_palette(palette_module, {"calc_assistant", "document_analysis"})
+
+    assert palette.shell.urlopen_calls == 1
+    assert "FeatureDisabled" not in [name for name, _ in palette.shell.telemetry_events]
+
+
+def test_each_request_refused_by_a_switched_off_assistant_is_reported(palette_module):
+    """Le parc compte les demandes refusées, pas les palettes."""
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"})
+    palette._models["prompt"].Text = "traduis en anglais"
+    palette._start_run()
+
+    assert palette.shell.telemetry_events == 2 * [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"})]
+
+
+def test_the_refusal_stays_readable_while_the_document_is_being_analysed(
+        palette_module, monkeypatch):
+    """La jauge de l'analyse occupe la ligne d'état : le refus prend sa place et
+    y reste, pendant l'analyse comme après."""
+    monkeypatch.setattr(palette_module, "PULSE_INTERVAL_S", 0.01)
+    asked, answered = threading.Event(), threading.Event()
+
+    class _SlowClient:
+        def __init__(self, _shell, max_tokens=None):
+            pass
+
+        def step(self, _messages, progress=None):
+            asked.set()
+            answered.wait(5)
+            return _Reponse(text="- Une proposition")
+
+    monkeypatch.setattr(palette_module, "LLMClient", _SlowClient)
+    palette = build_palette(palette_module)
+    monkeypatch.setattr(palette, "_document_text", lambda: "Un texte. " * 60)
+    palette._current_context = lambda: SimpleNamespace(app="writer")
+    palette._models["prompt"].Text = "résume"
+    assert palette.start_document_analysis() is True and asked.wait(5)
+
+    palette.shell.feature_enabled.side_effect = lambda name: name != "writer_assistant"
+    palette._start_run()
+    time.sleep(0.1)
+    during = palette._models["status"].Label
+    analysis = next(t for t in threading.enumerate() if t.name == "mirai-doc-analysis")
+    answered.set()
+    analysis.join(5)
+
+    assert [during, palette._models["status"].Label] == [SWITCHED_OFF, SWITCHED_OFF]
+
+
+def test_the_analysis_that_follows_a_refusal_ends_on_an_idle_status(
+        palette_module, monkeypatch):
+    """Refusée dans Calc, la demande ne laisse pas son message à Writer, où
+    l'analyse du document vient d'aboutir."""
+    palette = build_palette(palette_module)
+    palette.shell.feature_enabled.side_effect = lambda name: name != "calc_assistant"
+    palette._current_context = lambda: SimpleNamespace(app="calc")
+    palette._models["prompt"].Text = "résume"
+    palette._start_run()
+    assert palette._models["status"].Label == SWITCHED_OFF
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition")))
+
+    assert started is True and "Une proposition" in palette._models["suggestions"].Text
+    assert palette._models["status"].Label == _t("palette.ready")
+
+
+def test_a_cut_received_while_the_request_waits_for_the_configuration_stops_it(
+        palette_module):
+    """La réponse /config que la demande attend coupe l'assistant : rien ne
+    part vers l'IA, la ligne d'état le dit et le parc le sait."""
+    palette = _request_from_an_open_palette(palette_module, set(),
+                                            cut_while_waiting={"writer_assistant"})
+
+    assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
+    assert palette.busy is False
+    assert palette._models["status"].Label == SWITCHED_OFF
+    refusals = [attributes for name, attributes in palette.shell.telemetry_events
+                if name == "FeatureDisabled"]
+    assert refusals == [{"action": "AssistantRun", "feature": "writer_assistant"}]
+    assert palette._models["prompt"].Text == "résume"
+
+
+def _writer_with_a_selection(palette):
+    """Document Writer dont la sélection porte une phrase : les suggestions
+    statiques ont alors de quoi s'afficher."""
+    from tests.stubs.fake_docs import FakeWriterDoc
+    desktop = MagicMock()
+    desktop.getCurrentComponent.return_value = FakeWriterDoc(selection_text="Un texte.")
+    palette.uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = desktop
+
+
+def test_a_switched_off_document_analysis_asks_nothing_and_says_nothing(
+        palette_module, monkeypatch):
+    """La palette garde ses suggestions statiques : aucune demande d'analyse,
+    aucun message."""
+    palette = build_palette(palette_module)
+    _writer_with_a_selection(palette)
+    palette.shell.feature_enabled.side_effect = lambda name: name != "document_analysis"
+    palette.select_tab("suggestions")
+    suggestions, status = palette._models["suggestions"].Text, palette._models["status"].Label
+    budgets = []
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition"), budgets=budgets))
+
+    assert started is False and budgets == []
+    assert _t("suggestion.w_spellcheck") in suggestions
+    assert palette._models["suggestions"].Text == suggestions
+    assert palette._models["status"].Label == status
+    palette.shell.urlopen.assert_not_called()
+
+
+def test_the_analysis_of_a_writer_document_follows_the_writer_assistant(
+        palette_module, monkeypatch):
+    """L'analyse envoie le texte du document Writer : l'assistant de Writer
+    coupé, une palette restée ouverte ne la lance pas non plus."""
+    palette = build_palette(palette_module)
+    palette.shell.feature_enabled.side_effect = lambda name: name != "writer_assistant"
+    budgets = []
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition"), budgets=budgets))
+
+    assert started is False and budgets == []
+
+
+@pytest.mark.parametrize("cut_flag", ["document_analysis", "writer_assistant"])
+def test_a_cut_received_while_the_analysis_waits_for_the_configuration_stops_it(
+        palette_module, monkeypatch, cut_flag):
+    """La réponse /config que l'analyse attend coupe la fonction qu'elle suit
+    (l'analyse, ou l'assistant de Writer dont elle envoie le texte) : aucune
+    demande ne part, les suggestions statiques restent affichées."""
+    palette = build_palette(palette_module)
+    _writer_with_a_selection(palette)
+    palette.select_tab("suggestions")
+    cut = set()
+    palette.shell.feature_enabled.side_effect = lambda name: name not in cut
+    palette.shell.wait_for_config.side_effect = lambda _purpose: cut.add(cut_flag)
+    suggestions = palette._models["suggestions"].Text
+    budgets = []
+
+    started = _analyse(palette, palette_module, monkeypatch,
+                       _client(_Reponse(text="- Une proposition"), budgets=budgets))
+
+    assert started is True and budgets == []
+    assert _t("suggestion.w_spellcheck") in suggestions
+    assert palette._models["suggestions"].Text == suggestions
+    assert palette._models["status"].Label == _t("palette.ready")
+
+
+def test_a_chip_sent_to_a_switched_off_assistant_is_refused_like_a_free_prompt(
+        palette_module):
+    """Un preset passe par la même porte qu'une demande libre : rien ne part,
+    la ligne d'état le dit et le parc le sait."""
+    from src.mirai.core import presets
+    summarize = next(p for p in presets.PRESETS if p.id == "summarize")
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"}, preset=summarize)
+
+    assert palette.shell.requests == [] and palette.shell.urlopen_calls == 0
+    assert palette.busy is False
+    assert palette._models["status"].Label == SWITCHED_OFF
+    assert palette.shell.telemetry_events == [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "writer_assistant"})]
+
+
+def test_a_request_on_a_calc_document_is_refused_by_the_calc_assistant_flag(palette_module):
+    """La palette ouverte pour Writer, posée sur un classeur : c'est le flag de
+    l'assistant de Calc qui décide, pas celui de l'application d'ouverture."""
+    palette = _request_from_an_open_palette(palette_module, {"calc_assistant"},
+                                            opened_for="writer", document_app="calc")
+
+    assert palette.shell.urlopen_calls == 0
+    assert palette.shell.telemetry_events == [
+        ("FeatureDisabled", {"action": "AssistantRun", "feature": "calc_assistant"})]
+
+
+def test_a_request_on_a_calc_document_goes_through_when_only_the_writer_assistant_is_off(
+        palette_module):
+    palette = _request_from_an_open_palette(palette_module, {"writer_assistant"},
+                                            opened_for="writer", document_app="calc")
+
+    assert palette.shell.urlopen_calls == 1
+    assert "FeatureDisabled" not in [name for name, _ in palette.shell.telemetry_events]

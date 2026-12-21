@@ -1375,7 +1375,7 @@ class AssistantPalette:
         # Pendant un run, la ligne d'état appartient à sa jauge et le document
         # change encore : l'analyse attend la fin du run.
         if (self.busy or self._analysis_running or self._analysis_text
-                or self.current_app() != "writer"):
+                or self.current_app() != "writer" or self._analysis_switched_off()):
             return False
         try:
             text = self._document_text()
@@ -1398,6 +1398,12 @@ class AssistantPalette:
                          daemon=True, name="mirai-doc-analysis").start()
         return True
 
+    def _analysis_switched_off(self):
+        """L'analyse envoie le texte du document Writer : elle suit son propre
+        flag et celui de l'assistant de Writer."""
+        return not (self.shell.feature_enabled("document_analysis")
+                    and self.shell.feature_enabled("writer_assistant"))
+
     def _analyse_in_worker(self, messages, progress, generation):
         """Interroge le modèle et remplace l'onglet.
 
@@ -1407,6 +1413,9 @@ class AssistantPalette:
         """
         try:
             self.shell.wait_for_config("analysis")
+            # La réponse attendue a pu couper l'analyse.
+            if self._analysis_switched_off():
+                return
             step = LLMClient(self.shell,
                              max_tokens=doc_analysis.MAX_TOKENS).step(
                                  messages, progress=progress)
@@ -1801,6 +1810,8 @@ class AssistantPalette:
         if ctx is None:
             return self._refuse("no_document",
                                 _t("palette.refuse_document"), preset)
+        if not self.shell.feature_enabled(f"{ctx.app}_assistant"):
+            return self._refuse_switched_off(f"{ctx.app}_assistant")
         if preset is not None and ctx.app not in preset.apps:
             wanted = "Writer" if "writer" in preset.apps else "Calc"
             return self._refuse(
@@ -1863,6 +1874,18 @@ class AssistantPalette:
                 attributes["preset.name"] = preset.id
             telemetry_steps.emit(self.shell, telemetry_steps.RUN_REFUSED,
                                  attributes)
+
+    def _refuse_switched_off(self, feature):
+        """Le Device Management a coupé l'assistant de cette application depuis
+        l'ouverture de la palette : la demande ne part pas."""
+        # Une analyse en cours perd la ligne d'état : sa jauge couvrirait le
+        # message, et sa fin le remplacerait. Jauge neuve plutôt que None :
+        # « Arrêter » peut encore écrire dans celle d'un run refusé en route.
+        self._stop_pulse()
+        self._progress = RunProgress()
+        self.set_status(_t("msg.feature_disabled"), tone="warning")
+        self.shell.telemetry("FeatureDisabled",
+                             {"action": "AssistantRun", "feature": feature})
 
     def _model_can_chain_tools(self):
         """Le modèle sait-il enchaîner lecture → écriture ?
@@ -1931,6 +1954,11 @@ class AssistantPalette:
         kind, summary = "agentic", {"ok": False, "reason": "exception"}
         try:
             self.shell.wait_for_config("run")
+            # La réponse attendue a pu couper l'assistant.
+            if not self.shell.feature_enabled(f"{ctx.app}_assistant"):
+                self._refuse_switched_off(f"{ctx.app}_assistant")
+                summary = {"ok": False, "reason": "feature_disabled"}
+                return
             if preset is not None and preset.mode == "pipeline":
                 kind = "pipeline"
                 summary = self._run_pipeline(preset, prompt_text, ctx, shown)

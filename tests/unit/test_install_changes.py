@@ -3,7 +3,7 @@ un nouvel environnement (transport) oblige à se ré-enrôler."""
 
 import os
 
-from src.mirai import credentials, local_config
+from src.mirai import credentials, feature_flags, local_config
 from tests.stubs.helpers import refuse_settings_writes
 from tests.stubs.uno_stubs import install, make_job, read_user_config, seed_user_config
 
@@ -56,6 +56,23 @@ def test_upgrade_keeps_settings_identity_and_credentials_drops_caches(tmp_path):
     assert "assistant_model_capabilities" not in settings
     assert "llm_tool_mode_detected" not in settings
     assert job._local_config().snapshot() == {}
+
+
+def test_an_upgrade_keeps_what_the_device_management_switched_off(tmp_path):
+    job = make_job(config_dir=str(tmp_path))
+    job._local_config().save_dm_snapshot({"config": {"doc_url": "d"}},
+                                         features={"calc_assistant": False})
+    job._apply_install_changes({"version", "package"})
+    assert job._local_config().dm_settings() == {}
+    assert not feature_flags.enabled("calc_assistant", None, job._local_config())
+
+
+def test_a_new_environment_forgets_what_the_previous_one_switched_off(tmp_path):
+    job = make_job(config_dir=str(tmp_path))
+    job._local_config().save_dm_snapshot({"config": {"doc_url": "d"}},
+                                         features={"calc_assistant": False})
+    job._apply_install_changes({"transport"})
+    assert feature_flags.enabled("calc_assistant", None, job._local_config())
 
 
 def test_new_environment_drops_bound_credentials(tmp_path):

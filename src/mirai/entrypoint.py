@@ -530,8 +530,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._last_loaded_ca_bundle = None
         self._last_ca_bundle_error = None
         self._last_logged_ca_bundle_error = None
-        # Update & feature toggling (schema_version 2)
-        self._features_cache = {}
         self.sm = ctx.ServiceManager
         self.desktop = self.ctx.getServiceManager().createInstanceWithContext(
             "com.sun.star.frame.Desktop", self.ctx)
@@ -845,7 +843,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             credentials.forget("access_token")
         cfg = self._local_config()
         cfg.update(remove=remove)
-        cfg.delete_snapshot()
+        cfg.delete_snapshot(keep_features="transport" not in changes)
         log_to_file(f"[stockage] installation changée ({', '.join(sorted(changes))}) : "
                     "caches effacés"
                     + (", identifiants de l'ancien environnement effacés"
@@ -1020,10 +1018,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 # Handle EnrichedConfigResponse (schema_version=2)
                 meta = config_data.get("meta") if isinstance(config_data.get("meta"), dict) else {}
                 if meta.get("schema_version") == 2:
-                    features = config_data.get("features")
-                    if isinstance(features, dict):
-                        self._features_cache = features
-                        log_to_file(f"Feature flags updated: {list(features.keys())}")
+                    self.runtime.remember_features(config_data)
                     update_directive = config_data.get("update")
                     if isinstance(update_directive, dict) and update_directive.get("action") in ("update", "rollback"):
                         target_ver = str(update_directive.get("target_version", "")).strip()
@@ -1098,7 +1093,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             return
         try:
             self._local_config().save_dm_snapshot(
-                config_data, extra_settings=self._keycloak_settings_from(config_data))
+                config_data, extra_settings=self._keycloak_settings_from(config_data),
+                features=self.runtime.features)
         except Exception as exc:
             log_to_file(f"config snapshot persist failed: {str(exc)}")
 
