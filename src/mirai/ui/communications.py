@@ -1,6 +1,8 @@
 """Dialogue « Informations MIrAI » : ce que le Device Management a à dire à
 l'utilisateur, une communication par page, en texte brut."""
 
+import contextlib
+
 import unohelper
 from com.sun.star.awt import XActionListener
 
@@ -55,7 +57,7 @@ class _Pages:
         self._models["next"].Enabled = index < last
 
 
-def _build(dialog, model, font, several):
+def _build(dialog, model, font):
     controls, models = {}, {}
 
     def add(name, kind, x, y, width, height, props):
@@ -83,8 +85,6 @@ def _build(dialog, model, font, several):
     add("close", "Button", WIDTH - _MARGIN - _BUTTON_WIDTH, buttons_top,
         _BUTTON_WIDTH, _BUTTON_HEIGHT, {
             "Label": _t("communications.close"), "FontHeight": 9, "DefaultButton": True})
-    for name in ("previous", "next", "counter"):
-        controls[name].setVisible(several)
     return controls, models
 
 
@@ -105,7 +105,10 @@ def show(shell, communications):
     uno_ctx = shell.uno_ctx
     toolkit = shell.toolkit()
     dialog, model = dsfr.make_dialog(uno_ctx, _t("communications.title"), WIDTH, HEIGHT)
-    controls, models = _build(dialog, model, dsfr.probe_font(toolkit), len(communications) > 1)
+    # La mise en page est fixe : agrandir le cadre laisserait le contenu en place.
+    with contextlib.suppress(Exception):
+        model.Sizeable = False
+    controls, models = _build(dialog, model, dsfr.probe_font(toolkit))
     pages = _Pages(communications, controls, models)
     # Gardés ici : UNO ne retient pas les listeners Python.
     listeners = {"previous": _Click(lambda: pages.turn(-1)), "next": _Click(lambda: pages.turn(1)),

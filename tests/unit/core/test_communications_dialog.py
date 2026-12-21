@@ -107,14 +107,15 @@ def test_previous_and_next_stop_at_the_first_and_the_last_page(monkeypatch):
         "1 / 2", "1 / 2", "2 / 2", "2 / 2", "2 / 2"]
 
 
-def test_a_single_communication_has_no_page_to_turn(monkeypatch):
-    reader = _Reader()
+def test_a_single_communication_keeps_its_buttons_and_has_no_page_to_turn(monkeypatch):
+    reader = _Reader("next", "previous")
 
     _shown_to(monkeypatch, reader, _item(1))
 
-    assert [reader.getControl(name).visible for name in ("previous", "next", "counter")] == [
-        False, False, False]
-    assert reader.getControl("close").visible
+    assert all(reader.getControl(name).visible for name in ("previous", "next", "close"))
+    assert [reader.getControl(name).model.Enabled for name in ("previous", "next")] == [
+        False, False]
+    assert [counter for _title, _body, counter in reader.seen] == ["1 / 1"] * 3
 
 
 def test_the_dialog_and_its_buttons_are_named_in_the_language_of_the_interface(monkeypatch):
