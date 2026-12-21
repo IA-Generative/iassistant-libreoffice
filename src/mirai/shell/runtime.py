@@ -5,6 +5,7 @@ références qui doivent survivre d'une action à l'autre vivent ici, dans un
 objet unique par processus, et non sur la classe MainJob.
 """
 
+import logging
 import threading
 
 from .. import credentials, feature_flags, local_config, log_setup
@@ -91,8 +92,15 @@ class ShellRuntime:
         meta = response.get("meta") if isinstance(response, dict) else None
         if isinstance(meta, dict) and meta.get("schema_version") == 2:
             self.remember_features(response)
-        self.communications.answered(job._local_config(), base, communications.served(response),
-                                     communications.ack_sender(job, base))
+        try:
+            self.communications.answered(
+                job._local_config(), base, communications.served(response),
+                communications.ack_sender(job, base))
+        except Exception as exc:
+            # La réponse reste à appliquer : un fichier d'acquittements qui ne
+            # s'écrit pas ne doit priver le poste ni de sa configuration ni de
+            # son jeton.
+            logging.info(f"[communications] réponse /config non prise en compte : {exc}")
 
     def communications_to_show(self, job):
         return self.communications.to_show(job._local_config(), job._active_bootstrap_url())

@@ -3,6 +3,7 @@ fil : récupération de la configuration, enrôlement du poste et compte rendu d
 mise à jour, et acquittement des communications."""
 
 import hashlib
+import os
 import threading
 import time
 import urllib.error
@@ -671,6 +672,20 @@ def test_another_device_management_receives_no_acknowledgement_owed_to_the_previ
 
     assert [ack.url for ack in network.requests("POST", "/ack")] == [
         DM_A + "/communications/7/ack"]
+    assert _waiting(job) == [7]
+
+
+def test_a_configuration_is_applied_when_the_acknowledgements_cannot_be_kept(tmp_path, network):
+    """Le fichier des acquittements ne s'écrit pas (un dossier a pris sa
+    place) : le poste reçoit quand même ses réglages, son jeton et ce que le
+    Device Management a à dire."""
+    network.on("GET", CONFIG, _telling(7))
+    job = _job(tmp_path)
+    os.mkdir(os.path.join(str(tmp_path), "mirai", "dm_acks_pending.json"))
+
+    assert _recover(job) is True
+
+    assert job.get_config("llm_api_tokens", "") == "jeton-du-dm"
     assert _waiting(job) == [7]
 
 
