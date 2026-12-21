@@ -177,7 +177,7 @@ def test_communications_read_at_the_opening_are_acknowledged_and_not_shown_again
     assert not any(ack.on_main_thread for ack in acks)
 
 
-def test_an_unenrolled_device_is_asked_to_enroll_before_any_communication(
+def test_an_unenrolled_device_sees_neither_communication_nor_palette(
         tmp_path, network, palette_module, monkeypatch):
     """Le poste sait déjà ce que le Device Management a à dire ; l'enrôlement
     abandonné, l'action s'arrête là : ni dialogue ni palette."""

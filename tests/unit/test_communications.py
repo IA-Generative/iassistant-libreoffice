@@ -353,6 +353,20 @@ def test_another_device_management_is_owed_nothing(tmp_path):
     assert _shown(process, config, base=OTHER_DM) == [1]
 
 
+def test_an_outbox_left_for_another_device_management_is_not_sent_to_the_one_read(tmp_path):
+    """La boîte d'envoi qu'un autre Device Management a laissée sur le disque
+    ne part pas vers celui dont les communications viennent d'être lues."""
+    config = _device(tmp_path, _item(1))
+    local_config.write_json_atomic(os.path.join(config.dir, ACKS_FILE),
+                                   {"dm": OTHER_DM, "pending": [9], "seen": {}})
+    dm = _Dm()
+
+    _read(Communications(), config, dm, 1)
+
+    assert dm.received == [1]
+    assert (_on_disk(config)["dm"], _on_disk(config)["pending"]) == (DM, [])
+
+
 def test_what_was_read_stays_read_when_the_device_comes_back_to_a_device_management(tmp_path):
     """Un aller-retour entre deux Device Management ne remontre rien de ce que
     l'utilisateur a lu chez l'un ou chez l'autre."""

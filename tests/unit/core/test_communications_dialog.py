@@ -136,6 +136,23 @@ def test_the_pages_displayed_are_reported_read_however_the_dialog_is_closed(
     assert reader.disposed
 
 
+def test_previous_goes_back_one_page(monkeypatch):
+    reader = _Reader("next", "previous")
+
+    _shown_to(monkeypatch, reader, _item(4, "Premier."), _item(2, "Deuxième."),
+              _item(9, "Troisième."))
+
+    assert reader.seen == [("Titre 4", "Premier.", "1 / 3"), ("Titre 2", "Deuxième.", "2 / 3"),
+                           ("Titre 4", "Premier.", "1 / 3")]
+
+
+def test_close_ends_the_dialog_and_no_page_is_shown_after_it(monkeypatch):
+    reader = _Reader("close", "next")
+
+    assert _shown_to(monkeypatch, reader, _item(1), _item(2)) == [1]
+    assert [title for title, _body, _counter in reader.seen] == ["Titre 1"]
+
+
 def test_previous_and_next_stop_at_the_first_and_the_last_page(monkeypatch):
     reader = _Reader("previous", "next", "next", "next")
 

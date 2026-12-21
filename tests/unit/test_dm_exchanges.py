@@ -655,6 +655,21 @@ def test_an_acknowledgement_without_any_answer_is_sent_again_after_the_next_conf
         DM_A + "/communications/7/ack"] * 2
 
 
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_an_acknowledgement_refused_with_a_client_error_is_not_sent_again(
+        tmp_path, network, status):
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", status=status)
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+    _read(job, network, 7)
+
+    for _ in range(2):
+        _next_configuration(tmp_path, network)
+
+    assert len(network.requests("POST", "/ack")) == 1
+
+
 def test_an_acknowledgement_waits_for_the_relay_pair(tmp_path, network):
     """Sans paire, le Device Management le refuserait : il part après le
     /config qui suit l'enrôlement."""
