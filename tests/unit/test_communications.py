@@ -8,7 +8,7 @@ import threading
 import pytest
 
 from src.mirai import local_config
-from src.mirai.shell.communications import ACKS_FILE, Communications
+from src.mirai.shell.communications import ACKS_FILE, SEEN_KEPT, Communications
 
 DM = "https://dm.example"
 OTHER_DM = "https://autre-dm.example"
@@ -47,11 +47,34 @@ class _Dm:
         self.status = status
         self.received = []
         self.threads = []
+        self.asked_at = []
 
     def send(self, identifier):
         self.received.append(identifier)
         self.threads.append(threading.current_thread())
         return self.status
+
+    def sender(self, base):
+        self.asked_at.append(base)
+        return self.send
+
+
+class _SlowDm(_Dm):
+    """Device Management dont la réponse n'arrive qu'une fois `answer()` appelé."""
+
+    def __init__(self, status=200):
+        super().__init__(status)
+        self.asked = threading.Event()
+        self._answers = threading.Event()
+
+    def send(self, identifier):
+        self.asked.set()
+        self._answers.wait(5)
+        return super().send(identifier)
+
+    def answer(self):
+        self._answers.set()
+        _settle()
 
 
 def _settle():
@@ -60,9 +83,15 @@ def _settle():
             thread.join(5)
 
 
+def _close_dialog(process, config, dm, *identifiers, base=DM):
+    """Le dialogue s'est ouvert sur ce que le poste avait à montrer, et
+    l'utilisateur le ferme après avoir lu ces communications."""
+    process.to_show(config, base)
+    process.acknowledge(config, base, list(identifiers), dm.sender)
+
+
 def _read(process, config, dm, *identifiers, base=DM):
-    """L'utilisateur a lu ces communications et fermé le dialogue."""
-    process.acknowledge(config, base, list(identifiers), dm.send)
+    _close_dialog(process, config, dm, *identifiers, base=base)
     _settle()
 
 
@@ -100,16 +129,18 @@ def test_the_last_answer_of_this_process_wins_over_the_snapshot(tmp_path):
     assert _shown(process, config) == [2]
 
 
-def test_an_answer_without_communications_keeps_the_last_ones(tmp_path):
-    """Une réponse d'un autre schéma ne porte pas ce bloc : elle n'efface pas
-    ce que le Device Management avait à dire."""
+@pytest.mark.parametrize("base", [DM, OTHER_DM])
+def test_an_answer_without_communications_leaves_nothing_to_show(tmp_path, base):
+    """Une réponse d'un autre schéma ne porte pas ce bloc : rien de ce qu'une
+    réponse précédente annonçait, de ce Device Management ou d'un autre, n'est
+    montré, comme après un redémarrage."""
     config = _device(tmp_path)
     process = Communications()
     _next_config(process, config, _Dm(), _item(1))
 
-    process.answered(config, DM, None, _Dm().send)
+    process.answered(config, base, None, _Dm().send)
 
-    assert _shown(process, config) == [1]
+    assert _shown(process, config, base=base) == []
 
 
 def test_a_communication_read_here_is_not_shown_again(tmp_path):
@@ -133,21 +164,31 @@ def test_a_page_never_reached_comes_back(tmp_path):
     assert _shown(process, config) == [2]
 
 
+@pytest.mark.parametrize("status", [200, None])
+def test_a_read_communication_stays_read_when_the_device_management_stops_listing_it(
+        tmp_path, status):
+    """Une liste servie vide ne dit pas que la communication a disparu : le
+    Device Management la sert de nouveau dès que son acquittement lui manque."""
+    config = _device(tmp_path, _item(1))
+    process = Communications()
+    dm = _Dm(status)
+    _read(process, config, dm, 1)
+
+    _next_config(process, config, dm)
+    _next_config(process, config, dm, _item(1))
+
+    assert _shown(process, config) == []
+
+
 def test_the_acknowledgement_leaves_without_holding_the_caller(tmp_path):
     """L'envoi part dans un autre thread : la palette s'ouvre pendant que le
     Device Management tarde à répondre."""
     config = _device(tmp_path, _item(1))
-    answered = threading.Event()
-    dm = _Dm()
+    dm = _SlowDm()
 
-    def slow_send(identifier):
-        answered.wait(5)
-        return dm.send(identifier)
-
-    Communications().acknowledge(config, DM, [1], slow_send)
+    _close_dialog(Communications(), config, dm, 1)
     returned_before_the_answer = dm.received == []
-    answered.set()
-    _settle()
+    dm.answer()
 
     assert returned_before_the_answer
     assert dm.received == [1]
@@ -199,12 +240,29 @@ def test_a_device_management_that_cannot_take_acknowledgements_is_not_insisted_o
     assert dm.received == attempts
 
 
+def test_a_communication_read_while_others_are_being_sent_is_acknowledged_too(tmp_path):
+    """Le dialogue se referme pendant qu'un envoi attend la réponse du Device
+    Management : le nouvel acquittement part à la suite, sans attendre le
+    /config suivant."""
+    config = _device(tmp_path, _item(1), _item(2))
+    process = Communications()
+    dm = _SlowDm()
+    _close_dialog(process, config, dm, 1)
+    assert dm.asked.wait(5)
+
+    _close_dialog(process, config, dm, 2)
+    dm.answer()
+
+    assert dm.received == [1, 2]
+    assert _on_disk(config)["pending"] == []
+
+
 def test_the_file_holds_identifiers_and_no_text(tmp_path):
     config = _device(tmp_path, _item(1, body="Maintenance samedi."), _item(2))
 
     _read(Communications(), config, _Dm(status=500), 1)
 
-    assert _on_disk(config) == {"dm": DM, "seen": [1], "pending": [1]}
+    assert _on_disk(config) == {"dm": DM, "pending": [1], "seen": {DM: [1]}}
 
 
 def test_a_device_without_communications_has_no_file(tmp_path):
@@ -213,6 +271,30 @@ def test_a_device_without_communications_has_no_file(tmp_path):
     _next_config(Communications(), config, _Dm())
 
     assert not os.path.exists(os.path.join(config.dir, ACKS_FILE))
+
+
+def test_a_file_that_cannot_be_understood_counts_as_empty(tmp_path):
+    config = _device(tmp_path, _item(1), _item(2))
+    local_config.write_json_atomic(os.path.join(config.dir, ACKS_FILE),
+                                   {"dm": 4, "pending": "1", "seen": [1, 2]})
+    process = Communications()
+    assert _shown(process, config) == [1, 2]
+
+    _read(process, config, _Dm(), 1)
+
+    assert _shown(process, config) == [2]
+
+
+def test_only_the_most_recent_identifiers_read_are_kept(tmp_path):
+    """Le fichier ne grossit pas sans fin : un Device Management ne sert que
+    quelques communications à la fois, les plus anciennes lues ne reviennent
+    plus."""
+    identifiers = list(range(1, SEEN_KEPT + 2))
+    config = _device(tmp_path, *[_item(identifier) for identifier in identifiers])
+
+    _read(Communications(), config, _Dm(), *identifiers)
+
+    assert _on_disk(config)["seen"][DM] == identifiers[1:]
 
 
 def test_another_device_management_is_owed_nothing(tmp_path):
@@ -227,33 +309,91 @@ def test_another_device_management_is_owed_nothing(tmp_path):
     _next_config(process, config, other, _item(1), base=OTHER_DM)
 
     assert other.received == []
-    assert _on_disk(config) == {"dm": OTHER_DM, "seen": [], "pending": []}
+    assert _on_disk(config) == {"dm": OTHER_DM, "pending": [], "seen": {DM: [1]}}
     assert _shown(process, config, base=OTHER_DM) == [1]
 
 
-def test_a_communication_the_device_management_no_longer_lists_is_forgotten(tmp_path):
-    """Le poste ne garde pas indéfiniment ce qu'il a lu : un numéro que le
-    Device Management réattribue plus tard désigne une autre communication."""
+def test_what_was_read_stays_read_when_the_device_comes_back_to_a_device_management(tmp_path):
+    """Un aller-retour entre deux Device Management ne remontre rien de ce que
+    l'utilisateur a lu chez l'un ou chez l'autre."""
     config = _device(tmp_path, _item(1))
     process = Communications()
-    dm = _Dm()
-    _read(process, config, dm, 1)
+    first, second = _Dm(), _Dm()
+    _read(process, config, first, 1)
+    _next_config(process, config, second, _item(1), _item(2), base=OTHER_DM)
+    _read(process, config, second, 1, base=OTHER_DM)
 
-    _next_config(process, config, dm)
-    _next_config(process, config, dm, _item(1))
+    _next_config(process, config, first, _item(1), _item(2))
+    back_to_the_first = _shown(process, config)
+    _next_config(process, config, second, _item(1), _item(2), base=OTHER_DM)
 
+    assert back_to_the_first == [2]
+    assert _shown(process, config, base=OTHER_DM) == [2]
+
+
+def test_the_acknowledgement_is_owed_to_the_device_management_whose_communications_were_read(
+        tmp_path):
+    """Un autre Device Management a répondu pendant que le dialogue était
+    ouvert : il ne reçoit rien, et sa communication de même numéro reste à
+    montrer."""
+    config = _device(tmp_path)
+    process = Communications()
+    first, second = _Dm(), _Dm()
+    _next_config(process, config, first, _item(1))
     assert _shown(process, config) == [1]
 
+    _next_config(process, config, second, _item(1), base=OTHER_DM)
+    process.acknowledge(config, OTHER_DM, [1], second.sender)
+    _settle()
 
-def test_a_read_communication_stays_read_while_its_acknowledgement_waits(tmp_path):
-    """Une réponse qui ne la liste pas ne dit pas que le Device Management a
-    reçu l'acquittement."""
+    assert (first.received, second.received, second.asked_at) == ([], [], [])
+    assert _shown(process, config, base=OTHER_DM) == [1]
+    assert (_on_disk(config)["pending"], _on_disk(config)["seen"]) == ([], {DM: [1]})
+
+
+def test_an_answer_arriving_after_a_switch_leaves_the_outbox_of_the_new_device_management(
+        tmp_path):
+    """L'envoi vers l'ancien Device Management se termine alors que la boîte
+    d'envoi appartient déjà au nouveau : ce qu'elle doit au nouveau y reste,
+    même sous un numéro que l'ancien vient d'accepter, et ne part pas chez
+    l'ancien."""
     config = _device(tmp_path, _item(1))
     process = Communications()
-    dm = _Dm(status=None)
+    first, second = _SlowDm(), _Dm(status=500)
+    _close_dialog(process, config, first, 1)
+    assert first.asked.wait(5)
+    process.answered(config, OTHER_DM, [_item(1), _item(7)], second.send)
+    _close_dialog(process, config, second, 1, 7, base=OTHER_DM)
+
+    first.answer()
+
+    assert first.received == [1]
+    assert _on_disk(config) == {
+        "dm": OTHER_DM, "pending": [1, 7], "seen": {DM: [1], OTHER_DM: [1, 7]}}
+
+
+def test_a_device_management_is_the_same_however_its_address_is_written(tmp_path):
+    config = _device(tmp_path, _item(1))
+    process = Communications()
+    dm = _Dm(status=500)
     _read(process, config, dm, 1)
 
-    _next_config(process, config, dm)
-    _next_config(process, config, dm, _item(1))
+    _next_config(process, config, dm, _item(1), base="https://DM.example/")
 
-    assert _shown(process, config) == []
+    assert _shown(process, config, base="https://DM.example/") == []
+    assert dm.received == [1, 1]
+
+
+def test_a_device_management_that_has_not_answered_yet_is_owed_nothing(tmp_path):
+    """Le poste s'est tourné vers un autre Device Management, qui n'a pas
+    encore répondu : ce qui est montré vient du précédent, et le nouveau ne
+    reçoit pas d'acquittement pour une communication qu'il n'a pas servie."""
+    config = _device(tmp_path)
+    process = Communications()
+    first, second = _Dm(), _Dm()
+    _next_config(process, config, first, _item(1))
+
+    _read(process, config, second, 1, base=OTHER_DM)
+
+    assert (first.received, second.received) == ([], [])
+    assert _on_disk(config)["seen"] == {DM: [1]}

@@ -106,9 +106,9 @@ class ShellRuntime:
         return self.communications.to_show(job._local_config(), job._active_bootstrap_url())
 
     def acknowledge_communications(self, job, identifiers):
-        base = job._active_bootstrap_url()
-        self.communications.acknowledge(job._local_config(), base, identifiers,
-                                        communications.ack_sender(job, base))
+        self.communications.acknowledge(
+            job._local_config(), job._active_bootstrap_url(), identifiers,
+            lambda base: communications.ack_sender(job, base))
 
     def enrollment_settled(self):
         """Attend la fin de l'enrôlement en cours, au plus ENROLLMENT_WAIT_SECONDS ;

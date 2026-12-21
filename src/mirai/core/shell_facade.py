@@ -140,17 +140,10 @@ class MainJobShell:
         return self._job.runtime.feature_enabled(name, self._job._local_config())
 
     def communications(self):
-        try:
-            return self._job.runtime.communications_to_show(self._job)
-        except Exception as exc:
-            self.log(f"[communications] lecture impossible : {exc}")
-            return []
+        return self._job.runtime.communications_to_show(self._job)
 
     def acknowledge_communications(self, identifiers):
-        try:
-            self._job.runtime.acknowledge_communications(self._job, identifiers)
-        except Exception as exc:
-            self.log(f"[communications] acquittement impossible : {exc}")
+        self._job.runtime.acknowledge_communications(self._job, identifiers)
 
     def refresh_models(self):
         try:

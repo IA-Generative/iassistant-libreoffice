@@ -562,8 +562,10 @@ def _waiting(job):
 
 
 def _read(job, network, *identifiers):
-    """L'utilisateur a lu ces communications et fermé le dialogue."""
-    MainJobShell(job).acknowledge_communications(list(identifiers))
+    """Le dialogue s'est ouvert, l'utilisateur a lu ces communications et l'a fermé."""
+    shell = MainJobShell(job)
+    shell.communications()
+    shell.acknowledge_communications(list(identifiers))
     network.settle()
 
 
@@ -672,6 +674,27 @@ def test_another_device_management_receives_no_acknowledgement_owed_to_the_previ
 
     assert [ack.url for ack in network.requests("POST", "/ack")] == [
         DM_A + "/communications/7/ack"]
+    assert _waiting(job) == [7]
+
+
+def test_a_switch_while_the_dialog_is_open_sends_the_new_device_management_nothing(
+        tmp_path, network):
+    """L'acquittement est dû au Device Management dont les communications ont
+    été lues ; celle de même numéro du nouveau reste à montrer."""
+    network.on("GET", DM_A + CONFIG, _telling(7))
+    network.on("GET", DM_A + CONFIG, status=503)
+    network.on("GET", DM_B + CONFIG, _telling(7))
+    network.on("POST", "/ack", {"ok": True})
+    network.on("POST", "/enroll", status=503)
+    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
+    _recover(job)
+    assert _waiting(job) == [7]
+
+    job = _next_configuration(tmp_path, network)
+    MainJobShell(job).acknowledge_communications([7])
+    network.settle()
+
+    assert network.requests("POST", "/ack") == []
     assert _waiting(job) == [7]
 
 

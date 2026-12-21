@@ -1,9 +1,10 @@
 """Communications du Device Management : ce que le poste montre, ce qu'il
 retient avoir lu, et la boîte d'envoi de ses acquittements.
 
-Le fichier `dm_acks_pending.json` ne porte que des identifiants, ceux d'un seul
-Device Management (chacun numérote les siens) : `seen`, lus sur ce poste et
-encore listés par le DM, et `pending`, dont l'acquittement n'est pas arrivé.
+Le fichier `dm_acks_pending.json` ne porte que des identifiants. Chaque Device
+Management numérote les siens : `seen` les range par DM, pour qu'un aller-retour
+entre deux DM ne remontre rien ; `pending`, la boîte d'envoi, n'appartient qu'au
+DM nommé par `dm`, et se vide quand un autre répond à /config.
 """
 
 import json
@@ -21,6 +22,9 @@ ACKS_FILE = "dm_acks_pending.json"
 # Un sondage attend une réponse que le poste ne sait pas donner.
 SHOWN_TYPES = ("announcement", "alert", "changelog")
 ACK_TIMEOUT_SECONDS = 10
+# Un DM sert dix communications au plus : au-delà de ce nombre, les plus
+# anciennes lues ne sont plus listées depuis longtemps.
+SEEN_KEPT = 200
 
 
 def served(response):
@@ -44,21 +48,52 @@ def _path(config):
     return os.path.join(config.dir, ACKS_FILE) if config.dir else ""
 
 
-def _state(path, base):
-    """Ce que le fichier retient pour le Device Management `base` ; rien quand
-    il est celui d'un autre."""
+def _load(path):
+    """Contenu du fichier ; ce qui n'a pas la forme attendue vaut vide."""
     data = local_config.read_json(path) if path else {}
-    ours = bool(data.get("dm")) and dm_bases.same_base(data.get("dm"), base)
-    return {"dm": base,
-            "seen": list(data.get("seen") or []) if ours else [],
-            "pending": list(data.get("pending") or []) if ours else []}
+    pending, seen = data.get("pending"), data.get("seen")
+    return {"dm": str(data.get("dm") or ""),
+            "pending": list(pending) if isinstance(pending, list) else [],
+            "seen": {str(base): list(identifiers) for base, identifiers in seen.items()
+                     if isinstance(identifiers, list)} if isinstance(seen, dict) else {}}
 
 
 def _store(path, state):
-    if not path or state == local_config.read_json(path):
+    if not path or state == _load(path):
         return
-    if state["seen"] or state["pending"] or os.path.exists(path):
+    if state["pending"] or any(state["seen"].values()) or os.path.exists(path):
         local_config.write_json_atomic(path, state)
+
+
+def _owes(state, base):
+    return bool(state["dm"]) and dm_bases.same_base(state["dm"], base)
+
+
+def _seen(state, base):
+    return next((identifiers for known, identifiers in state["seen"].items()
+                 if dm_bases.same_base(known, base)), [])
+
+
+def _mark_seen(state, base, identifiers):
+    known = next((known for known in state["seen"] if dm_bases.same_base(known, base)), base)
+    seen = state["seen"].get(known, [])
+    seen += [identifier for identifier in identifiers if identifier not in seen]
+    state["seen"][known] = seen[-SEEN_KEPT:]
+
+
+def _send_each(identifiers, send):
+    """Rend (ceux sur lesquels le DM a statué, faux si la passe doit s'arrêter).
+    Accepté (2xx) ou refusé pour de bon (4xx), l'acquittement n'a plus à partir.
+    Sans réponse, ou paire relais refusée (401), les suivants auraient le même
+    sort."""
+    ruled = []
+    for identifier in identifiers:
+        status = send(identifier)
+        if status is None or status == 401:
+            return ruled, False
+        if 200 <= status < 300 or 400 <= status < 500:
+            ruled.append(identifier)
+    return ruled, True
 
 
 def ack_sender(job, base):
@@ -67,17 +102,17 @@ def ack_sender(job, base):
     ou None quand aucune réponse n'est arrivée ou que le poste n'a pas de paire
     relais pour ce DM."""
     def send(identifier):
-        relay = job._relay_headers(base)
-        if not relay:
-            return None
-        client_uuid = str(job._ensure_plugin_uuid() or "")
-        url = (f"{str(base).rstrip('/')}/communications/"
-               f"{urllib.parse.quote(str(identifier), safe='')}/ack")
-        request = urllib.request.Request(
-            url, data=json.dumps({"client_uuid": client_uuid}).encode("utf-8"), method="POST",
-            headers=log_setup.with_user_agent({"Content-Type": "application/json",
-                                               "X-Client-UUID": client_uuid, **relay}))
         try:
+            relay = job._relay_headers(base)
+            if not relay:
+                return None
+            client_uuid = str(job._ensure_plugin_uuid() or "")
+            url = (f"{str(base).rstrip('/')}/communications/"
+                   f"{urllib.parse.quote(str(identifier), safe='')}/ack")
+            request = urllib.request.Request(
+                url, data=json.dumps({"client_uuid": client_uuid}).encode("utf-8"),
+                method="POST", headers=log_setup.with_user_agent({
+                    "Content-Type": "application/json", "X-Client-UUID": client_uuid, **relay}))
             with job._urlopen(request, context=job.get_ssl_context(base),
                               timeout=ACK_TIMEOUT_SECONDS) as response:
                 response.read()
@@ -85,61 +120,70 @@ def ack_sender(job, base):
         except urllib.error.HTTPError as exc:
             return exc.code
         except Exception as exc:
-            logging.info(f"[communications] acquittement {identifier} non parti : {exc}")
+            logging.info(f"[communications] acquittement {identifier!r} non parti : {exc}")
             return None
     return send
 
 
 class Communications:
-    """Une par processus : le dernier bloc servi et l'accès au fichier."""
+    """Une par processus : la dernière réponse du Device Management et l'accès
+    au fichier."""
 
     def __init__(self):
-        # None tant qu'aucune réponse de ce processus n'a porté le bloc :
-        # l'instantané en tient lieu.
-        self.served = None
+        # (DM, bloc) de la dernière réponse /config de ce processus ; None tant
+        # qu'aucune n'est arrivée : l'instantané en tient lieu.
+        self._served = None
+        # Le DM dont le dialogue montre les communications : celui à qui leur
+        # acquittement est dû, même si un autre a répondu entre-temps.
+        self._shown_from = ""
         self._lock = threading.Lock()
-        self._sending = False
+        self._flushing = []
 
-    def to_show(self, config, base):
-        """Communications à montrer, dans l'ordre servi : [{id, title, body}]."""
-        block = self.served
-        if block is None:
-            block = served(config.snapshot().get("config_data")) or []
-        seen = _state(_path(config), base)["seen"]
+    def to_show(self, config, active):
+        """Communications à montrer, dans l'ordre servi : [{id, title, body}].
+        `active` est le DM actif, celui dont vient l'instantané."""
+        base, block = self._served or (
+            active, served(config.snapshot().get("config_data")) or [])
+        self._shown_from = base
+        seen = _seen(_load(_path(config)), base)
         return [{"id": _identifier(item), "title": str(item.get("title") or ""),
                  "body": str(item.get("body") or "")}
                 for item in block
                 if _identifier(item) is not None and item.get("type") in SHOWN_TYPES
                 and _identifier(item) not in seen]
 
-    def acknowledge(self, config, base, identifiers, send):
-        """Retient `identifiers` comme lus sur ce poste et lance leur envoi au
-        Device Management `base`, sans l'attendre."""
-        if not identifiers:
+    def acknowledge(self, config, active, identifiers, sender):
+        """Retient `identifiers`, que `to_show` vient de donner, comme lus sur ce
+        poste, et lance leur envoi sans l'attendre ; `sender(dm)` rend la
+        fonction d'envoi vers ce DM. Rien n'est dû à un DM qui n'est plus
+        `active`, le DM actif."""
+        base = self._shown_from
+        if not identifiers or not base:
             return
         path = _path(config)
+        owed = dm_bases.same_base(base, active)
         with self._lock:
-            state = _state(path, base)
-            for identifier in identifiers:
-                for kept in (state["seen"], state["pending"]):
-                    if identifier not in kept:
-                        kept.append(identifier)
+            state = _load(path)
+            _mark_seen(state, base, identifiers)
+            if owed:
+                if not _owes(state, base):
+                    state["dm"], state["pending"] = base, []
+                state["pending"] += [identifier for identifier in identifiers
+                                     if identifier not in state["pending"]]
             _store(path, state)
-        self._flush_in_background(path, base, send)
+        if owed:
+            self._flush_in_background(path, base, sender(base))
 
     def answered(self, config, base, block, send):
         """Le Device Management `base` vient de répondre à /config, avec le bloc
-        `block` (None s'il n'en porte pas) : la boîte d'envoi repart."""
+        `block` (None s'il n'en porte pas) : la boîte d'envoi repart, vidée si
+        elle était celle d'un autre DM."""
         path = _path(config)
         with self._lock:
-            state = _state(path, base)
-            if block is not None:
-                self.served = block
-                listed = [_identifier(item) for item in block]
-                # Un acquittement en attente n'est pas encore connu du DM : une
-                # réponse qui ne liste plus la communication n'en dit rien.
-                state["seen"] = [identifier for identifier in state["seen"]
-                                 if identifier in listed or identifier in state["pending"]]
+            self._served = (base, block or [])
+            state = _load(path)
+            if not _owes(state, base):
+                state["dm"], state["pending"] = base, []
             _store(path, state)
         if state["pending"]:
             self._flush_in_background(path, base, send)
@@ -149,25 +193,43 @@ class Communications:
                          name="mirai-acks", daemon=True).start()
 
     def _flush(self, path, base, send):
+        """Envoie à `base` ce que la boîte lui doit, une seule série à la fois
+        par DM ; ce que le dialogue y ajoute pendant un envoi part à la suite."""
         with self._lock:
-            pending = _state(path, base)["pending"]
-            if self._sending or not pending:
+            if any(dm_bases.same_base(base, running) for running in self._flushing):
                 return
-            self._sending = True
-        ruled = []
+            self._flushing.append(base)
+        tried = []
         try:
-            for identifier in pending:
-                status = send(identifier)
-                # Sans réponse, ou paire relais refusée : les suivants auraient
-                # le même sort.
-                if status is None or status == 401:
-                    break
-                if 200 <= status < 300 or 400 <= status < 500:
-                    ruled.append(identifier)
-        finally:
+            while self._send_pass(path, base, send, tried):
+                pass
+        except Exception as exc:
+            # Le fichier ne s'écrit pas : ce qui reste dû repart après le
+            # /config suivant.
+            logging.info(f"[communications] envoi des acquittements interrompu : {exc}")
             with self._lock:
-                self._sending = False
-                state = _state(path, base)
+                self._flushing.remove(base)
+
+    def _send_pass(self, path, base, send, tried):
+        """Une passe sur ce qui n'a pas encore été tenté ; faux quand la série
+        est finie, et `base` n'est alors plus en cours d'envoi."""
+        with self._lock:
+            state = _load(path)
+            waiting = [identifier for identifier in state["pending"]
+                       if identifier not in tried] if _owes(state, base) else []
+            if not waiting:
+                self._flushing.remove(base)
+                return False
+        tried += waiting
+        ruled, reachable = _send_each(waiting, send)
+        with self._lock:
+            state = _load(path)
+            # La boîte a pu passer à un autre DM pendant l'envoi : elle n'est
+            # alors plus à réécrire.
+            if ruled and _owes(state, base):
                 state["pending"] = [identifier for identifier in state["pending"]
                                     if identifier not in ruled]
                 _store(path, state)
+            if not reachable:
+                self._flushing.remove(base)
+            return reachable
