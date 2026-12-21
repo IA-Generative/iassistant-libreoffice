@@ -312,7 +312,7 @@ Sa réponse `/config` (schéma 2) peut porter un bloc `communications` : au plus
 
 Règles :
 
-- À chaque « Ouvrir l'assistant » dans Writer ou Calc, les communications `announcement`, `alert` et `changelog` non lues sur ce poste s'affichent dans la fenêtre « Informations MIrAI », une par page, dans l'ordre servi. Elles passent avant la palette et avant le refus d'une fonction coupée : l'assistant coupé par le DM ne les masque pas. Le texte est affiché sans mise en forme Markdown. La palette s'ouvre à la fermeture de la fenêtre.
+- À chaque « Ouvrir l'assistant » dans Writer ou Calc, les communications `announcement`, `alert` et `changelog` non lues sur ce poste s'affichent dans la fenêtre « Informations MIrAI », une par page, dans l'ordre servi. Elles passent avant la palette et avant le refus d'une fonction coupée : l'assistant coupé par le DM ne les masque pas. Le texte est affiché sans mise en forme Markdown : titres, gras, italique, code en ligne et puces `-` ou `*` perdent leur syntaxe ; citations, blocs de code, texte barré et liens restent tels qu'ils sont écrits. La palette s'ouvre à la fermeture de la fenêtre.
 - Les boutons Précédent et Suivant parcourent les pages ; ils sont grisés à la première et à la dernière, donc tous deux quand il n'y a qu'une page. Fermer ou la croix ferme la fenêtre, qui ne se redimensionne pas.
 - Une communication est acquittée à la fermeture de la fenêtre si sa page a été affichée, quelle que soit la manière de la fermer. Une page jamais atteinte revient à l'ouverture suivante.
 - Un sondage (`survey`), un type inconnu ou une entrée sans `id` n'est ni affiché ni acquitté.
