@@ -128,7 +128,7 @@ def _result(**data):
 
 
 def _new_act(monkeypatch, dossiers=(DUPONT,), catalogue=CATALOGUE, read=None,
-             offer=None, signed_out=False):
+             offer=None, signed_out=False, recents=()):
     """Un parcours ouvert sur un document vierge, Éloignement répondant aussitôt."""
     monkeypatch.setattr(ui, "background", lambda _s, work, done: done(work(), None))
     monkeypatch.setattr(volet.fill, "find_placeholders", lambda _doc: [])
@@ -146,6 +146,8 @@ def _new_act(monkeypatch, dossiers=(DUPONT,), catalogue=CATALOGUE, read=None,
             then(_result(dossiers=list(dossiers)))
         elif name == "eloignement_lire_dossier":
             then(_result(dossier=read or {}))
+        elif name == "eloignement_dossiers_recents":
+            then(recents if isinstance(recents, ToolResult) else _result(dossiers=list(recents)))
 
     form, fake_ui = _Form(session), _Ui()
     act = volet.NewAct(form, fake_ui, "doc", tool)
@@ -161,7 +163,7 @@ def _pick_dossier(act, form, index=0):
 
 def test_the_panel_opens_on_the_whole_catalogue_and_asks_for_a_dossier(monkeypatch):
     _, form, _, calls = _new_act(monkeypatch)
-    assert calls == [("eloignement_lister_modeles", {"q": ""})]
+    assert calls[0] == ("eloignement_lister_modeles", {"q": ""})
     assert len(form.items["modeles"]) == 3
     assert form.labels["header"] == volet.NO_DOSSIER
     assert form.visible["scope"] is False
@@ -252,6 +254,150 @@ def test_a_new_search_forgets_the_dossier_chosen_before(monkeypatch):
     assert len(form.items["modeles"]) == 3
 
 
+def _slow_act(monkeypatch):
+    """Un parcours dont Éloignement répond quand le test le décide : `answer(i, …)`
+    rend la réponse de la i-ième demande restée en attente."""
+    act, form, fake_ui, _ = _new_act(monkeypatch)
+    waiting = []
+    act.tool = lambda name, args, then: waiting.append((name, args, then))
+
+    def answer(index, **data):
+        waiting.pop(index)[2](_result(**data))
+
+    return act, form, waiting, answer
+
+
+def test_an_older_search_answering_late_does_not_replace_the_newer_one(monkeypatch):
+    martin = {**DUPONT, "id": 9, "identite": {"nom": "Martin", "prenom": "Léa"}}
+    act, form, _, answer = _slow_act(monkeypatch)
+    form.texts["q"] = "dupont"
+    act.search()
+    form.texts["q"] = "martin"
+    act.search()
+    answer(1, dossiers=[martin])
+    answer(0, dossiers=[DUPONT])
+    assert form.items["dossiers"] == [volet.dossier_line(martin)]
+
+
+def test_the_dossiers_of_the_prefecture_just_left_are_not_listed(monkeypatch):
+    act, form, waiting, answer = _slow_act(monkeypatch)
+    form.texts["q"] = "dupont"
+    act.search()
+    act._prefecture("lozere")                 # le choix que rend le sélecteur
+    answer(0, dossiers=[DUPONT])
+    assert form.items["dossiers"] == []
+    assert [name for name, _, _ in waiting] == ["eloignement_lister_modeles",
+                                                "eloignement_dossiers_recents"]
+
+
+def test_a_dossier_read_late_does_not_come_back_over_a_new_search(monkeypatch):
+    act, form, _, answer = _slow_act(monkeypatch)
+    form.texts["q"] = "dupont"
+    act.search()
+    answer(0, dossiers=[DUPONT])
+    form.picked["dossiers"] = [0]
+    act.dossier_picked()
+    act.search()
+    answer(1, dossiers=[DUPONT])
+    form.picked["dossiers"] = [0]             # même ligne, mais plus rien n'est choisi
+    answer(0, dossier={"mesure_envisagee": "Placement en CRA"})
+    assert form.labels["header"].startswith(volet.NO_DOSSIER)
+
+
+def test_an_answer_arriving_after_the_content_left_the_tab_writes_nothing(monkeypatch):
+    act, form, _, answer = _slow_act(monkeypatch)
+    form.texts["q"] = "dupont"
+    act.search()
+    act.close()
+    answer(0, dossiers=[DUPONT])
+    assert form.items["dossiers"] == []
+
+
+def test_a_linked_document_has_one_panel_even_if_it_already_had_one(monkeypatch):
+    closed = []
+
+    class _Panel:
+        def __init__(self, owner, model, form=None):
+            self.owner, self.doc = owner, model
+
+        def close(self):
+            closed.append(self)
+            self.owner.panels.clear()
+
+    monkeypatch.setattr(ui, "Panel", _Panel)
+    controller = ui.EloignementUI(SimpleNamespace())
+    monkeypatch.setattr(controller, "load_context", lambda _model: None)
+    first = controller.embed_panel("doc", "form")
+    second = controller.embed_panel("doc", "form")
+    assert closed == [first]
+    assert list(controller.panels.values()) == [second]
+
+
+# -- dossiers récents ------------------------------------------------------------------------
+
+SIGNED = {"id": 4, "identite": {"nom": "Benali", "prenom": "Sam"}, "statut_detaille": "signe"}
+MINE = {**DUPONT, "statut_detaille": "en_instruction", "traite_par_agent": True}
+
+
+def test_a_line_starts_with_the_sign_of_the_status_and_marks_the_agent_s_dossiers():
+    assert volet.dossier_line(SIGNED) == "✓ BENALI Sam · n° 4"
+    assert volet.dossier_line(MINE) == "● ★ DUPONT Ana · OQTF · n° 7"
+    assert volet.dossier_line({"id": 3, "statut_detaille": "inconnu"}) == (
+        "identité non renseignée · n° 3")
+
+
+def test_every_sign_a_listed_dossier_can_show_is_explained_under_the_list(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, dossiers=[{**DUPONT, "statut_detaille": "brouillon"}])
+    form.texts["q"] = "dupont"
+    act.search()
+    assert form.items["dossiers"][0].startswith("□ ")
+    for statut in ("brouillon", "en_construction", "en_instruction", "signe"):
+        assert volet.STATUS_SIGNS[statut] in form.labels["header"]
+
+
+def test_the_tab_opens_on_the_recent_dossiers_without_any_search(monkeypatch):
+    _, form, _, calls = _new_act(monkeypatch, recents=[MINE, SIGNED])
+    assert ("eloignement_dossiers_recents", {}) in calls
+    assert form.items["dossiers"] == [volet.dossier_line(MINE), volet.dossier_line(SIGNED)]
+    assert volet.LEGEND in form.labels["header"]
+
+
+def test_a_recent_dossier_is_chosen_like_a_found_one(monkeypatch):
+    act, form, fake_ui, _ = _new_act(monkeypatch, recents=[MINE])
+    form.picked["dossiers"] = [0]
+    act.dossier_picked()
+    act.create()
+    assert fake_ui.generated == [("doc", "m1", 7, {})]
+
+
+def test_searching_nothing_brings_the_recent_dossiers_back(monkeypatch):
+    act, form, _, _ = _new_act(monkeypatch, recents=[SIGNED])
+    form.texts["q"] = "dupont"
+    act.search()
+    assert form.items["dossiers"] == [volet.dossier_line(DUPONT)]
+    form.texts["q"] = ""
+    act.search()
+    assert form.items["dossiers"] == [volet.dossier_line(SIGNED)]
+
+
+def test_recent_dossiers_answering_after_a_search_do_not_replace_its_result(monkeypatch):
+    act, form, waiting, answer = _slow_act(monkeypatch)
+    act.show_recents()
+    form.texts["q"] = "dupont"
+    act.search()
+    answer(1, dossiers=[DUPONT])
+    answer(0, dossiers=[SIGNED])
+    assert form.items["dossiers"] == [volet.dossier_line(DUPONT)]
+
+
+def test_recent_dossiers_that_cannot_be_read_leave_the_tab_as_it_was(monkeypatch):
+    failed = ToolResult("", False, "", error="Session MirAI expirée")
+    _, form, _, _ = _new_act(monkeypatch, recents=failed)
+    assert form.items["dossiers"] == []
+    assert form.labels["header"] == volet.NO_DOSSIER
+    assert form.labels["status"] == ""
+
+
 def test_an_agent_of_several_prefectures_chooses_before_anything_loads(monkeypatch):
     offer = {"prefectures": ["gard", "lozere"], "noms": {}, "choisie": ""}
     act, form, _, calls = _new_act(monkeypatch, offer=offer)
@@ -262,7 +408,8 @@ def test_an_agent_of_several_prefectures_chooses_before_anything_loads(monkeypat
     assert calls == []
     form.picked["pref"] = [1]
     act.picker.changed()
-    assert calls == [("eloignement_lister_modeles", {"q": ""})]
+    assert calls == [("eloignement_lister_modeles", {"q": ""}),
+                     ("eloignement_dossiers_recents", {})]
 
 
 def test_filling_is_offered_only_to_a_document_with_placeholders(monkeypatch):

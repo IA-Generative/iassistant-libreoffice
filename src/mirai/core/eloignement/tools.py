@@ -18,6 +18,7 @@ from ..tool_calls import ToolResult, ToolSpec
 from . import api, fill
 from . import link as link_mod
 from . import options as options_mod
+from . import recents as recents_mod
 from . import snapshot as snapshot_mod
 from .session import get_session, safe_filename, unique_path
 
@@ -56,6 +57,33 @@ def rechercher_dossier(ctx, args):
     return ToolResult("", True, f"{len(dossiers)} dossier(s)", data={"dossiers": dossiers})
 
 
+def _handled_missing(session, client, known):
+    """Les dossiers traités depuis ce poste qu'Éloignement n'a pas déjà rendus,
+    relus un à un ; celui qui n'est plus lisible ou plus ouvert aux actes est omis."""
+    out = []
+    for dossier_id in session.handled_dossiers():
+        if dossier_id in known:
+            out.append(known[dossier_id])
+            continue
+        try:
+            dossier = client.dossier(dossier_id)
+        except (api.EloignementError, ValueError):    # illisible, ou numéro mal formé
+            continue
+        if isinstance(dossier, dict) and dossier.get("statut_detaille") in api.OPEN_STATUSES:
+            out.append(dossier)
+    return out
+
+
+def dossiers_recents(ctx, _args):
+    """Ce que l'onglet montre avant toute recherche."""
+    session = _session(ctx)
+    client = session.client
+    mine, others = client.recents(mine=True), client.recents()
+    known = {str(d.get("id")): d for d in others + mine}
+    dossiers = recents_mod.merged(_handled_missing(session, client, known), mine, others)
+    return ToolResult("", True, f"{len(dossiers)} dossier(s)", data={"dossiers": dossiers})
+
+
 def lire_dossier(ctx, args):
     session = _session(ctx)
     dossier = session.client.dossier(args["dossier"])
@@ -71,6 +99,7 @@ def generer_acte(ctx, args):
     if options is not None and not options_mod.valid_body(options):
         return _fail("Options de génération illisibles.")
     acte = client.generer(dossier_id, args["modele"], options)
+    session.remember_dossier(dossier_id, client.prefecture)    # l'acte existe dès maintenant
     document = api.safe_id(acte["id"])
     data, version = client.contenu(dossier_id, document)
     snapshot = _values_at_generation(session, client, dossier_id, args["modele"])
@@ -140,6 +169,7 @@ def remplir_depuis_dossier(ctx, args):
         return filled, empty
 
     filled, empty = ctx.on_main(write)
+    session.remember_dossier(dossier_id, client.prefecture)
     return ToolResult("", True, f"{len(filled)} balise(s) remplie(s), {len(empty)} vide(s)",
                       data={"remplies": filled, "vides": empty, "libelles": libelles})
 
@@ -198,6 +228,9 @@ SPECS = [
              "ou numéro de dossier.",
              {"type": "object", "properties": {"q": _STRING}, "required": ["q"]},
              _guard(rechercher_dossier), apps=("writer",)),
+    ToolSpec("eloignement_dossiers_recents",
+             "Liste les dossiers récents de la préfecture et ceux que l'agent a traités.",
+             {"type": "object", "properties": {}}, _guard(dossiers_recents), apps=("writer",)),
     ToolSpec("eloignement_lire_dossier", "Lit l'en-tête d'un dossier.",
              {"type": "object", "properties": {"dossier": _STRING}, "required": ["dossier"]},
              _guard(lire_dossier), apps=("writer",)),
