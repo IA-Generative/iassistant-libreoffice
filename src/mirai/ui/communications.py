@@ -158,11 +158,11 @@ def show(shell, communications):
     frame = uno_ctx.getServiceManager().createInstanceWithContext(
         "com.sun.star.frame.Desktop", uno_ctx).getCurrentFrame()
     parent_window = frame.getContainerWindow() if frame else None
-    dialog.createPeer(toolkit, parent_window)
-    if parent_window is not None:
-        _centre_on_document(dialog, parent_window)
-    pages.display(0)
     try:
+        dialog.createPeer(toolkit, parent_window)
+        if parent_window is not None:
+            _centre_on_document(dialog, parent_window)
+        pages.display(0)
         dialog.execute()
     finally:
         dialog.dispose()

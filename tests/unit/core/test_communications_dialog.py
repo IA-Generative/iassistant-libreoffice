@@ -170,6 +170,20 @@ def test_a_dialog_failing_while_open_is_disposed_and_its_error_reaches_the_calle
     assert reader.disposed
 
 
+class _WithoutWindow(_Reader):
+    def createPeer(self, *_args):
+        raise RuntimeError("pas de fenêtre")
+
+
+def test_a_dialog_that_cannot_be_displayed_is_disposed(monkeypatch):
+    reader = _WithoutWindow()
+
+    with pytest.raises(RuntimeError, match="pas de fenêtre"):
+        _shown_to(monkeypatch, reader, _item(1))
+
+    assert reader.disposed
+
+
 def test_the_dialog_and_its_buttons_are_named_in_the_language_of_the_interface(monkeypatch):
     reader = _Reader()
 
