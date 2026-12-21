@@ -22,8 +22,8 @@ ACKS_FILE = "dm_acks_pending.json"
 # Un sondage attend une réponse que le poste ne sait pas donner.
 SHOWN_TYPES = ("announcement", "alert", "changelog")
 ACK_TIMEOUT_SECONDS = 10
-# Un DM sert dix communications au plus : au-delà de ce nombre, les plus
-# anciennes lues ne sont plus listées depuis longtemps.
+# Au-delà de ce nombre d'identifiants lus pour un DM, les plus anciens sont
+# oubliés, sauf ceux que ce DM liste encore.
 SEEN_KEPT = 200
 
 
@@ -37,11 +37,18 @@ def served(response):
     return list(block) if isinstance(block, list) else None
 
 
+def _usable(identifier):
+    return (isinstance(identifier, (int, str)) and not isinstance(identifier, bool)
+            and identifier != "")
+
+
 def _identifier(item):
     identifier = item.get("id") if isinstance(item, dict) else None
-    if isinstance(identifier, bool) or not isinstance(identifier, (int, str)):
-        return None
-    return None if identifier == "" else identifier
+    return identifier if _usable(identifier) else None
+
+
+def _identifiers(value):
+    return [entry for entry in value if _usable(entry)] if isinstance(value, list) else []
 
 
 def _path(config):
@@ -52,9 +59,8 @@ def _load(path):
     """Contenu du fichier ; ce qui n'a pas la forme attendue vaut vide."""
     data = local_config.read_json(path) if path else {}
     pending, seen = data.get("pending"), data.get("seen")
-    return {"dm": str(data.get("dm") or ""),
-            "pending": list(pending) if isinstance(pending, list) else [],
-            "seen": {str(base): list(identifiers) for base, identifiers in seen.items()
+    return {"dm": str(data.get("dm") or ""), "pending": _identifiers(pending),
+            "seen": {str(base): _identifiers(identifiers) for base, identifiers in seen.items()
                      if isinstance(identifiers, list)} if isinstance(seen, dict) else {}}
 
 
@@ -74,11 +80,15 @@ def _seen(state, base):
                  if dm_bases.same_base(known, base)), [])
 
 
-def _mark_seen(state, base, identifiers):
+def _mark_seen(state, base, identifiers, listed):
+    """`listed` : ce que le DM liste. Oublier un identifiant qu'il liste encore
+    remontrerait sa communication."""
     known = next((known for known in state["seen"] if dm_bases.same_base(known, base)), base)
     seen = state["seen"].get(known, [])
     seen += [identifier for identifier in identifiers if identifier not in seen]
-    state["seen"][known] = seen[-SEEN_KEPT:]
+    excess = max(0, len(seen) - SEEN_KEPT)
+    forgotten = [identifier for identifier in seen if identifier not in listed][:excess]
+    state["seen"][known] = [identifier for identifier in seen if identifier not in forgotten]
 
 
 def _send_each(identifiers, send):
@@ -134,8 +144,10 @@ class Communications:
         # qu'aucune n'est arrivée : l'instantané en tient lieu.
         self._served = None
         # Le DM dont le dialogue montre les communications : celui à qui leur
-        # acquittement est dû, même si un autre a répondu entre-temps.
+        # acquittement est dû, même si un autre a répondu entre-temps ; et les
+        # identifiants de la liste dont elles viennent.
         self._shown_from = ""
+        self._listed = []
         self._lock = threading.Lock()
         self._flushing = []
 
@@ -145,6 +157,7 @@ class Communications:
         base, block = self._served or (
             active, served(config.snapshot().get("config_data")) or [])
         self._shown_from = base
+        self._listed = [_identifier(item) for item in block]
         seen = _seen(_load(_path(config)), base)
         return [{"id": _identifier(item), "title": str(item.get("title") or ""),
                  "body": str(item.get("body") or "")}
@@ -164,7 +177,7 @@ class Communications:
         owed = dm_bases.same_base(base, active)
         with self._lock:
             state = _load(path)
-            _mark_seen(state, base, identifiers)
+            _mark_seen(state, base, identifiers, self._listed)
             if owed:
                 if not _owes(state, base):
                     state["dm"], state["pending"] = base, []
@@ -204,8 +217,8 @@ class Communications:
             while self._send_pass(path, base, send, tried):
                 pass
         except Exception as exc:
-            # Le fichier ne s'écrit pas : ce qui reste dû repart après le
-            # /config suivant.
+            # Une passe a échoué, le plus souvent parce que le fichier ne
+            # s'écrit pas : ce qui reste dû repart après le /config suivant.
             logging.info(f"[communications] envoi des acquittements interrompu : {exc}")
             with self._lock:
                 self._flushing.remove(base)

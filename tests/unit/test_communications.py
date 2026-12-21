@@ -305,16 +305,36 @@ def test_a_file_that_cannot_be_understood_counts_as_empty(tmp_path):
     assert _shown(process, config) == [2]
 
 
-def test_only_the_most_recent_identifiers_read_are_kept(tmp_path):
-    """Le fichier ne grossit pas sans fin : un Device Management ne sert que
-    quelques communications à la fois, les plus anciennes lues ne reviennent
-    plus."""
-    identifiers = list(range(1, SEEN_KEPT + 2))
-    config = _device(tmp_path, *[_item(identifier) for identifier in identifiers])
+def _already_read(config, *identifiers):
+    """Le fichier d'un poste qui a déjà lu ces communications du Device Management."""
+    local_config.write_json_atomic(os.path.join(config.dir, ACKS_FILE),
+                                   {"dm": DM, "pending": [], "seen": {DM: list(identifiers)}})
 
-    _read(Communications(), config, _Dm(), *identifiers)
 
-    assert _on_disk(config)["seen"][DM] == identifiers[1:]
+def test_the_oldest_identifiers_read_are_forgotten_once_no_longer_listed(tmp_path):
+    """Le fichier ne grossit pas sans fin : au-delà de SEEN_KEPT identifiants
+    lus, les plus anciens que le Device Management ne liste plus sont oubliés."""
+    older = list(range(1, SEEN_KEPT + 1))
+    config = _device(tmp_path, _item(SEEN_KEPT + 1))
+    _already_read(config, *older)
+
+    _read(Communications(), config, _Dm(), SEEN_KEPT + 1)
+
+    assert _on_disk(config)["seen"][DM] == older[1:] + [SEEN_KEPT + 1]
+
+
+def test_a_communication_still_listed_stays_read_however_many_others_are_read(tmp_path):
+    """Son acquittement a été refusé ou n'est jamais arrivé : le Device
+    Management la liste toujours, et le poste oublie une autre à sa place."""
+    older = list(range(1, SEEN_KEPT + 1))
+    config = _device(tmp_path, _item(1), _item(SEEN_KEPT + 1))
+    _already_read(config, *older)
+    process = Communications()
+
+    _read(process, config, _Dm(), SEEN_KEPT + 1)
+
+    assert _shown(process, config) == []
+    assert _on_disk(config)["seen"][DM] == [1] + older[2:] + [SEEN_KEPT + 1]
 
 
 def test_another_device_management_is_owed_nothing(tmp_path):
@@ -417,3 +437,18 @@ def test_a_device_management_that_has_not_answered_yet_is_owed_nothing(tmp_path)
 
     assert (first.received, second.received) == ([], [])
     assert _on_disk(config)["seen"] == {DM: [1]}
+
+
+def test_entries_of_the_outbox_that_are_no_identifiers_are_not_sent(tmp_path):
+    """Un fichier retouché à la main : seuls des entiers et des textes désignent
+    une communication."""
+    config = _device(tmp_path, _item(1))
+    local_config.write_json_atomic(
+        os.path.join(config.dir, ACKS_FILE),
+        {"dm": DM, "pending": [float("nan"), True, None, [3], "", 5], "seen": {}})
+    dm = _Dm()
+
+    _next_config(Communications(), config, dm, _item(1))
+
+    assert dm.received == [5]
+    assert _on_disk(config)["pending"] == []
