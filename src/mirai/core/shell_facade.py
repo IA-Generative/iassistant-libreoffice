@@ -55,6 +55,14 @@ class ShellServices(Protocol):
         """Faux si le Device Management a coupé cette fonction (noms dans
         feature_flags.py)."""
 
+    def communications(self):
+        """Communications du Device Management que l'utilisateur n'a pas encore
+        lues sur ce poste, dans l'ordre servi : [{id, title, body}]."""
+
+    def acknowledge_communications(self, identifiers):
+        """Retient ces communications comme lues et envoie leur acquittement au
+        Device Management en arrière-plan. Ne bloque pas."""
+
     def refresh_models(self):
         """Redemande en arrière-plan la liste des modèles du service d'IA, que
         lit `get_config("llm_default_models")`, si elle date de plus de cinq
@@ -130,6 +138,19 @@ class MainJobShell:
 
     def feature_enabled(self, name):
         return self._job.runtime.feature_enabled(name, self._job._local_config())
+
+    def communications(self):
+        try:
+            return self._job.runtime.communications_to_show(self._job)
+        except Exception as exc:
+            self.log(f"[communications] lecture impossible : {exc}")
+            return []
+
+    def acknowledge_communications(self, identifiers):
+        try:
+            self._job.runtime.acknowledge_communications(self._job, identifiers)
+        except Exception as exc:
+            self.log(f"[communications] acquittement impossible : {exc}")
 
     def refresh_models(self):
         try:
