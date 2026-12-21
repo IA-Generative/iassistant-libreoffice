@@ -361,7 +361,7 @@ remplace le précédent en entier ; seule la valeur `false` coupe une fonction, 
 vaut activé (`feature_flags.enabled`).
 
 - `ShellRuntime.features` garde le dernier bloc servi dans le processus, rempli par
-  `remember_features` dans le succès de `_fetch_config` (réponse de schéma 2 seulement).
+  `remember_features`, appelé par `config_answered` dans le succès de `_fetch_config` (réponse de schéma 2 seulement).
   `local_config.save_dm_snapshot(..., features=)` en recopie les valeurs booléennes sous la
   clé `features` de `dm_snapshot.json` ; `delete_snapshot(keep_features=True)` les y laisse
   quand une mise à jour de l'extension efface le reste de l'instantané.
@@ -374,6 +374,20 @@ vaut activé (`feature_flags.enabled`).
 - Pour qu'une fonction soit coupable, elle appelle `shell.feature_enabled(nom)` avant d'agir, et
   `nom` figure dans `FLAGS` et dans `featureToggles` de `dm-config.json` :
   `tests/unit/test_feature_flags.py` vérifie que les deux concordent.
+
+## Communications du DM : `shell/communications.py`
+
+Module de la coquille, sans UNO. `ShellRuntime.communications` garde une instance de `Communications` par processus : le dernier bloc `communications` servi (`served`), le fichier `dm_acks_pending.json` (constante `ACKS_FILE`) et la boîte d'envoi des acquittements.
+
+- `to_show` rend les communications de `SHOWN_TYPES` non lues sur ce poste, `[{id, title, body}]`, dans l'ordre servi. Sans bloc servi dans le processus, il lit celui de `dm_snapshot.json`.
+- `answered` (appelé à chaque réponse `/config`, avec son bloc quand elle en porte un) et `acknowledge` (à la fermeture du dialogue) mettent à jour `seen` et `pending`, puis lancent `_flush` dans le thread `mirai-acks`. `_flush` n'est jamais attendu par l'appelant.
+- `ack_sender(job, base)` rend la fonction `send(identifiant)` qui poste `{base}/communications/{id}/ack` avec la paire relais et le transport du job ; `Communications` ne connaît que `send`, ce qui le laisse testable sans `MainJob`. `send` rend le statut HTTP, ou `None` sans réponse ou sans paire relais pour ce DM ; c'est ce statut qui décide de garder ou de retirer l'acquittement.
+- `ShellRuntime.config_answered(job, base, response)` est appelé par `entrypoint._fetch_config` pour la réponse retenue. Il retient les flags (schéma 2 seulement) et passe le bloc à `Communications.answered`.
+- `ShellRuntime.communications_to_show(job)` et `acknowledge_communications(job, identifiers)` opèrent sur `_active_bootstrap_url()`.
+- Façade : `ShellServices.communications()` et `acknowledge_communications(identifiers)` sont implémentés par `MainJobShell`, avec journalisation des erreurs (rien n'est levé vers le moteur). `FakeShell` les offre aussi ; le contrat est vérifié par `tests/unit/rules/test_shell_contract.py`.
+- `core/entry.open_palette` appelle `_show_communications(shell)` après le contrôle du composant (Writer ou Calc) et avant `feature_enabled`. Une exception y est journalisée et n'empêche pas l'ouverture de la palette. Le gate d'enrôlement est dans `MainJob.trigger`, en amont.
+- `ui/communications.py` : `show(shell, communications)` ouvre le dialogue modal (`dsfr.make_dialog`) sur le thread principal et rend les identifiants des pages affichées. Le texte passe par `core/text_filters.strip_markdown`.
+- Tests : `tests/unit/test_communications.py` (état, boîte d'envoi), `tests/unit/core/test_communications_dialog.py` (dialogue), `tests/unit/core/test_entry_open.py` (ordre avant la palette), fin de `tests/unit/test_dm_exchanges.py` (POST, en-têtes, schéma).
 
 ## Fichiers locaux et secrets — modules partagés de `src/mirai/`
 
