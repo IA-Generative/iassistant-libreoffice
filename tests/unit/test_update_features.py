@@ -179,10 +179,12 @@ def test_communications_read_at_the_opening_are_acknowledged_and_not_shown_again
 
 def test_an_unenrolled_device_is_asked_to_enroll_before_any_communication(
         tmp_path, network, palette_module, monkeypatch):
-    """L'enrôlement abandonné, l'action s'arrête là : ni dialogue ni palette."""
+    """Le poste sait déjà ce que le Device Management a à dire ; l'enrôlement
+    abandonné, l'action s'arrête là : ni dialogue ni palette."""
     new_job = _device(tmp_path, network, _announcing(4), enrolled=False,
                       relay_client_id="", relay_client_key="")
     presented = _reader(monkeypatch)
+    new_job().trigger("Documentation")
 
     _open_assistant(new_job, network, _WriterDocument())
 
