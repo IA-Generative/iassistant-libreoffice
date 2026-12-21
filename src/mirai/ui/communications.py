@@ -2,11 +2,11 @@
 l'utilisateur, une communication par page, en texte brut."""
 
 import contextlib
+import re
 
 import unohelper
 from com.sun.star.awt import XActionListener
 
-from ..core.text_filters import strip_markdown
 from ..i18n import t as _t
 from . import dsfr
 
@@ -15,6 +15,45 @@ _MARGIN = 20
 _TITLE_HEIGHT = 40
 _BUTTON_WIDTH, _BUTTON_HEIGHT = 96, 28
 _GAP = 8
+
+
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})")
+_QUOTE = re.compile(r"^[ \t]*(>[ \t]?)+")
+_RULE = re.compile(r"[ \t]*([-*_][ \t]*){3,}$")
+_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+")
+_BULLET = re.compile(r"^([ \t]*)[-*+][ \t]+")
+_CODE = re.compile(r"`([^`]+)`")
+# Une marque d'emphase colle à son texte et ne touche aucun mot par l'extérieur :
+# « *.docx et *.xlsx », « 5*3 » ou « nom_de_fichier » n'en sont pas. La longueur
+# du passage est bornée : sans cela, une longue ligne semée de marques jamais
+# refermées se lit en temps quadratique, sur le thread principal.
+_EMPHASIS = [re.compile(rf"(?<!\w){mark}(?=\S)(.{{1,200}}?)(?<=\S){mark}(?!\w)")
+             for mark in (r"\*{3}", "_{3}", r"\*{2}", "_{2}", "~~", r"\*", "_")]
+
+
+def _plain_line(line):
+    line = _QUOTE.sub("", line)
+    if _RULE.match(line):
+        return ""
+    line = _BULLET.sub(r"\1• ", _HEADING.sub("", line))
+    # Les morceaux de rang impair sont du code : ils restent tels qu'écrits.
+    parts = _CODE.split(line)
+    for index in range(0, len(parts), 2):
+        for emphasis in _EMPHASIS:
+            parts[index] = emphasis.sub(r"\1", parts[index])
+    return "".join(parts)
+
+
+def _plain_text(markdown):
+    """Le corps d'une communication sans sa syntaxe Markdown : le dialogue
+    n'affiche que du texte. Un lien reste tel qu'il est écrit."""
+    lines, fenced = [], False
+    for line in markdown.splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+        else:
+            lines.append(line if fenced else _plain_line(line))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 class _Click(unohelper.Base, XActionListener):
@@ -51,7 +90,7 @@ class _Pages:
             self.read.append(item["id"])
         self._models["title"].Label = item["title"]
         # Un contrôle doté d'un peer ne se repeint que par setText().
-        self._controls["body"].setText(strip_markdown(item["body"]))
+        self._controls["body"].setText(_plain_text(item["body"]))
         self._models["counter"].Label = f"{index + 1} / {last + 1}"
         self._models["previous"].Enabled = index > 0
         self._models["next"].Enabled = index < last

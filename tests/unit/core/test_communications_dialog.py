@@ -73,13 +73,51 @@ def test_each_communication_has_its_page_in_the_order_given(monkeypatch):
                            ("Titre 9", "Troisième.", "3 / 3")]
 
 
-def test_the_body_is_shown_as_plain_text(monkeypatch):
+@pytest.mark.parametrize("body, shown", [
+    ("## Maintenance\n\nLe service est **coupé** `samedi`.\n- matin\n- soir",
+     "Maintenance\n\nLe service est coupé samedi.\n• matin\n• soir"),
+    ("Au programme :\n\n* ***un***\n+ __deux__\n- _trois_",
+     "Au programme :\n\n• un\n• deux\n• trois"),
+    ("> Coupure samedi\n> de 8 h à 12 h\n\n~~lundi~~ mardi",
+     "Coupure samedi\nde 8 h à 12 h\n\nlundi mardi"),
+    ("Avant\n\n---\n\nAprès", "Avant\n\nAprès"),
+    ("Relancez :\n\n```bash\nsoffice --safe-mode\n```", "Relancez :\n\nsoffice --safe-mode")])
+def test_the_body_is_shown_as_plain_text(monkeypatch, body, shown):
+    """Titres, emphase, barré, citations, listes, filets et blocs de code
+    perdent leur syntaxe Markdown, pas leur texte."""
     reader = _Reader()
 
-    _shown_to(monkeypatch, reader,
-              _item(1, "## Maintenance\n\nLe service est **coupé** `samedi`.\n- matin\n- soir"))
+    _shown_to(monkeypatch, reader, _item(1, body))
 
-    assert reader.seen[0][1] == "Maintenance\n\nLe service est coupé samedi.\n• matin\n• soir"
+    assert reader.seen[0][1] == shown
+
+
+@pytest.mark.parametrize("body", [
+    "Les fichiers *.docx et *.xlsx restent pris en charge.",
+    "2 * 3 * 4 = 24, et 5*3 puis 4*2",
+    "Le réglage config_fetch_timeout_seconds et le fichier dm_snapshot.json",
+    "Coût ~ 5 min, soit ~10 % du temps",
+    "Tarif * : voir la note*.",
+    "Renommez rapport_v1 en rapport_v2_.",
+    "Le champ _id_utilisateur est requis."])
+def test_a_text_that_only_looks_like_markdown_is_shown_as_written(monkeypatch, body):
+    reader = _Reader()
+
+    _shown_to(monkeypatch, reader, _item(1, body))
+
+    assert reader.seen[0][1] == body
+
+
+@pytest.mark.parametrize("body, shown", [
+    ("Tapez `*.docx` ou `**gras**`.", "Tapez *.docx ou **gras**."),
+    ("```\n**brut** et # dièse\n- tiret\n```", "**brut** et # dièse\n- tiret")])
+def test_code_is_shown_as_written(monkeypatch, body, shown):
+    """Dans du code, une étoile ou un tiret ne sont pas de la mise en forme."""
+    reader = _Reader()
+
+    _shown_to(monkeypatch, reader, _item(1, body))
+
+    assert reader.seen[0][1] == shown
 
 
 @pytest.mark.parametrize("clicks, read", [
