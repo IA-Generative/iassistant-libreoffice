@@ -598,6 +598,19 @@ def test_a_read_communication_is_acknowledged_with_the_pair_and_the_workstation(
     assert not ack.on_main_thread
 
 
+def test_an_identifier_with_reserved_characters_is_one_segment_of_the_acknowledgement_path(
+        tmp_path, network):
+    network.on("GET", CONFIG, _telling("note/7 bis"))
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+
+    _read(job, network, "note/7 bis")
+
+    [ack] = network.requests("POST", "/ack")
+    assert ack.url == DM_A + "/communications/note%2F7%20bis/ack"
+
+
 def test_the_acknowledgement_goes_to_the_device_management_that_answered(tmp_path, network):
     _down_then_up(network)
     network.on("POST", "/ack", {"ok": True})
@@ -623,6 +636,23 @@ def test_an_acknowledgement_the_device_management_did_not_take_leaves_after_the_
         _next_configuration(tmp_path, network)
 
     assert len(network.requests("POST", "/ack")) == 2
+
+
+def test_an_acknowledgement_without_any_answer_is_sent_again_after_the_next_configuration(
+        tmp_path, network):
+    """Une panne réseau laisse l'acquittement dans la boîte d'envoi : il repart après le
+    /config suivant."""
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", error=urllib.error.URLError("hôte injoignable"))
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+    _read(job, network, 7)
+
+    _next_configuration(tmp_path, network)
+
+    assert [ack.url for ack in network.requests("POST", "/ack")] == [
+        DM_A + "/communications/7/ack"] * 2
 
 
 def test_an_acknowledgement_waits_for_the_relay_pair(tmp_path, network):

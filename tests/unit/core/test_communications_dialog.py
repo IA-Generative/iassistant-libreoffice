@@ -118,6 +118,20 @@ def test_a_single_communication_keeps_its_buttons_and_has_no_page_to_turn(monkey
     assert [counter for _title, _body, counter in reader.seen] == ["1 / 1"] * 3
 
 
+class _Failing(_Reader):
+    def execute(self):
+        raise RuntimeError("boîte en panne")
+
+
+def test_a_dialog_failing_while_open_is_disposed_and_its_error_reaches_the_caller(monkeypatch):
+    reader = _Failing()
+
+    with pytest.raises(RuntimeError, match="boîte en panne"):
+        _shown_to(monkeypatch, reader, _item(1))
+
+    assert reader.disposed
+
+
 def test_the_dialog_and_its_buttons_are_named_in_the_language_of_the_interface(monkeypatch):
     reader = _Reader()
 

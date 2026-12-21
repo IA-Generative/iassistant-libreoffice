@@ -115,6 +115,26 @@ def test_announcements_alerts_and_changelogs_are_shown_in_the_served_order(tmp_p
         {"id": 2, "title": "Titre 2", "body": "Texte."}]
 
 
+@pytest.mark.parametrize("identifier", [True, "", 1.5, [1], None])
+def test_a_communication_whose_identifier_cannot_be_acknowledged_is_not_shown(
+        tmp_path, identifier):
+    config = _device(tmp_path, _item(identifier), _item(2))
+
+    assert _shown(Communications(), config) == [2]
+
+
+def test_string_and_integer_identifiers_are_both_shown(tmp_path):
+    config = _device(tmp_path, _item("note/7 bis"), _item(7))
+
+    assert _shown(Communications(), config) == ["note/7 bis", 7]
+
+
+def test_a_communication_without_title_or_body_is_shown_with_empty_text(tmp_path):
+    config = _device(tmp_path, {"id": 1, "type": "announcement", "title": None, "body": None})
+
+    assert Communications().to_show(config, DM) == [{"id": 1, "title": "", "body": ""}]
+
+
 def test_a_device_that_never_reached_the_device_management_shows_nothing(tmp_path):
     assert Communications().to_show(_device(tmp_path), DM) == []
 
