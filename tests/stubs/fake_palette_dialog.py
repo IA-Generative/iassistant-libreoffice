@@ -67,6 +67,9 @@ class FakeControl:
     def addItemListener(self, listener):
         self.listeners.append(listener)
 
+    def addActionListener(self, listener):
+        self.listeners.append(listener)
+
     def setText(self, text):
         self.model.Text = text
         self.shown_text = text

@@ -1,8 +1,9 @@
 """Échanges de la coquille avec le Device Management, tels qu'ils partent sur le
 fil : récupération de la configuration, enrôlement du poste et compte rendu de
-mise à jour."""
+mise à jour, et acquittement des communications."""
 
 import hashlib
+import os
 import threading
 import time
 import urllib.error
@@ -10,6 +11,7 @@ import urllib.error
 import pytest
 
 from src.mirai.core.shell_facade import MainJobShell
+from src.mirai.shell import runtime as shell_runtime
 from tests.stubs.dm_responses import dm_response
 from tests.stubs.uno_stubs import make_job, make_jwt, read_user_config, seed_user_config
 
@@ -542,3 +544,229 @@ def test_a_missing_relay_notice_is_read_only_under_the_config_section(
     _enrolling(tmp_path, network, served=served, **_pair(DM_A, relay_key_expires_at=4102444800))
     network.settle()
     assert len(network.requests("POST", "/enroll")) == enrollments
+
+
+def _telling(*identifiers):
+    """Réponse /config qui porte une annonce par identifiant."""
+    served = dm_response("v2")
+    served["communications"] = [
+        {"id": identifier, "type": "announcement", "title": f"Annonce {identifier}",
+         "body": "Maintenance **samedi**.", "priority": "normal"}
+        for identifier in identifiers]
+    return served
+
+
+def _waiting(job):
+    """Identifiants des communications que le poste a encore à montrer."""
+    return [item["id"] for item in MainJobShell(job).communications()]
+
+
+def _read(job, network, *identifiers):
+    """Le dialogue s'est ouvert, l'utilisateur a lu ces communications et l'a fermé."""
+    shell = MainJobShell(job)
+    shell.communications()
+    shell.acknowledge_communications(list(identifiers))
+    network.settle()
+
+
+def _next_configuration(tmp_path, network):
+    """Une action ultérieure reçoit /config : LibreOffice lui donne un job neuf."""
+    job = make_job(config_dir=str(tmp_path))
+    _recover(job)
+    network.settle()
+    return job
+
+
+def test_a_read_communication_is_acknowledged_with_the_pair_and_the_workstation(
+        tmp_path, network):
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, extension_version="1.4.0", plugin_uuid="poste-1", **_pair(DM_A))
+    _recover(job)
+
+    _read(job, network, 7)
+
+    [ack] = network.requests("POST", "/ack")
+    assert ack.url == DM_A + "/communications/7/ack"
+    assert ack.json() == {"client_uuid": "poste-1"}
+    assert ack.header("X-Client-UUID") == "poste-1"
+    assert _presented_pair(ack) == ("client-1", "cle-1")
+    assert ack.header("Authorization") is None
+    assert ack.header("Content-Type") == "application/json"
+    assert ack.header("User-Agent") == "MIrAI-LibreOffice/1.4.0 LibreOffice/26.2.0"
+    assert ack.timeout == 10
+    assert not ack.on_main_thread
+
+
+def test_an_identifier_with_reserved_characters_is_one_segment_of_the_acknowledgement_path(
+        tmp_path, network):
+    network.on("GET", CONFIG, _telling("note/7 bis"))
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+
+    _read(job, network, "note/7 bis")
+
+    [ack] = network.requests("POST", "/ack")
+    assert ack.url == DM_A + "/communications/note%2F7%20bis/ack"
+
+
+def test_the_acknowledgement_goes_to_the_device_management_that_answered(tmp_path, network):
+    _down_then_up(network)
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
+    _recover(job)
+
+    _read(job, network, 7)
+
+    assert [ack.url for ack in network.requests("POST", "/ack")] == [
+        DM_B + "/communications/7/ack"]
+
+
+def test_an_acknowledgement_the_device_management_did_not_take_leaves_after_the_next_configuration(
+        tmp_path, network):
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", status=503)
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+    _read(job, network, 7)
+
+    for _ in range(2):
+        _next_configuration(tmp_path, network)
+
+    assert len(network.requests("POST", "/ack")) == 2
+
+
+def test_an_acknowledgement_without_any_answer_is_sent_again_after_the_next_configuration(
+        tmp_path, network):
+    """Une panne réseau laisse l'acquittement dans la boîte d'envoi : il repart après le
+    /config suivant."""
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", error=urllib.error.URLError("hôte injoignable"))
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+    _read(job, network, 7)
+
+    _next_configuration(tmp_path, network)
+
+    assert [ack.url for ack in network.requests("POST", "/ack")] == [
+        DM_A + "/communications/7/ack"] * 2
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_an_acknowledgement_refused_with_a_client_error_is_not_sent_again(
+        tmp_path, network, status):
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", status=status)
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+    _read(job, network, 7)
+
+    for _ in range(2):
+        _next_configuration(tmp_path, network)
+
+    assert len(network.requests("POST", "/ack")) == 1
+
+
+def test_an_acknowledgement_waits_for_the_relay_pair(tmp_path, network):
+    """Sans paire, le Device Management le refuserait : il part après le
+    /config qui suit l'enrôlement."""
+    network.on("GET", CONFIG, _telling(7))
+    network.on("POST", "/ack", {"ok": True})
+    job = _job(tmp_path)
+    _recover(job)
+    _read(job, network, 7)
+    assert network.requests("POST", "/ack") == []
+
+    for key, value in _pair(DM_A).items():
+        job.set_config(key, value)
+    _next_configuration(tmp_path, network)
+
+    assert [ack.url for ack in network.requests("POST", "/ack")] == [
+        DM_A + "/communications/7/ack"]
+
+
+def test_a_read_communication_is_not_offered_again_after_a_restart(tmp_path, network):
+    """Le Device Management la liste encore, son acquittement n'est pas arrivé."""
+    network.on("GET", CONFIG, _telling(7, 8))
+    network.on("POST", "/ack", status=500)
+    job = _job(tmp_path, **_pair(DM_A))
+    _recover(job)
+    assert _waiting(job) == [7, 8]
+    _read(job, network, 7)
+
+    shell_runtime.reset_for_tests()
+
+    assert _waiting(_job(tmp_path)) == [8]
+
+
+def test_another_device_management_receives_no_acknowledgement_owed_to_the_previous_one(
+        tmp_path, network):
+    """Après la bascule, la communication de même numéro du nouveau Device
+    Management reste à montrer."""
+    network.on("GET", DM_A + CONFIG, _telling(7))
+    network.on("GET", DM_A + CONFIG, status=503)
+    network.on("GET", DM_B + CONFIG, _telling(7))
+    network.on("POST", "/ack", status=500)
+    network.on("POST", "/enroll", status=503)
+    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
+    _recover(job)
+    _read(job, network, 7)
+
+    job = _next_configuration(tmp_path, network)
+
+    assert [ack.url for ack in network.requests("POST", "/ack")] == [
+        DM_A + "/communications/7/ack"]
+    assert _waiting(job) == [7]
+
+
+def test_a_switch_while_the_dialog_is_open_sends_the_new_device_management_nothing(
+        tmp_path, network):
+    """L'acquittement est dû au Device Management dont les communications ont
+    été lues ; celle de même numéro du nouveau reste à montrer."""
+    network.on("GET", DM_A + CONFIG, _telling(7))
+    network.on("GET", DM_A + CONFIG, status=503)
+    network.on("GET", DM_B + CONFIG, _telling(7))
+    network.on("POST", "/ack", {"ok": True})
+    network.on("POST", "/enroll", status=503)
+    job = _job(tmp_path, bases=(DM_A, DM_B), **_pair())
+    _recover(job)
+    assert _waiting(job) == [7]
+
+    job = _next_configuration(tmp_path, network)
+    MainJobShell(job).acknowledge_communications([7])
+    network.settle()
+
+    assert network.requests("POST", "/ack") == []
+    assert _waiting(job) == [7]
+
+
+def test_a_configuration_is_applied_when_the_acknowledgements_cannot_be_kept(tmp_path, network):
+    """Le fichier des acquittements ne s'écrit pas (un dossier a pris sa
+    place) : le poste reçoit quand même ses réglages, son jeton et ce que le
+    Device Management a à dire."""
+    network.on("GET", CONFIG, _telling(7))
+    job = _job(tmp_path)
+    os.mkdir(os.path.join(str(tmp_path), "mirai", "dm_acks_pending.json"))
+
+    assert _recover(job) is True
+
+    assert job.get_config("llm_api_tokens", "") == "jeton-du-dm"
+    assert _waiting(job) == [7]
+
+
+@pytest.mark.parametrize("served", [
+    {**_telling(7), "meta": {"schema_version": 3}},
+    {key: value for key, value in _telling(7).items() if key != "meta"}],
+    ids=["autre-schema", "sans-schema"])
+def test_communications_are_read_only_from_the_schema_that_defines_them(
+        tmp_path, network, served):
+    network.on("GET", CONFIG, served)
+    job = _job(tmp_path)
+    _recover(job)
+
+    assert _waiting(job) == []
+    shell_runtime.reset_for_tests()
+    assert _waiting(_job(tmp_path)) == []

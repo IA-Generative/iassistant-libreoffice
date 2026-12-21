@@ -136,6 +136,62 @@ def test_an_assistant_switched_off_by_the_device_management_leaves_the_other_ope
     assert palette_module._open_palette[0] is not None
 
 
+def _announcing(*identifiers):
+    return {**enriched_v2(), "communications": [
+        {"id": identifier, "type": "announcement", "title": f"Annonce {identifier}",
+         "body": "Maintenance samedi.", "priority": "normal"} for identifier in identifiers]}
+
+
+def _reader(monkeypatch):
+    """Le dialogue des communications, tenu par un lecteur qui lit tout ; rend
+    les identifiants que chaque ouverture du dialogue lui a présentés."""
+    from src.mirai.ui import communications as dialog_module
+    presented = []
+
+    def show(_shell, communications):
+        presented.append([item["id"] for item in communications])
+        return presented[-1]
+
+    monkeypatch.setattr(dialog_module, "show", show)
+    return presented
+
+
+def test_communications_read_at_the_opening_are_acknowledged_and_not_shown_again(
+        tmp_path, network, palette_module, monkeypatch):
+    """L'acquittement part en arrière-plan, la palette s'ouvre ; à l'ouverture
+    suivante le Device Management les liste encore et le dialogue ne revient pas."""
+    new_job = _device(tmp_path, network, _announcing(4, 7))
+    network.on("POST", "/ack", {"ok": True})
+    presented = _reader(monkeypatch)
+    _open_assistant(new_job, network, _WriterDocument())
+
+    for _ in range(2):
+        palette_module._open_palette[0] = None
+        _open_assistant(new_job, network, _WriterDocument())
+        assert palette_module._open_palette[0] is not None
+
+    assert presented == [[4, 7]]
+    acks = network.requests("POST", "/ack")
+    assert sorted(ack.url for ack in acks) == [DM + "/communications/4/ack",
+                                                DM + "/communications/7/ack"]
+    assert not any(ack.on_main_thread for ack in acks)
+
+
+def test_an_unenrolled_device_sees_neither_communication_nor_palette(
+        tmp_path, network, palette_module, monkeypatch):
+    """Le poste sait déjà ce que le Device Management a à dire ; l'enrôlement
+    abandonné, l'action s'arrête là : ni dialogue ni palette."""
+    new_job = _device(tmp_path, network, _announcing(4), enrolled=False,
+                      relay_client_id="", relay_client_key="")
+    presented = _reader(monkeypatch)
+    new_job().trigger("Documentation")
+
+    _open_assistant(new_job, network, _WriterDocument())
+
+    assert presented == []
+    assert palette_module._open_palette[0] is None
+
+
 # ── TC-LO-05 : fetch v2 schedule_update appelé si action présente ────
 
 def test_lo05_fetch_v2_calls_schedule_update():

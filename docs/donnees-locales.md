@@ -16,6 +16,7 @@ Tout vit dans un seul dossier du profil LibreOffice : `<profil LibreOffice>/user
 |---|---|
 | `settings.json` | Préférences, état local, identité de l'appareil (`extensionUUID`, `plugin_uuid`), drapeau `enrolled`, liste des DM annoncée par le Device Management (`dm_bootstrap_urls`), dernier DM ayant répondu (`last_bootstrap_url`) |
 | `dm_snapshot.json` | Dernière réponse `/config` du Device Management, secrets vidés ; sous la clé `features`, les derniers flags de fonctions servis (voir CONFIGURATIONS.md) |
+| `dm_acks_pending.json` | Identifiants des communications du Device Management : `seen`, lues sur ce poste, rangées par adresse de DM (les 200 dernières de chacun, et celles qu'il liste encore) ; `pending`, acquittements non encore acceptés par le DM que nomme `dm`. Aucun texte de communication |
 | `install_state.json` | Version installée, dossier du paquet, empreinte du transport (environnement visé par l'OXT) |
 | `assistant_conversation.json` | Historique de la conversation de l'assistant |
 | `prompts_calc.txt`, `prompt.txt` | Consignes saisies dans les anciens dialogues d'édition et de Calc ; plus lus ni écrits, effacés à la désinstallation |

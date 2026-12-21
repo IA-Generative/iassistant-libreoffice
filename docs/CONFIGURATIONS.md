@@ -306,6 +306,24 @@ Côté DM : le catalogue ne connaît que les flags du gabarit importé. `dm-conf
 
 ---
 
+## Communications du Device Management
+
+Sa réponse `/config` (schéma 2) peut porter un bloc `communications` : au plus dix entrées `{id, type, title, body, priority}`, triées par le DM. `type` vaut `announcement`, `alert`, `survey` ou `changelog` ; `body` est en Markdown.
+
+Règles :
+
+- À chaque « Ouvrir l'assistant » dans Writer ou Calc, les communications `announcement`, `alert` et `changelog` non lues sur ce poste s'affichent dans la fenêtre « Informations MIrAI », une par page, dans l'ordre servi. Elles passent avant la palette et avant le refus d'une fonction coupée : l'assistant coupé par le DM ne les masque pas. Le texte est affiché sans mise en forme Markdown : titres, gras, italique, code en ligne et puces `-` ou `*` perdent leur syntaxe ; citations, blocs de code, texte barré et liens restent tels qu'ils sont écrits. La palette s'ouvre à la fermeture de la fenêtre.
+- Les boutons Précédent et Suivant parcourent les pages ; ils sont grisés à la première et à la dernière, donc tous deux quand il n'y a qu'une page. Fermer ou la croix ferme la fenêtre, qui ne se redimensionne pas.
+- Une communication est acquittée à la fermeture de la fenêtre si sa page a été affichée, quelle que soit la manière de la fermer. Une page jamais atteinte revient à l'ouverture suivante.
+- Un sondage (`survey`), un type inconnu ou une entrée sans `id` n'est ni affiché ni acquitté.
+- Une communication lue n'est plus montrée sur ce poste, que son acquittement soit arrivé ou non et même si le DM la liste encore. Le poste retient les 200 derniers identifiants lus de chaque DM ; au-delà, il oublie les plus anciens, jamais ceux que le DM liste encore.
+- Une réponse `/config` sans bloc `communications` (autre schéma) ne laisse rien à montrer.
+- L'acquittement part en arrière-plan vers le DM dont la liste a été lue, avec la paire relais du poste. Si un autre DM est devenu le DM actif pendant que la fenêtre était ouverte, la communication reste notée lue et aucun acquittement ne part. Accepté (2xx) ou refusé pour de bon (4xx, sauf 401), il quitte la file d'attente. Sur un 401, un 5xx, un autre statut, une panne réseau, ou un poste sans paire relais pour ce DM, il reste en attente et repart après chaque `/config` réussi. Une passe s'arrête au premier 401 ou à la première absence de réponse.
+- Chaque DM numérote ses communications : les identifiants lus sont rangés par DM, et un aller-retour entre deux DM ne remontre rien. Les acquittements en attente appartiennent à un seul DM : quand un autre répond à `/config`, ils sont abandonnés, rien n'est envoyé à cet autre DM, et ses propres communications s'affichent.
+- Le fichier local `dm_acks_pending.json` ne porte que des identifiants (voir `donnees-locales.md`). Aucun span de télémétrie, aucun texte de communication dans le journal.
+
+---
+
 ## Diagnostic — par où commencer
 
 | Symptôme | Première chose à regarder |
