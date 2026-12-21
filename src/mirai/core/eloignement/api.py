@@ -24,6 +24,7 @@ ROUTES = {
     "modeles": "v1/modeles",
     "dossiers": "v1/dossiers",
     "dossier": "v1/dossiers/{dossier}",
+    "fiche": "v1/dossiers/{dossier}/fiche",
     "actes": "v1/dossiers/{dossier}/actes",
     "contenu": "v1/dossiers/{dossier}/actes/{document}/contenu",
     "versions": "v1/dossiers/{dossier}/actes/{document}/versions",
@@ -345,6 +346,18 @@ class Client:
              "Idempotency-Key": f"acte:{dossier_id}:{modele_id}:{uuid.uuid4().hex}"},
             timeout=UPLOAD_TIMEOUT)
         return normalize_acte(data, headers)
+
+    def changer_mesure(self, dossier_id, mesure):
+        """Écrit la mesure envisagée dans la fiche du dossier, et rend le
+        dossier tel qu'Éloignement le garde. Seul ce champ est envoyé : les
+        autres ne bougent pas. Un dossier archivé est refusé, avec la raison."""
+        mesure = " ".join(str(mesure or "").split())
+        if not mesure:
+            raise ValueError("Choisissez une mesure.")
+        body = json.dumps({"mesure_envisagee": mesure}).encode("utf-8")
+        data, _ = self._call("PATCH", ROUTES["fiche"].format(dossier=safe_id(dossier_id)),
+                             body, {"Content-Type": "application/json"})
+        return data
 
     def creer_acte(self, dossier_id, odt_bytes, nom="", modele_id="", idempotency_key=""):
         """Premier versement d'un document rempli dans Writer : Éloignement le
