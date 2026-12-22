@@ -395,6 +395,11 @@ Module de la coquille, sans UNO. `ShellRuntime.communications` garde une instanc
 - `local_config.py` : dossier `<UserConfig>/mirai/`, écritures atomiques, aucune valeur secrète
   (`redact_dm_config` vide les clés de `SECRET_DM_KEYS` avant `dm_snapshot.json`), effacement
   complet à la désinstallation. Voir `docs/donnees-locales.md`.
+- `config_store.py` : la valeur que prend une clé de configuration. Il fixe d'où une clé peut
+  venir (`TRANSPORT_KEYS`, `LOCAL_ONLY_KEYS`, `SECRET_DM_KEYS`) et l'ordre des couches. Il
+  porte aussi les règles propres à l'adresse, au jeton et au modèle du service d'IA. Les
+  couches lui sont passées : `MainJob.get_config`, `_get_config_from_file` et
+  `LocalConfig.get` lui délèguent.
 - `credentials.py` : jetons courts en mémoire, secrets durables dans le coffre de l'OS
   (Gestionnaire d'identification Windows, trousseau macOS, mémoire ailleurs). Partagé avec
   l'add-in `=PROMPT()` sous le même nom de module.
