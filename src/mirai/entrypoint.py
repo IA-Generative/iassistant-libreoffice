@@ -478,8 +478,7 @@ def _render_callback_page():
 
 
 class MainJob(unohelper.Base, XJobExecutor, XJob):
-    # Méthodes par lesquelles __init__ lance un thread ou un timer ; la relance
-    # de /config part d'un getter (_ensure_extension_uuid → get_config).
+    # Méthodes par lesquelles __init__ lance un thread ou un timer.
     STARTUP_TASKS = (
         "_schedule_config_refresh",
         "_send_telemetry",
@@ -513,8 +512,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._fetching_config = False
         self._config_refresh_lock = threading.RLock()
         self._config_refresh_in_progress = False
-        self._config_refresh_last_started_at = 0
-        self._config_async_min_interval = 20
         self._auth_prompt_lock = threading.Lock()
         self._auth_prompt_in_progress = False
         self._auth_prompted_at = 0
@@ -566,6 +563,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Failed to send extension load telemetry: {str(e)}")
 
         try:
+            self._schedule_config_refresh(reason="startup")
             self._ensure_device_management_state_async()
         except Exception as e:
             log_to_file(f"Failed to initialize device management: {str(e)}")
@@ -687,12 +685,18 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         except Exception as e:
             log_to_file(f"Failed to send LlmRelayError telemetry: {str(e)}")
 
-    def _wait_for_config(self, action, span="ConfigWaitAtTrigger"):
+    def _wait_for_config(self, action, span="ConfigWaitAtTrigger", ask=False):
         """Attend la configuration en route quand celle en mémoire n'est pas
         fraîche, au plus 15 s ; renvoie la durée d'attente en millisecondes
-        (0 = aucune attente) et émet `span` quand il a attendu."""
+        (0 = aucune attente) et émet `span` quand il a attendu. Avec `ask`, un
+        jeton du DM qui expire dans la minute rend la configuration périmée, et
+        l'attente demande elle-même /config quand rien n'est en route, hors de
+        la pause qui suit un échec."""
         def fresh():
-            return bool(self.config_cache) and time.time() - self.config_loaded_at < self.config_ttl
+            if not self.config_cache or time.time() - self.config_loaded_at >= self.config_ttl:
+                return False
+            settings = local_config.select_settings(self.config_cache) or {}
+            return not (ask and credentials.dm_token_expiring(settings, self._token_expired_at))
 
         def waiting():
             # `_config_refresh_in_progress` est posé avant le démarrage du
@@ -700,6 +704,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             pending = self._config_refresh_in_progress or self._fetching_config
             return pending and not fresh()
 
+        failed_at = self._config_last_failure_at
+        paused = failed_at and time.time() - failed_at < self._config_failure_backoff
+        if ask and not fresh() and not waiting() and not paused:
+            self._schedule_config_refresh(reason=f"request:{action}")
         if not waiting():
             return 0
         log_to_file(f"waiting for config fetch to complete before {action}")
@@ -710,11 +718,12 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         available = fresh()
         log_to_file("config now available" if available
                     else "config still unavailable after wait")
-        self._send_telemetry(span, {
-            "config.wait_ms": waited_ms,
-            "config.available": available,
-            "action": str(action),
-        })
+        if span:
+            self._send_telemetry(span, {
+                "config.wait_ms": waited_ms,
+                "config.available": available,
+                "action": str(action),
+            })
         return waited_ms
 
     def _report_unhandled_action(self, action, model):
@@ -894,21 +903,17 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
     def _device_management_enabled(self):
         return self._as_bool(self._get_config_from_file("enabled", False))
 
-    def _schedule_config_refresh(self, force=False, reason="background"):
+    def _schedule_config_refresh(self, reason):
         if not self._device_management_enabled():
             return False
-        now = time.time()
         with self._config_refresh_lock:
             if self._config_refresh_in_progress:
                 return False
-            if not force and (now - self._config_refresh_last_started_at) < self._config_async_min_interval:
-                return False
             self._config_refresh_in_progress = True
-            self._config_refresh_last_started_at = now
 
         def _worker():
             try:
-                self._fetch_config(force=force)
+                self._fetch_config(force=True)
             except Exception as exc:
                 log_to_file(f"DM config async refresh failed ({reason}): {str(exc)}")
             finally:
@@ -2173,10 +2178,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     time.sleep(2 ** (attempt + 1))  # 2s, 4s
 
     def _get_setting(self, key):
-        now = time.time()
-        cache_fresh = bool(self.config_cache and (now - self.config_loaded_at) < self.config_ttl)
-        if not cache_fresh:
-            self._schedule_config_refresh(force=not bool(self.config_cache), reason=f"get_setting:{key}")
         config_data = self.config_cache if isinstance(self.config_cache, dict) else None
         if not config_data:
             return None
@@ -3662,14 +3663,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if cached and len(str(cached)) >= 6:
             if not self._token_expired_at(settings.get("llmTokenExpiresAt")):
                 return cached
-            log_to_file("[llm-auth] llmToken du cache DM expiré — refresh forcé")
-            self._schedule_config_refresh(force=True, reason="llm_token_expired")
         remembered = credentials.recall(credentials.DM_LLM_TOKEN)
         if remembered:
             return remembered
-        if credentials.expires_at(credentials.DM_LLM_TOKEN):
-            log_to_file("[llm-auth] llmToken mémorisé expiré — refresh forcé")
-            self._schedule_config_refresh(force=True, reason="llm_token_expired")
         # Instantané relu sans configuration fraîche, dont le service attend un jeton
         # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
         # n'envoyait aucune clé pour son service la laisse partir.
@@ -4271,9 +4267,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 if value is not None and str(value).strip()}
 
     def _refresh_models(self):
-        endpoint = str(self.get_config("llm_base_urls", "http://127.0.0.1:5000"))
-        self.runtime.model_lists.refresh(endpoint, lambda: self._fetch_models(
-            endpoint, str(self.get_config("llm_api_tokens", "")), raise_on_failure=True))
+        self.runtime.model_lists.refresh(
+            lambda: str(self.get_config("llm_base_urls", "http://127.0.0.1:5000")),
+            lambda endpoint: self._fetch_models(
+                endpoint, str(self.get_config("llm_api_tokens", "")), raise_on_failure=True),
+            prepare=lambda: self._wait_for_config("models", span=None, ask=True))
 
 
     def _api_probe(self, endpoint, headers, path):
@@ -5747,7 +5745,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self._trigger_source = source
         self._log(f"=== trigger called: action={action} src={source} ===")
         try:
-            self._schedule_config_refresh(force=True, reason=f"trigger:{action}")
+            self._schedule_config_refresh(reason=f"trigger:{action}")
         except Exception:
             pass
 

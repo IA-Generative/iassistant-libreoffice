@@ -117,7 +117,7 @@ def install():
 
 
 def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load=False,
-             background_refresh=False, extension_version=""):
+             background_refresh=False, extension_version="", ask_config_at_start=False):
     """
     Instantiate MainJob with a fully mocked UNO context.
 
@@ -132,10 +132,14 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
         announce_load: keep the telemetry span sent when the extension loads;
                        the other startup tasks stay disarmed.
         background_refresh: once built, keep the refresh of the Device
-                            Management configuration that a read starts in
-                            the background.
+                            Management configuration that an action, a
+                            request or the list of models starts in the
+                            background.
         extension_version: version of the installed extension, as LibreOffice's
                            extension registry gives it; empty, none is known.
+        ask_config_at_start: keep the /config the construction asks for, as
+                             when LibreOffice starts; the other startup tasks
+                             stay disarmed.
     Returns:
         A MainJob instance ready for unit testing.
     """
@@ -169,7 +173,8 @@ def make_job(config_dir=None, ui_locale="fr", lo_version="26.2.0", announce_load
     # se déplace d'un test à l'autre. Elles sont donc masquées sur l'instance le
     # temps de la construction.
     disarmed = [name for name in MainJob.STARTUP_TASKS
-                if not (announce_load and name == "_send_telemetry")]
+                if not (announce_load and name == "_send_telemetry")
+                and not (ask_config_at_start and name == "_schedule_config_refresh")]
     job = MainJob.__new__(MainJob)
     for name in disarmed:
         setattr(job, name, lambda *a, **k: None)

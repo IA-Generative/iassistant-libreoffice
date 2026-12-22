@@ -69,6 +69,14 @@ def _build(job):
     return MainJobShell(job).build_chat_request(MESSAGES)
 
 
+def _request(job):
+    """La requête de chat d'une demande de la palette : elle s'assure d'abord
+    d'une configuration fraîche."""
+    shell = MainJobShell(job)
+    shell.wait_for_config("run")
+    return shell.build_chat_request(MESSAGES)
+
+
 def _presented(request, name="Authorization"):
     return {key.lower(): value for key, value in request.header_items()}.get(name.lower())
 
@@ -146,44 +154,58 @@ def test_a_token_under_six_characters_is_presented_only_from_the_config_section(
 
 
 @pytest.mark.parametrize("section", ["config", "settings"])
-@pytest.mark.parametrize("expires_in, presented, asked_again", [
-    (3600, "Bearer jeton-du-dm", False), (120, "Bearer jeton-du-dm", False), (30, None, True)],
+@pytest.mark.parametrize("expires_in, presented", [
+    (3600, "Bearer jeton-du-dm"), (120, "Bearer jeton-du-dm"), (30, "Bearer jeton-neuf")],
     ids=["valid", "two-minutes-left", "within-a-minute"])
-def test_a_token_of_the_answer_that_expires_within_a_minute_asks_the_configuration_again(
-        tmp_path, network, section, expires_in, presented, asked_again):
-    """Sous `config`, la réponse remplit aussi la mémoire ; ailleurs, la réponse seule
-    décide."""
+def test_a_request_whose_token_expires_within_a_minute_asks_the_configuration_first(
+        tmp_path, network, section, expires_in, presented):
+    """Même avec une configuration de moins de cinq minutes : elle part avec le
+    jeton que la nouvelle configuration apporte."""
+    now = int(time.time())
     network.on("GET", CONFIG, {section: {
         "llm_base_urls": LLM, "llm_api_tokens": "jeton-du-dm",
-        "llmTokenExpiresAt": int(time.time()) + expires_in}})
+        "llmTokenExpiresAt": now + expires_in}})
+    network.on("GET", CONFIG, {section: {
+        "llm_base_urls": LLM, "llm_api_tokens": "jeton-neuf", "llmTokenExpiresAt": now + 3600}})
     job = _job(tmp_path, background_refresh=True)
     _warm(job)
-    request = _build(job)
-    network.settle()
-    assert _presented(request) == presented
-    assert (len(network.requests("GET", CONFIG)) > 1) is asked_again
+    assert _presented(_request(job)) == presented
 
 
-@pytest.mark.parametrize("expires_in, presented, asked_again", [
-    (3600, "Bearer jeton-du-dm", False), (120, "Bearer jeton-du-dm", False), (30, None, True)],
-    ids=["valid", "two-minutes-left", "within-a-minute"])
-def test_a_token_in_memory_that_expires_within_a_minute_asks_the_configuration_again(
-        tmp_path, network, expires_in, presented, asked_again):
+@pytest.mark.parametrize("expires_in, presented", [
+    (3600, "Bearer jeton-du-dm"), (30, "Bearer jeton-neuf")], ids=["valid", "within-a-minute"])
+def test_a_request_whose_token_in_memory_expires_within_a_minute_asks_the_configuration_first(
+        tmp_path, network, expires_in, presented):
     network.on("GET", CONFIG, _answer())
+    network.on("GET", CONFIG, _answer(llm_api_tokens="jeton-neuf"))
     job = _job(tmp_path, background_refresh=True)
     _warm(job)
     credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm", int(time.time()) + expires_in)
-    request = _build(job)
-    network.settle()
-    assert _presented(request) == presented
-    assert (len(network.requests("GET", CONFIG)) > 1) is asked_again
+    assert _presented(_request(job)) == presented
 
 
-def test_reading_the_token_asks_the_configuration_when_none_is_held(tmp_path, network):
-    network.on("GET", CONFIG, dm_response("v2"))
-    _job(tmp_path, background_refresh=True).get_config("llm_api_tokens", "")
+def test_a_token_about_to_expire_is_asked_again_only_thirty_seconds_after_a_failure(
+        tmp_path, network, later):
+    network.on("GET", CONFIG, {"config": {
+        "llm_base_urls": LLM, "llm_api_tokens": "jeton-du-dm",
+        "llmTokenExpiresAt": int(time.time()) + 30}})
+    network.on("GET", CONFIG, status=503)
+    job = _job(tmp_path, background_refresh=True)
+    _warm(job)
+    shell = MainJobShell(job)
+    shell.wait_for_config("run")
     network.settle()
-    assert len(network.requests("GET", CONFIG)) == 1
+    failed = len(network.requests("GET", CONFIG))
+    later(29)
+    shell.wait_for_config("run")
+    network.settle()
+    within_the_pause = len(network.requests("GET", CONFIG))
+    later(2)
+    shell.wait_for_config("run")
+    network.settle()
+    assert failed > 1
+    assert within_the_pause == failed
+    assert len(network.requests("GET", CONFIG)) > failed
 
 
 @pytest.mark.parametrize("served, session_presented", [
