@@ -87,7 +87,9 @@ def _from_snapshot(files, key):
     value = files.dm_settings().get(key)
     if value in (None, ""):
         return None
-    if key in ("llm_base_urls", "llm_default_models") and len(str(value).strip()) < 6:
+    # Mesurés comme dans `value` : le modèle sans ses espaces, l'adresse telle quelle.
+    measured = str(value).strip() if key == "llm_default_models" else str(value)
+    if key in ("llm_base_urls", "llm_default_models") and len(measured) < 6:
         return None
     return value
 

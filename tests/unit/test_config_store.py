@@ -181,12 +181,15 @@ def test_the_address_of_the_ai_service_counts_from_six_characters(tmp_path):
                   answer={"llm_base_urls": "x" * 5}) == "https://ia.utilisateur"
 
 
-@pytest.mark.parametrize("served, read", [("x" * 6, "x" * 6), ("x" * 5, "https://ia.utilisateur")])
-def test_the_address_of_the_snapshot_counts_from_six_characters(tmp_path, served, read):
+@pytest.mark.parametrize("served, read", [("x" * 6, "x" * 6), ("x" * 5 + " ", "x" * 5 + " "),
+                                          ("x" * 5, "https://ia.utilisateur")])
+def test_the_address_of_the_snapshot_counts_from_six_characters_as_in_the_answer(
+        tmp_path, served, read):
     files = _files(tmp_path, settings={"llm_base_urls": "https://ia.utilisateur"},
                    snapshot={"llm_base_urls": served})
     assert config_store.from_files(files, "llm_base_urls") == read
     assert _value("llm_base_urls", "", files) == read
+    assert _value("llm_base_urls", "", files, answer={"llm_base_urls": served}) == read
 
 
 def test_the_token_of_the_answer_is_sent_until_it_expires(tmp_path):
