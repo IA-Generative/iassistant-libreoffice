@@ -9,10 +9,12 @@ secrets du poste (credentials.STORED_KEYS) que du coffre ou de la mémoire, et u
 secret du DM jamais de l'instantané. Ce module ne lit aucun fichier lui-même :
 les couches lui sont passées.
 
-Module sans dépendance UNO, partagé par la coquille et `local_config`.
+Module sans dépendance UNO, partagé par la coquille, `local_config` et l'add-in
+=PROMPT().
 """
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from . import credentials
@@ -88,6 +90,19 @@ def _from_snapshot(files, key):
     if key in ("llm_base_urls", "llm_default_models") and len(str(value).strip()) < 6:
         return None
     return value
+
+
+def merged(files):
+    """Chaque clé que portent les fichiers de `files`, à la valeur que lui donne
+    `from_files` : la configuration de l'add-in =PROMPT(). Chaque fichier est lu
+    une seule fois, pour que toutes les clés viennent du même état du disque."""
+    layers = {name: getattr(files, name)()
+              for name in ("transport", "settings", "dm_settings", "package")}
+    read_once = SimpleNamespace(**{name: (lambda layer=layer: layer)
+                                   for name, layer in layers.items()})
+    absent = object()
+    values = {key: from_files(read_once, key, absent) for key in set().union(*layers.values())}
+    return {key: value for key, value in values.items() if value is not absent}
 
 
 def local(files, key, default, scope):

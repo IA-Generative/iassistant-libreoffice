@@ -447,6 +447,25 @@ def test_load_config_reads_settings_and_dm_snapshot(tmp_path):
     assert config["llm_base_urls"] == "https://dm/llm/v1"
 
 
+def test_load_config_follows_the_order_of_the_shell(tmp_path):
+    """La valeur du DM, puis le réglage de l'utilisateur, même vide ; le modèle
+    choisi par l'utilisateur d'abord ; le proxy du poste, jamais celui du DM."""
+    from src.mirai import local_config
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"llm_base_urls": "https://ia.utilisateur/v1", "llm_default_models": "modele-choisi",
+                "authHeaderPrefix": "", "authHeaderName": "", "systemPrompt": "du poste",
+                "proxy_url": "http://proxy.poste:3128"})
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://dm/llm/v1",
+                                     "llm_default_models": "modele-du-dm",
+                                     "authHeaderPrefix": "Token", "systemPrompt": "",
+                                     "proxy_url": "http://proxy.dm:3128"}})
+    config = load_config(_make_ctx(str(tmp_path)))
+    assert (config["llm_base_urls"], config["llm_default_models"], config["authHeaderPrefix"],
+            config["authHeaderName"], config["systemPrompt"], config["proxy_url"]) == (
+        "https://dm/llm/v1", "modele-choisi", "Token", "", "du poste", "http://proxy.poste:3128")
+    assert config == {key: cfg.get(key) for key in config}
+
+
 def test_prompt_uses_the_remembered_dm_token(tmp_path):
     from src.mirai import credentials
     credentials.remember(credentials.DM_LLM_TOKEN, "dm-token-123")

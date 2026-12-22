@@ -2,7 +2,7 @@
 calc_prompt_function.py — UNO CalcAddIn exposing =PROMPT() in LibreOffice Calc.
 
 It never imports entrypoint.py; it shares only the stdlib-only modules local_config,
-credentials, feature_flags and log_setup.
+config_store, credentials, feature_flags and log_setup.
 
 Registration:
   - Declared in oxt/META-INF/manifest.xml as a Python UNO component.
@@ -31,7 +31,7 @@ _EXTENSION_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", 
 if _EXTENSION_ROOT not in sys.path:
     sys.path.insert(0, _EXTENSION_ROOT)
 
-from src.mirai import credentials, feature_flags, local_config, log_setup
+from src.mirai import config_store, credentials, feature_flags, local_config, log_setup
 
 
 def _log(message: str) -> None:
@@ -105,8 +105,8 @@ def build_ssl_context(config: dict) -> ssl.SSLContext:
     return ctx
 
 
-# Config reader — mirrors _get_config_from_file in entrypoint.py but is
-# standalone (no UNO service manager required once user_config_path is known).
+# Config reader: the order of _get_config_from_file in entrypoint.py, through
+# config_store; standalone (no UNO service manager required once user_config_path is known).
 
 def _user_config_path(ctx) -> str:
     try:
@@ -129,8 +129,8 @@ def _user_config_path(ctx) -> str:
 
 def load_config(ctx) -> dict:
     """
-    Load the merged config from the extension folder (settings, DM snapshot,
-    embedded defaults).
+    Load the config from the extension folder, each key at the value config_store
+    gives it (DM snapshot, user settings, embedded defaults).
 
     Args:
         ctx: UNO component context (com.sun.star.uno.XComponentContext).
@@ -147,14 +147,7 @@ def load_config(ctx) -> dict:
             cfg.migrate_legacy(local_config.legacy_home_dir())
         except Exception as exc:
             _log(f"Local storage preparation failed: {exc}")
-    merged = dict(cfg.package())
-    merged.update({key: value for key, value in cfg.dm_settings().items()
-                   if key not in local_config.SECRET_DM_KEYS
-                   and key not in local_config.LOCAL_ONLY_KEYS
-                   and value not in (None, "")})
-    merged.update(cfg.settings())
-    merged.update(cfg.transport())
-    return merged
+    return config_store.merged(cfg)
 
 
 # HTTP helper
