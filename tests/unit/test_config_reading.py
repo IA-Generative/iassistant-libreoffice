@@ -455,7 +455,9 @@ def test_with_the_device_management_down_the_list_of_models_is_asked_all_the_sam
     assert len(network.requests("GET", CONFIG)) == config_before
 
 
-def test_a_list_of_models_that_cannot_be_prepared_says_so_in_the_log(network, caplog):
+def test_a_list_of_models_whose_wait_fails_is_asked_with_what_is_there(network, caplog):
+    """Comme une demande, la liste part quand l'attente de la configuration échoue ;
+    l'échec est journalisé."""
     fetched = []
 
     def broken_wait():
@@ -463,7 +465,19 @@ def test_a_list_of_models_that_cannot_be_prepared_says_so_in_the_log(network, ca
     with caplog.at_level(logging.INFO):
         ModelLists().refresh(lambda: DM_LLM, fetched.append, prepare=broken_wait)
         network.settle()
-    assert "[models] rafraîchissement de la liste impossible : attente en panne" in caplog.messages
+    assert "[models] attente de la configuration impossible : attente en panne" in caplog.messages
+    assert fetched == [DM_LLM]
+
+
+def test_a_list_of_models_without_an_address_says_so_in_the_log(network, caplog):
+    fetched = []
+
+    def no_address():
+        raise RuntimeError("adresse illisible")
+    with caplog.at_level(logging.INFO):
+        ModelLists().refresh(no_address, fetched.append)
+        network.settle()
+    assert "[models] rafraîchissement de la liste impossible : adresse illisible" in caplog.messages
     assert fetched == []
 
 

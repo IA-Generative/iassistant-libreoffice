@@ -31,14 +31,18 @@ class ModelLists:
     def refresh(self, address_of, fetch, prepare=lambda: None):
         """Dans un thread : `prepare()`, puis `fetch(adresse)` pour l'adresse que
         rend `address_of()`, si la dernière tentative pour elle a plus de
-        REFRESH_AFTER_SECONDS. Une tentative qui lève garde la liste précédente ;
-        une réponse, même vide, la remplace."""
+        REFRESH_AFTER_SECONDS. Un `prepare()` qui lève n'empêche pas la demande.
+        Une tentative qui lève garde la liste précédente ; une réponse, même
+        vide, la remplace."""
         threading.Thread(target=self._refresh, args=(address_of, fetch, prepare),
                          daemon=True).start()
 
     def _refresh(self, address_of, fetch, prepare):
         try:
             prepare()
+        except Exception as exc:
+            logging.info(f"[models] attente de la configuration impossible : {exc}")
+        try:
             address = address_of()
         except Exception as exc:
             logging.info(f"[models] rafraîchissement de la liste impossible : {exc}")
