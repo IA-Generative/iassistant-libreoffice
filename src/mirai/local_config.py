@@ -169,8 +169,8 @@ def package_config_candidates(module_dir):
 
 
 class LocalConfig:
-    """Lecture en couches : transport de l'OXT, réglages de l'utilisateur,
-    dernier instantané du DM (sans secrets), défauts de l'OXT."""
+    """Lecture en couches : transport de l'OXT, dernier instantané du DM (sans
+    secrets), réglages de l'utilisateur, défauts de l'OXT."""
 
     def __init__(self, user_config_dir, package_candidates):
         self.user_config_dir = user_config_dir or ""

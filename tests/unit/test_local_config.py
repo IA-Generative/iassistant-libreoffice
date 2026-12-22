@@ -72,15 +72,17 @@ def test_transport_falls_back_to_settings_without_package(tmp_path):
     assert cfg.get("bootstrap_url") == "https://dev"
 
 
-def test_precedence_settings_then_snapshot_then_package(tmp_path):
+def test_precedence_snapshot_then_settings_then_package(tmp_path):
     cfg = _cfg(tmp_path, {"systemPrompt": "pkg", "doc_url": "pkg-doc",
-                          "portal_url": "pkg-portal"})
+                          "portal_url": "pkg-portal", "api_type": "pkg-api"})
     cfg.save_dm_snapshot({"config": {"systemPrompt": "dm", "doc_url": "dm-doc",
                                      "portal_url": ""}})
     cfg.set("systemPrompt", "user")
-    assert cfg.get("systemPrompt") == "user"
+    cfg.set("api_type", "user-api")
+    assert cfg.get("systemPrompt") == "dm"
     assert cfg.get("doc_url") == "dm-doc"
     assert cfg.get("portal_url") == "pkg-portal"
+    assert cfg.get("api_type") == "user-api"
 
 
 def test_local_only_and_secret_keys_never_come_from_dm(tmp_path):

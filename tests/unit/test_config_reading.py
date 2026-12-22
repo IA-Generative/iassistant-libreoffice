@@ -120,9 +120,18 @@ def test_once_the_device_management_has_answered_its_value_beats_the_users(tmp_p
     assert job.get_config("api_type", None) == "completions"
 
 
-def test_without_a_cache_the_users_value_beats_the_snapshot(tmp_path, network):
+def test_without_a_cache_the_snapshot_beats_the_users_value(tmp_path, network):
     _warm(tmp_path, network, {"api_type": "completions"}, api_type="chat")
-    assert _new_instance(tmp_path).get_config("api_type", None) == "chat"
+    assert _new_instance(tmp_path).get_config("api_type", None) == "completions"
+
+
+def test_the_address_the_user_saved_gives_way_to_the_one_the_device_management_serves(
+        tmp_path, network):
+    """Paramètres a enregistré l'adresse que servait le Device Management ; il en
+    sert une autre depuis."""
+    _warm(tmp_path, network, {"llm_base_urls": NEW_DM_LLM}, llm_base_urls=DM_LLM)
+    assert _new_instance(tmp_path).get_config("llm_base_urls", "") == NEW_DM_LLM
+    assert _next_action(tmp_path).get_config("llm_base_urls", "") == NEW_DM_LLM
 
 
 def test_without_a_cache_the_snapshot_beats_the_packaged_default(tmp_path, network, package):
@@ -137,12 +146,16 @@ def test_with_neither_cache_nor_snapshot_the_packaged_default_applies(tmp_path, 
 
 
 @pytest.mark.parametrize("user_value", [None, ""])
-def test_a_blank_user_setting_hides_the_snapshot_and_the_packaged_default(
+def test_a_blank_user_setting_hides_the_packaged_default_but_not_the_snapshot(
         tmp_path, network, package, user_value):
-    """Le réglage de l'utilisateur l'emporte par sa seule présence."""
-    package(api_type="du-paquet")
-    _warm(tmp_path, network, {"api_type": "completions"}, api_type=user_value)
-    assert _new_instance(tmp_path).get_config("api_type", "defaut") == user_value
+    """Par sa seule présence, le réglage de l'utilisateur passe avant le défaut de
+    l'OXT ; la valeur du Device Management passe avant lui."""
+    package(api_type="du-paquet", systemPrompt="du-paquet")
+    _warm(tmp_path, network, {"api_type": "completions"},
+          api_type=user_value, systemPrompt=user_value)
+    job = _new_instance(tmp_path)
+    assert job.get_config("api_type", "defaut") == "completions"
+    assert job.get_config("systemPrompt", "defaut") == user_value
 
 
 def test_an_empty_value_from_the_device_management_lasts_as_long_as_the_cache(
@@ -158,13 +171,14 @@ def test_an_empty_value_from_the_device_management_lasts_as_long_as_the_cache(
     ("proxy_url", "http://proxy-du-poste.example:3128", "http://proxy-du-dm.example:3128"),
     ("config_path", "/config/config.json", "/chemin/du/dm.json"),
 ])
-def test_the_cache_serves_even_the_settings_the_device_management_never_drives(
+def test_the_settings_the_device_management_never_drives_never_come_from_it(
         tmp_path, network, key, user_value, served):
-    """Réglages du poste et transport ne viennent jamais de l'instantané, mais le
-    cache les rend comme les autres."""
+    """Réglages du poste et transport ne viennent ni de la réponse du Device
+    Management ni de son instantané."""
     job = _warm(tmp_path, network, {key: served}, **{key: user_value})
-    assert job.get_config(key, None) == served
+    assert job.get_config(key, None) == user_value
     assert _new_instance(tmp_path).get_config(key, None) == user_value
+    assert _next_action(tmp_path).get_config(key, None) == user_value
 
 
 @pytest.mark.parametrize("served, read", [("ia.exa", "ia.exa"), ("ia.ex", LOCAL_LLM)])
@@ -174,10 +188,10 @@ def test_an_llm_address_from_the_device_management_counts_from_six_characters(
     assert job.get_config("llm_base_urls", "") == read
 
 
-def test_a_short_llm_address_comes_back_through_the_snapshot_without_a_user_setting(
-        tmp_path, network):
+def test_a_short_llm_address_does_not_come_back_through_the_snapshot(tmp_path, network):
     job = _warm(tmp_path, network, {"llm_base_urls": "ia.ex"})
-    assert job.get_config("llm_base_urls", "defaut") == "ia.ex"
+    assert job.get_config("llm_base_urls", "defaut") == "defaut"
+    assert _new_instance(tmp_path).get_config("llm_base_urls", "defaut") == "defaut"
 
 
 @pytest.mark.parametrize("default, read", [(None, "Basic"), ("", ""), ("Bearer", "Bearer")])
@@ -244,14 +258,14 @@ def test_the_model_chosen_follows_the_list_of_the_ai_service(
 
 
 @pytest.mark.parametrize("models, local, served, chosen", [
-    ([], None, "m-dm", "m-dm"),
+    ([], None, "m-dm", "modele-par-defaut"),
     (["modele-premier", "m-dm5"], "modele-local", "m-dm5", "modele-premier"),
     (["modele-premier", "m-dm-6"], "modele-local", "m-dm-6", "m-dm-6"),
 ])
-def test_a_short_model_name_from_the_device_management_is_dropped_from_the_cache_only(
+def test_a_short_model_name_from_the_device_management_is_dropped(
         tmp_path, network, models, local, served, chosen):
-    """Sous six caractères, il revient par l'instantané quand l'utilisateur n'a
-    pas choisi de modèle ; sinon il est ignoré, même proposé par le service."""
+    """Sous six caractères, il est ignoré, qu'il vienne de la réponse ou de
+    l'instantané, même proposé par le service."""
     job = _choosing(tmp_path, network, models, local, served)
     assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
 
