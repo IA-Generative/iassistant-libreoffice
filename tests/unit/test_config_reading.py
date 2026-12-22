@@ -257,6 +257,25 @@ def test_the_model_chosen_follows_the_list_of_the_ai_service(
     assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
 
 
+@pytest.mark.parametrize("models, local, served, said", [
+    (["modele-dm", "modele-local"], "modele-local", "modele-dm",
+     ["Model selection (local): modele-local"]),
+    (["modele-premier", "modele-dm"], "modele-local", "modele-dm",
+     ["Model not found in list (local): modele-local", "Model selection (dm): modele-dm"]),
+    (["modele-premier", "modele-second"], "modele-local", "modele-dm",
+     ["Model not found in list (local): modele-local", "Model not found in list (dm): modele-dm",
+      "Model selection (fallback first): modele-premier"]),
+    ([], None, None, ["Model selection (fallback): modele-par-defaut"]),
+])
+def test_the_log_says_which_model_was_chosen_and_why(
+        tmp_path, network, caplog, models, local, served, said):
+    job = _choosing(tmp_path, network, models, local, served)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        job.get_config("llm_default_models", "modele-par-defaut")
+    assert [line for line in caplog.messages if line.startswith("Model ")] == said
+
+
 @pytest.mark.parametrize("models, local, served, chosen", [
     ([], None, "m-dm", "modele-par-defaut"),
     (["modele-premier", "m-dm5"], "modele-local", "m-dm5", "modele-premier"),
