@@ -105,8 +105,8 @@ def build_ssl_context(config: dict) -> ssl.SSLContext:
     return ctx
 
 
-# Config reader: the order of _get_config_from_file in entrypoint.py, through
-# config_store; standalone (no UNO service manager required once user_config_path is known).
+# Config reader: the order of config_store.from_files, as for the shell; standalone
+# (no UNO service manager required once user_config_path is known).
 
 def _user_config_path(ctx) -> str:
     try:
@@ -410,11 +410,7 @@ class PromptFunction(unohelper.Base):
             self._config = None
             return ("#PROMPT_ERROR: configuration LLM indisponible — ouvrez l'assistant "
                     "MIrAI puis recalculez la feuille")
-        scope = user_config.transport_scope()
-        token = (credentials.recall(credentials.DM_LLM_TOKEN)
-                 or credentials.recall("llm_api_tokens")
-                 or credentials.get_secret("llm_api_tokens", scope)
-                 or str(config.get("llm_api_tokens", "") or "").strip())
+        token = credentials.recall(credentials.DM_LLM_TOKEN) or _user_key(user_config, config)
         if not token and local_config.truthy(config.get("enabled")):
             self._config = None
             return ("#PROMPT_ERROR: jeton LLM indisponible — ouvrez l'assistant MIrAI "
@@ -434,6 +430,17 @@ class PromptFunction(unohelper.Base):
             config=config,
             ssl_context=ssl_ctx,
         )
+
+
+def _user_key(user_config, config) -> str:
+    """Clé enregistrée sur le poste pour le service d'IA, ou "" quand l'instantané
+    annonce un service qui attend un jeton du DM : la coquille ne l'y envoie pas
+    non plus (config_store._llm_token)."""
+    if local_config.keeps_user_key_back(user_config.snapshot()):
+        return ""
+    return (credentials.recall("llm_api_tokens")
+            or credentials.get_secret("llm_api_tokens", user_config.transport_scope())
+            or str(config.get("llm_api_tokens", "") or "").strip())
 
 
 # UNO component registration boilerplate

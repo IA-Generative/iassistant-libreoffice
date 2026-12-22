@@ -582,6 +582,21 @@ def test_prompt_prefers_the_session_copy_of_a_key_refused_by_the_store(tmp_path)
     assert seen["llm_api_tokens"] == "nouvelle"
 
 
+def test_prompt_sends_no_key_of_the_user_to_a_service_waiting_for_the_dm_token(tmp_path):
+    """Sans le jeton du Device Management, la clé enregistrée sur le poste ne part
+    pas vers le service d'IA que l'instantané annonce, comme pour la coquille."""
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True, "llm_base_urls": "https://ia.utilisateur/v1"})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://dm/llm/v1", "llmToken": "jeton"}})
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    with patch("src.mirai.calc_prompt_function.call_llm") as call:
+        assert fn.prompt("bonjour").startswith("#PROMPT_ERROR:")
+    call.assert_not_called()
+
+
 def _served_flags(tmp_path, features):
     """Un poste dont la dernière réponse /config portait ces flags."""
     from src.mirai import feature_flags, local_config
