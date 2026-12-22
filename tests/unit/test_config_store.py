@@ -3,6 +3,7 @@ qu'on donne à `config_store` (réponse du DM en mémoire, réglages de
 l'utilisateur, instantané du DM, défauts de l'OXT, coffre et mémoire)."""
 
 import json
+import os
 
 from src.mirai import config_store, credentials, local_config
 
@@ -106,6 +107,17 @@ def test_a_blank_value_of_the_snapshot_is_skipped(tmp_path):
     assert config_store.from_files(files, "doc_url") == "https://doc.oxt"
 
 
+def test_a_secret_of_the_device_management_is_never_read_from_the_snapshot(tmp_path):
+    """Même un instantané écrit sans que ses secrets aient été vidés (fichier
+    modifié à la main, ancienne version) ne sert pas un secret du DM."""
+    files = _files(tmp_path)
+    local_config.write_json_atomic(
+        os.path.join(files.dir, local_config.SNAPSHOT_FILE),
+        {"ts": 0, "config_data": {"config": {"embdToken": "sk-instantane"}}})
+    assert config_store.from_files(files, "embdToken", "") == ""
+    assert _value("embdToken", "", files) == ""
+
+
 def test_a_stored_secret_comes_from_the_vault_of_the_environment(tmp_path):
     files = _files(tmp_path, settings={"relay_client_key": "sur-disque"})
     credentials.set_secret("relay_client_key", "du-coffre", files.transport_scope())
@@ -129,9 +141,9 @@ def test_a_session_token_comes_from_memory_only(tmp_path):
 def test_the_address_of_the_ai_service_counts_from_six_characters(tmp_path):
     files = _files(tmp_path, settings={"llm_base_urls": "https://ia.utilisateur"})
     assert _value("llm_base_urls", "", files,
-                  answer={"llm_base_urls": "https://ia.dm"}) == "https://ia.dm"
+                  answer={"llm_base_urls": "x" * 6}) == "x" * 6
     assert _value("llm_base_urls", "", files,
-                  answer={"llm_base_urls": "http"}) == "https://ia.utilisateur"
+                  answer={"llm_base_urls": "x" * 5}) == "https://ia.utilisateur"
 
 
 def test_the_token_of_the_answer_is_sent_until_it_expires(tmp_path):
@@ -144,6 +156,16 @@ def test_the_token_of_the_answer_is_sent_until_it_expires(tmp_path):
     assert _value("llm_api_tokens", "", files, answer=expired) == "jeton-en-memoire"
 
 
+def test_a_token_of_the_answer_counts_from_six_characters(tmp_path):
+    files = _files(tmp_path)
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-en-memoire")
+    served = {"llmToken": "x", "llmTokenExpiresAt": FUTURE}
+    assert _value("llm_api_tokens", "", files,
+                  answer=dict(served, llm_api_tokens="t" * 6)) == "t" * 6
+    assert _value("llm_api_tokens", "", files,
+                  answer=dict(served, llm_api_tokens="t" * 5)) == "jeton-en-memoire"
+
+
 def test_a_snapshot_that_keeps_the_users_key_back_sends_no_key(tmp_path):
     files = _files(tmp_path)
     credentials.set_secret("llm_api_tokens", "cle-utilisateur", files.transport_scope())
@@ -153,6 +175,15 @@ def test_a_snapshot_that_keeps_the_users_key_back_sends_no_key(tmp_path):
                   keeps_user_key_back=True) == "cle-utilisateur"
     assert _value("llm_api_tokens", "aucune", files, fresh=False,
                   keeps_user_key_back=False) == "cle-utilisateur"
+
+
+def test_a_remembered_token_goes_out_even_when_the_snapshot_keeps_the_users_key_back(
+        tmp_path):
+    files = _files(tmp_path)
+    credentials.set_secret("llm_api_tokens", "cle-utilisateur", files.transport_scope())
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-en-memoire")
+    assert _value("llm_api_tokens", "aucune", files, fresh=False,
+                  keeps_user_key_back=True) == "jeton-en-memoire"
 
 
 def test_the_users_model_is_kept_when_the_ai_service_lists_it(tmp_path):
@@ -177,10 +208,21 @@ def test_before_any_list_the_users_model_is_kept(tmp_path):
                   answer={"llm_default_models": "modele-du-dm"}) == "modele-utilisateur"
 
 
-def test_a_short_model_name_from_the_answer_falls_back_to_the_files(tmp_path):
+def test_a_model_name_from_the_answer_counts_from_six_characters(tmp_path):
     files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"})
     assert _value("llm_default_models", "", files,
-                  answer={"llm_default_models": "m1"}) == "modele-de-l-oxt"
+                  answer={"llm_default_models": "m" * 6}) == "m" * 6
+    assert _value("llm_default_models", "", files,
+                  answer={"llm_default_models": "m" * 5}) == "modele-de-l-oxt"
+
+
+def test_the_users_model_is_read_in_the_users_settings_only(tmp_path):
+    """Un modèle livré par l'OXT n'est pas celui de l'utilisateur : celui du DM passe
+    avant lui."""
+    files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"})
+    models = {DEFAULT_ADDRESS: ["modele-de-l-oxt", "modele-du-dm"]}
+    assert _value("llm_default_models", "", files, answer={"llm_default_models": "modele-du-dm"},
+                  models=models) == "modele-du-dm"
 
 
 def test_the_list_of_models_consulted_is_the_one_of_the_address_in_use(tmp_path):
@@ -196,6 +238,13 @@ def test_the_telemetry_key_comes_from_memory_when_the_answer_has_none(tmp_path):
     credentials.remember(credentials.DM_TELEMETRY_KEY, "cle-de-telemetrie")
     assert _value("telemetryKey", "", files, answer={"telemetryKey": ""}) == "cle-de-telemetrie"
     assert _value("telemetryKey", "", files, answer={}) == "cle-de-telemetrie"
+
+
+def test_the_telemetry_key_of_the_answer_comes_before_the_one_in_memory(tmp_path):
+    files = _files(tmp_path)
+    credentials.remember(credentials.DM_TELEMETRY_KEY, "cle-en-memoire")
+    assert _value("telemetryKey", "", files,
+                  answer={"telemetryKey": "cle-de-la-reponse"}) == "cle-de-la-reponse"
 
 
 def test_a_telemetry_default_applies_only_when_the_caller_gives_none(tmp_path):

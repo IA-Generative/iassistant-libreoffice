@@ -268,6 +268,16 @@ def test_in_front_of_the_proxy_an_expired_token_lets_the_key_of_the_user_through
     assert _presented(_build(job)) == "Bearer cle-utilisateur"
 
 
+def test_an_expired_token_of_the_answer_in_cache_lets_the_key_of_the_user_through(
+        tmp_path, network):
+    """`llm_api_tokens` servi avec une échéance passée ne part pas, même gardé dans la
+    réponse en cache : la clé de l'utilisateur part à sa place."""
+    network.on("GET", CONFIG, _answer(llm_api_tokens="jeton-du-cache", llmTokenExpiresAt=1))
+    job = _job(tmp_path, llm_api_tokens="cle-utilisateur")
+    _warm(job)
+    assert _presented(_build(job)) == "Bearer cle-utilisateur"
+
+
 @pytest.mark.parametrize("expires_in, renewed", [(90, False), (30, True), (-60, True)])
 def test_a_session_is_renewed_once_it_expires_within_a_minute(
         tmp_path, network, expires_in, renewed):
