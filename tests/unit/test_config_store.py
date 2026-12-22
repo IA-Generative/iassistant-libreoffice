@@ -262,12 +262,15 @@ def test_a_model_name_from_the_answer_counts_from_six_characters(tmp_path):
                   answer={"llm_default_models": "m" * 5}) == "modele-de-l-oxt"
 
 
-@pytest.mark.parametrize("served, read", [("m" * 6, "m" * 6), ("m" * 5, "modele-de-l-oxt")])
-def test_a_model_name_of_the_snapshot_counts_from_six_characters(tmp_path, served, read):
+@pytest.mark.parametrize("served, read", [("m" * 6, "m" * 6), ("m" * 5, "modele-de-l-oxt"),
+                                          ("m" * 5 + " ", "modele-de-l-oxt")])
+def test_a_model_name_of_the_snapshot_counts_from_six_characters_as_in_the_answer(
+        tmp_path, served, read):
     files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"},
                    snapshot={"llm_default_models": served})
     assert config_store.from_files(files, "llm_default_models") == read
     assert _value("llm_default_models", "", files) == read
+    assert _value("llm_default_models", "", files, answer={"llm_default_models": served}) == read
 
 
 def test_the_users_model_comes_before_the_snapshots(tmp_path):

@@ -634,6 +634,26 @@ def test_prompt_sends_no_key_of_the_user_to_a_service_waiting_for_the_dm_token(t
     call.assert_not_called()
 
 
+def test_prompt_sends_the_remembered_dm_token_to_a_service_waiting_for_it(tmp_path):
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://dm/llm/v1", "llmToken": "jeton"}})
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    seen = {}
+
+    def _fake_call(**kwargs):
+        seen.update(kwargs["config"])
+        return "ok"
+
+    with patch("src.mirai.calc_prompt_function.call_llm", side_effect=_fake_call):
+        assert fn.prompt("bonjour") == "ok"
+    assert (seen["llm_base_urls"], seen["llm_api_tokens"]) == ("https://dm/llm/v1", "jeton-du-dm")
+
+
 def _served_flags(tmp_path, features):
     """Un poste dont la dernière réponse /config portait ces flags."""
     from src.mirai import feature_flags, local_config
