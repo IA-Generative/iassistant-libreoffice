@@ -3,7 +3,8 @@
 Couches, de la plus forte à la plus faible : la réponse du Device Management
 gardée en mémoire, les réglages de l'utilisateur, le dernier instantané du DM,
 les défauts de l'OXT. Les clés de transport ne viennent que de l'OXT (ou des
-réglages sans OXT), les secrets que du coffre ou de la mémoire. Ce module ne lit
+réglages sans OXT), les secrets du poste (credentials.STORED_KEYS) que du coffre
+ou de la mémoire, et un secret du DM jamais de l'instantané. Ce module ne lit
 aucun fichier lui-même : les couches lui sont passées.
 
 Module sans dépendance UNO, partagé par la coquille et `local_config`.
@@ -72,14 +73,15 @@ def from_files(files, key, default=None):
     return default
 
 
-def local(files, key, default):
-    """Valeur locale de `key` : coffre ou mémoire pour les secrets, sinon les
-    fichiers. `files` rend le LocalConfig ; il n'est appelé que s'il sert."""
+def local(files, key, default, scope):
+    """Valeur locale de `key` : coffre ou mémoire pour les secrets du poste, sinon
+    les fichiers. `files` rend le LocalConfig et `scope` la portée du coffre ; ils
+    ne sont appelés que s'ils servent."""
     if key in credentials.STORED_KEYS:
         # La mémoire ne porte qu'une écriture refusée par le coffre : plus
         # récente que ce que le coffre garde encore.
         return (credentials.recall(key)
-                or credentials.get_secret(key, files().transport_scope()) or default)
+                or credentials.get_secret(key, scope()) or default)
     if key in credentials.MEMORY_KEYS:
         return credentials.recall(key) or default
     return from_files(files(), key, default)

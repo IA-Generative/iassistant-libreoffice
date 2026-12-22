@@ -880,7 +880,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
 
     def _get_config_from_file(self, key, default):
         """Valeur locale de `key`, sans la réponse du DM en mémoire (cf. config_store.local)."""
-        return config_store.local(self._local_config, key, default)
+        return config_store.local(self._local_config, key, default, self._credential_scope)
 
     def _device_management_enabled(self):
         return self._as_bool(self._get_config_from_file("enabled", False))

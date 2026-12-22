@@ -37,7 +37,7 @@ def _sources(files, answer=None, fresh=True, keeps_user_key_back=False, models=N
         dm_answer=lambda: {"config": answer} if answer is not None else None,
         dm_fresh=lambda: fresh,
         keeps_user_key_back=lambda: keeps_user_key_back,
-        local=lambda key, default: config_store.local(lambda: files, key, default),
+        local=lambda key, default: config_store.local(lambda: files, key, default, files.transport_scope),
         user_settings=files.settings,
         known_models=known_models,
         expired=lambda expires_at: expires_at == PAST,
@@ -109,21 +109,21 @@ def test_a_blank_value_of_the_snapshot_is_skipped(tmp_path):
 def test_a_stored_secret_comes_from_the_vault_of_the_environment(tmp_path):
     files = _files(tmp_path, settings={"relay_client_key": "sur-disque"})
     credentials.set_secret("relay_client_key", "du-coffre", files.transport_scope())
-    assert config_store.local(lambda: files, "relay_client_key", "") == "du-coffre"
+    assert config_store.local(lambda: files, "relay_client_key", "", files.transport_scope) == "du-coffre"
 
 
 def test_a_secret_the_vault_refused_is_read_from_memory_first(tmp_path):
     files = _files(tmp_path)
     credentials.set_secret("relay_client_key", "ancienne", files.transport_scope())
     credentials.remember("relay_client_key", "refusee-par-le-coffre")
-    assert config_store.local(lambda: files, "relay_client_key", "") == "refusee-par-le-coffre"
+    assert config_store.local(lambda: files, "relay_client_key", "", files.transport_scope) == "refusee-par-le-coffre"
 
 
 def test_a_session_token_comes_from_memory_only(tmp_path):
     files = _files(tmp_path, settings={"access_token": "sur-disque"})
-    assert config_store.local(lambda: files, "access_token", "aucun") == "aucun"
+    assert config_store.local(lambda: files, "access_token", "aucun", files.transport_scope) == "aucun"
     credentials.remember("access_token", "en-memoire")
-    assert config_store.local(lambda: files, "access_token", "aucun") == "en-memoire"
+    assert config_store.local(lambda: files, "access_token", "aucun", files.transport_scope) == "en-memoire"
 
 
 def test_the_address_of_the_ai_service_counts_from_six_characters(tmp_path):
