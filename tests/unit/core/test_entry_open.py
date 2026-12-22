@@ -115,3 +115,101 @@ def test_without_a_document_the_assistant_asks_for_one(monkeypatch):
 
     assert _opened_from_menu(monkeypatch, shell, object()) is None
     assert shell.message_boxes == [(t("palette.title"), t("entry.need_document"))]
+
+
+def _announcement(identifier):
+    return {"id": identifier, "title": f"Annonce {identifier}", "body": "Maintenance samedi."}
+
+
+def _reader(monkeypatch, shell, *read, palette_module=None):
+    """Le dialogue des communications, tenu par un lecteur qui en lit `read` ;
+    rend ce que le dialogue a reçu, avec l'état de l'écran à son ouverture."""
+    from src.mirai.ui import communications as dialog_module
+    opened = []
+
+    def show(_shell, communications):
+        opened.append({"communications": [item["id"] for item in communications],
+                       "boxes": list(shell.message_boxes),
+                       "palette": palette_module and palette_module._open_palette[0]})
+        return list(read)
+
+    monkeypatch.setattr(dialog_module, "show", show)
+    return opened
+
+
+def test_what_the_device_management_has_to_say_comes_before_the_palette(
+        palette_module, monkeypatch, tmp_path):
+    """La palette s'ouvre à la fermeture du dialogue, et ce que l'utilisateur
+    y a lu est acquitté."""
+    shell = FakeShell(config_dir=str(tmp_path))
+    shell.waiting_communications = [_announcement(4), _announcement(7)]
+    opened = _reader(monkeypatch, shell, 4, palette_module=palette_module)
+
+    palette = _opened_from_menu(monkeypatch, shell, _WriterModel())
+
+    assert opened == [{"communications": [4, 7], "boxes": [], "palette": None}]
+    assert palette is palette_module._open_palette[0] is not None
+    assert shell.acknowledged == [4]
+
+
+def test_with_nothing_to_say_the_palette_opens_without_a_dialog(
+        palette_module, monkeypatch, tmp_path):
+    shell = FakeShell(config_dir=str(tmp_path))
+    opened = _reader(monkeypatch, shell)
+
+    assert _opened_from_menu(monkeypatch, shell, _WriterModel()) is not None
+    assert opened == []
+
+
+def test_communications_are_shown_even_when_the_assistant_is_switched_off(monkeypatch):
+    """Elles valent pour tout le poste : le dialogue passe avant le refus."""
+    shell = FakeShell()
+    shell.switched_off = {"writer_assistant"}
+    shell.waiting_communications = [_announcement(4)]
+    opened = _reader(monkeypatch, shell, 4)
+
+    assert _opened_from_menu(monkeypatch, shell, _WriterModel()) is None
+
+    assert opened == [{"communications": [4], "boxes": [], "palette": None}]
+    assert shell.message_boxes == [(t("palette.title"), t("msg.feature_disabled"))]
+    assert shell.acknowledged == [4]
+
+
+def test_without_a_document_no_communication_is_shown(monkeypatch):
+    shell = FakeShell()
+    shell.waiting_communications = [_announcement(4)]
+    opened = _reader(monkeypatch, shell, 4)
+
+    _opened_from_menu(monkeypatch, shell, object())
+
+    assert opened == []
+    assert shell.acknowledged == []
+
+
+def test_communications_leave_nothing_in_telemetry_nor_in_the_log(
+        palette_module, monkeypatch, tmp_path):
+    shell = FakeShell(config_dir=str(tmp_path))
+    shell.waiting_communications = [_announcement(4)]
+    _reader(monkeypatch, shell, 4)
+
+    _opened_from_menu(monkeypatch, shell, _WriterModel())
+
+    assert [span for span, _attributes in shell.telemetry_events] == ["AssistantOpen"]
+    written = repr(shell.telemetry_events) + repr(shell.logs)
+    assert "Annonce" not in written and "Maintenance" not in written
+
+
+def test_a_dialog_that_cannot_be_shown_does_not_keep_the_palette_closed(
+        palette_module, monkeypatch, tmp_path):
+    """Rien n'est acquitté : les communications reviennent à l'ouverture suivante."""
+    from src.mirai.ui import communications as dialog_module
+    shell = FakeShell(config_dir=str(tmp_path))
+    shell.waiting_communications = [_announcement(4)]
+
+    def broken(_shell, _communications):
+        raise RuntimeError("toolkit indisponible")
+
+    monkeypatch.setattr(dialog_module, "show", broken)
+
+    assert _opened_from_menu(monkeypatch, shell, _WriterModel()) is not None
+    assert shell.acknowledged == []

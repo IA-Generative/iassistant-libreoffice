@@ -11,6 +11,7 @@ import urllib.error
 
 import pytest
 
+from src.mirai import feature_flags
 from src.mirai.core import capabilities, entry
 from src.mirai.i18n import t
 from tests.stubs.fake_shell import (
@@ -135,6 +136,18 @@ def test_the_probe_answers_under_the_model_test_title(monkeypatch, responses):
     _probe_from_menu(monkeypatch, shell)
 
     assert [title for title, _text in shell.message_boxes] == [t("entry.test_title")]
+
+
+def test_the_model_test_runs_even_when_every_function_is_switched_off(monkeypatch):
+    """Tester le modèle n'est pas une fonction que le Device Management peut
+    couper : la sonde part et son verdict s'affiche malgré tous les flags coupés."""
+    shell = _shell([FakeSSEResponse(text_chunks("Bien sûr, voici…"))])
+    shell.switched_off = set(feature_flags.FLAGS)
+
+    [shown] = _probe_from_menu(monkeypatch, shell)
+
+    assert shell.urlopen_calls == 1
+    assert t("caps.no_calls") in shown
 
 
 class _UnreadableToolMode(FakeShell):

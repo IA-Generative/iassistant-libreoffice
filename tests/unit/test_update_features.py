@@ -1,21 +1,37 @@
 """
 Headless unit tests for Update & Feature Toggling (schema_version=2).
-Covers TC-LO-04 to TC-LO-13 from the test cahier.
+Feature flags seen through an action, then the update tests of the test cahier
+(TC-LO-05, TC-LO-06 and TC-LO-08 to TC-LO-13).
 
 Run with:
     pytest tests/unit/test_update_features.py -v --tb=short
 """
 import hashlib
+import os
 import threading
+import urllib.error
 from unittest.mock import MagicMock
 
+import pytest
+
 # ── Stubs must be installed before importing entrypoint ──────────────
-from tests.stubs.helpers import enriched_v2, http_response, make_update_directive
-from tests.stubs.uno_stubs import install, make_job
+from tests.stubs.dm_responses import dm_response
+from tests.stubs.helpers import enriched_v2, http_response, make_update_directive, spans_sent
+from tests.stubs.uno_stubs import age_dm_snapshot, install, make_job, seed_user_config
 
 install()
 
+from src.mirai import entrypoint, feature_flags, local_config
+from src.mirai.core import entry
 from src.mirai.shell import runtime as shell_runtime
+
+DM = "https://dm.example"
+CONFIG = "/config/config.json"
+COLLECTOR = "https://collecteur.example/v1/traces"
+ENROLLED = {"enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
+            "relay_dm_base": DM, "relay_key_expires_at": 4102444800}
+SWITCHED_OFF = "Cette fonction est désactivée par votre administration."
+CALC_OFF = enriched_v2(features={"calc_assistant": False})
 
 # ── helpers ──────────────────────────────────────────────────────────
 
@@ -38,15 +54,142 @@ def _dm_job(payload):
     return job
 
 
-# ── TC-LO-04 : fetch v2 popule _features_cache ───────────────────────
+class _Selection:
+    def getByIndex(self, _index):
+        return self
 
-def test_lo04_fetch_v2_populates_features_cache():
-    job = _dm_job(enriched_v2(features={"writer_assistant": True, "calc_assistant": False}))
+    def getString(self):
+        return ""
 
-    result = job._fetch_config(force=True)
 
-    assert result is not None
-    assert job._features_cache == {"writer_assistant": True, "calc_assistant": False}
+class _Document:
+    class CurrentController:
+        @staticmethod
+        def getSelection():
+            return _Selection()
+
+
+class _WriterDocument(_Document):
+    Text = object()
+
+
+class _CalcDocument(_Document):
+    Sheets = object()
+
+
+def _device(tmp_path, network, *responses, **settings):
+    """Un poste enrôlé auquel le Device Management répond `responses`, une par
+    action puis la dernière indéfiniment ; une exception tient lieu de panne."""
+    for response in responses:
+        if isinstance(response, Exception):
+            network.on("GET", CONFIG, error=response)
+        else:
+            network.on("GET", CONFIG, response)
+    network.on("GET", "/models", {"data": [{"id": "modele"}]})
+    seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [DM],
+                                     "telemetryEnabled": False, **ENROLLED, **settings})
+    return lambda: make_job(config_dir=str(tmp_path), background_refresh=True)
+
+
+def _open_assistant(new_job, network, document):
+    """L'action « Ouvrir l'assistant » sur `document`, une fois arrivée la
+    réponse /config que l'action précédente attendait ; rend les textes des
+    boîtes de message que l'action a affichées."""
+    network.settle()
+    job = new_job()
+    services = job.ctx.ServiceManager.createInstanceWithContext.return_value
+    services.getCurrentComponent.return_value = document
+    job.trigger("OpenAssistant")
+    network.settle()
+    return [box.args[-1] for box in services.createMessageBox.call_args_list]
+
+
+def test_an_assistant_switched_off_by_the_device_management_does_not_open(
+        tmp_path, network, palette_module):
+    """Une fois la coupure de l'assistant de Calc connue, l'action n'ouvre pas la
+    palette de Calc et le dit dans une boîte ; celle de Writer reste ouverte."""
+    new_job = _device(tmp_path, network, CALC_OFF)
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _WriterDocument()) == []
+    assert palette_module._open_palette[0] is not None
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
+
+
+def test_an_assistant_switched_off_by_the_device_management_leaves_the_other_open(
+        tmp_path, network, palette_module):
+    """Une fois la coupure de l'assistant de Writer connue, l'action n'ouvre pas
+    la palette de Writer et le dit dans une boîte ; celle de Calc s'ouvre."""
+    new_job = _device(tmp_path, network,
+                      enriched_v2(features={"writer_assistant": False}))
+    _open_assistant(new_job, network, _CalcDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _WriterDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == []
+    assert palette_module._open_palette[0] is not None
+
+
+def _announcing(*identifiers):
+    return {**enriched_v2(), "communications": [
+        {"id": identifier, "type": "announcement", "title": f"Annonce {identifier}",
+         "body": "Maintenance samedi.", "priority": "normal"} for identifier in identifiers]}
+
+
+def _reader(monkeypatch):
+    """Le dialogue des communications, tenu par un lecteur qui lit tout ; rend
+    les identifiants que chaque ouverture du dialogue lui a présentés."""
+    from src.mirai.ui import communications as dialog_module
+    presented = []
+
+    def show(_shell, communications):
+        presented.append([item["id"] for item in communications])
+        return presented[-1]
+
+    monkeypatch.setattr(dialog_module, "show", show)
+    return presented
+
+
+def test_communications_read_at_the_opening_are_acknowledged_and_not_shown_again(
+        tmp_path, network, palette_module, monkeypatch):
+    """L'acquittement part en arrière-plan, la palette s'ouvre ; à l'ouverture
+    suivante le Device Management les liste encore et le dialogue ne revient pas."""
+    new_job = _device(tmp_path, network, _announcing(4, 7))
+    network.on("POST", "/ack", {"ok": True})
+    presented = _reader(monkeypatch)
+    _open_assistant(new_job, network, _WriterDocument())
+
+    for _ in range(2):
+        palette_module._open_palette[0] = None
+        _open_assistant(new_job, network, _WriterDocument())
+        assert palette_module._open_palette[0] is not None
+
+    assert presented == [[4, 7]]
+    acks = network.requests("POST", "/ack")
+    assert sorted(ack.url for ack in acks) == [DM + "/communications/4/ack",
+                                                DM + "/communications/7/ack"]
+    assert not any(ack.on_main_thread for ack in acks)
+
+
+def test_an_unenrolled_device_sees_neither_communication_nor_palette(
+        tmp_path, network, palette_module, monkeypatch):
+    """Le poste sait déjà ce que le Device Management a à dire ; l'enrôlement
+    abandonné, l'action s'arrête là : ni dialogue ni palette."""
+    new_job = _device(tmp_path, network, _announcing(4), enrolled=False,
+                      relay_client_id="", relay_client_key="")
+    presented = _reader(monkeypatch)
+    new_job().trigger("Documentation")
+
+    _open_assistant(new_job, network, _WriterDocument())
+
+    assert presented == []
+    assert palette_module._open_palette[0] is None
 
 
 # ── TC-LO-05 : fetch v2 schedule_update appelé si action présente ────
@@ -70,18 +213,177 @@ def test_lo06_fetch_v2_no_update_directive():
     job._schedule_update.assert_not_called()
 
 
-# ── TC-LO-07 : fetch legacy (schema_version absent) → features_cache inchangé
-
-def test_lo07_fetch_legacy_does_not_touch_features_cache():
-    # Legacy flat response without meta.schema_version
-    job = _dm_job({"config": {"telemetryEnabled": False}, "update_url": "http://old"})
-    job._features_cache = {"existing_flag": True}
+def test_a_legacy_response_without_schema_version_schedules_no_update():
+    job = _dm_job({"config": {"telemetryEnabled": False}, "update_url": "http://old",
+                   "update": make_update_directive()})
 
     job._fetch_config(force=True)
 
-    # features_cache must be untouched
-    assert job._features_cache == {"existing_flag": True}
     job._schedule_update.assert_not_called()
+
+
+def _restart_libreoffice():
+    shell_runtime.reset_for_tests()
+
+
+def _update_the_extension(tmp_path):
+    """Au redémarrage suivant, la version installée n'est plus celle que
+    l'empreinte d'installation a enregistrée."""
+    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.INSTALL_STATE_FILE)
+    local_config.write_json_atomic(path, {**local_config.read_json(path), "version": "0.0.0"})
+
+
+@pytest.mark.parametrize("response", [
+    dm_response("access_denied"),
+    dm_response("flat"),
+    {**enriched_v2(), "features": None},
+    {**enriched_v2(), "features": ["calc_assistant"]},
+    {"meta": {"schema_version": 3}, "config": {}, "features": {}},
+], ids=["acces-refuse", "ancien-schema", "bloc-vide", "bloc-qui-n-est-pas-un-objet",
+        "autre-schema"])
+def test_a_response_without_flags_leaves_the_last_ones_in_place(
+        tmp_path, network, palette_module, response):
+    """Une réponse sans bloc `features`, ou d'un autre schéma que celui qui le
+    définit, ne rallume rien : ce que le Device Management avait coupé le reste,
+    d'un redémarrage à l'autre."""
+    new_job = _device(tmp_path, network, CALC_OFF, response)
+    _open_assistant(new_job, network, _WriterDocument())
+    _open_assistant(new_job, network, _WriterDocument())
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    for _ in range(2):
+        _restart_libreoffice()
+        assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+
+
+def test_a_flag_absent_from_the_next_response_is_on_again(tmp_path, network, palette_module):
+    """Le bloc servi remplace le précédent en entier."""
+    new_job = _device(tmp_path, network, CALC_OFF,
+                      enriched_v2(features={"document_analysis": False}))
+    _open_assistant(new_job, network, _WriterDocument())
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == []
+    assert palette_module._open_palette[0] is not None
+
+
+def test_the_block_served_last_replaces_the_remembered_one_after_a_restart(
+        tmp_path, network, palette_module):
+    """Le bloc servi remplace le précédent en entier, y compris pour le
+    redémarrage hors ligne qui le relit dans l'instantané."""
+    new_job = _device(tmp_path, network, CALC_OFF,
+                      enriched_v2(features={"document_analysis": False}),
+                      urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+    network.settle()
+    _restart_libreoffice()
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == []
+    assert palette_module._open_palette[0] is not None
+
+
+def test_a_flag_received_in_this_process_wins_over_a_snapshot_that_disagrees(
+        tmp_path, network, palette_module):
+    """Le flag reçu depuis le démarrage fait foi, même quand l'instantané sur
+    disque dit l'inverse et qu'aucune réponse ne peut le remettre à jour."""
+    new_job = _device(tmp_path, network, CALC_OFF, urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+    network.settle()
+    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.SNAPSHOT_FILE)
+    local_config.write_json_atomic(
+        path, {**local_config.read_json(path), "features": {"calc_assistant": True}})
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
+
+
+def test_what_was_switched_off_stays_off_after_a_restart_without_network(
+        tmp_path, network, palette_module):
+    """LibreOffice relancé hors ligne lit les flags de l'instantané, quel que
+    soit son âge."""
+    new_job = _device(tmp_path, network, CALC_OFF, urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    network.settle()
+    age_dm_snapshot(str(tmp_path), 3600)
+    _restart_libreoffice()
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+
+
+def test_what_was_switched_off_stays_off_after_an_update_of_the_extension(
+        tmp_path, network, palette_module):
+    """Une mise à jour efface l'instantané, pas les flags : relancé hors ligne
+    dans sa nouvelle version, LibreOffice garde la fonction coupée."""
+    new_job = _device(tmp_path, network, CALC_OFF, urllib.error.URLError("hors ligne"))
+    _open_assistant(new_job, network, _WriterDocument())
+    network.settle()
+    _update_the_extension(tmp_path)
+    _restart_libreoffice()
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert local_config.LocalConfig(str(tmp_path), []).dm_settings() == {}
+
+
+def test_the_fleet_learns_that_a_switched_off_assistant_was_asked_for(
+        tmp_path, network, palette_module):
+    """Le refus part en télémétrie avec le nom de l'action et celui du flag,
+    sans rien du document."""
+    network.on("POST", COLLECTOR)
+    new_job = _device(tmp_path, network, CALC_OFF,
+                      telemetryEnabled=True, telemetryEndpoint=COLLECTOR)
+    _open_assistant(new_job, network, _WriterDocument())
+    _open_assistant(new_job, network, _CalcDocument())
+
+    spans = spans_sent(network, COLLECTOR)
+    refusals = [{key: value for key, value in attributes.items()
+                 if not key.startswith("extension.")}
+                for name, attributes in spans if name == "FeatureDisabled"]
+    assert refusals == [{"action": "OpenAssistant", "feature": "calc_assistant",
+                         "plugin.action": "FeatureDisabled", "trigger.source": "user"}]
+    assert [name for name, _ in spans if name in ("AssistantOpen", "FeatureDisabled")] \
+        == ["AssistantOpen", "FeatureDisabled"]
+
+
+def test_the_config_section_feature_toggles_do_not_switch_a_function_back_on(
+        tmp_path, network, palette_module):
+    """Seul le bloc `features` compte : des `featureToggles` dans la section
+    `config` de la même réponse ne rallument pas l'assistant coupé."""
+    response = enriched_v2(features={"calc_assistant": False})
+    response["config"] = {"featureToggles": {"calc_assistant": True}}
+    new_job = _device(tmp_path, network, response)
+    _open_assistant(new_job, network, _WriterDocument())
+    palette_module._open_palette[0] = None
+
+    assert _open_assistant(new_job, network, _CalcDocument()) == [SWITCHED_OFF]
+    assert palette_module._open_palette[0] is None
+
+
+def test_the_menu_actions_outside_the_assistant_ignore_the_flags(
+        tmp_path, network, monkeypatch, palette_module):
+    """Réglages, À propos, Documentation et Tester le modèle ne se coupent pas."""
+    everything_off = enriched_v2(features={name: False for name in feature_flags.FLAGS})
+    everything_off["config"] = {"doc_url": "https://doc.example"}
+    new_job = _device(tmp_path, network, everything_off)
+    assert _open_assistant(new_job, network, _WriterDocument()) == []
+    assert _open_assistant(new_job, network, _WriterDocument()) == [SWITCHED_OFF]
+    job = new_job()
+    ran = []
+    job.settings_box = lambda _title: ran.append("settings") or {}
+    job._show_about_dialog = lambda: ran.append("AboutDialog")
+    monkeypatch.setattr(entrypoint, "open_url",
+                        lambda _ctx, url: ran.append(("Documentation", url)) or True)
+    monkeypatch.setattr(entry, "test_model_capabilities", lambda _job: ran.append("TestModel"))
+
+    for action in ("settings", "AboutDialog", "Documentation", "TestModel"):
+        job.trigger(action)
+    network.settle()
+
+    assert ran == ["settings", "AboutDialog", ("Documentation", "https://doc.example"),
+                   "TestModel"]
 
 
 # ── TC-LO-08 : update non retriggeré si déjà en cours ───────────────

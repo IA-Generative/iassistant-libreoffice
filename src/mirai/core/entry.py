@@ -98,6 +98,21 @@ def _open_attributes(shell, model, app):
     return attributes
 
 
+def _show_communications(shell):
+    """Ce que le Device Management a à dire à l'utilisateur, avant la palette :
+    le dialogue rend la main à sa fermeture, et ce qui y a été lu est acquitté.
+    Un dialogue qui échoue ne retient pas la palette."""
+    try:
+        waiting = shell.communications()
+        if not waiting:
+            return
+        from ..ui.communications import show
+        shell.acknowledge_communications(show(shell, waiting))
+    except Exception:
+        import traceback
+        shell.log("[communications] affichage impossible :\n" + traceback.format_exc())
+
+
 def open_palette(job, model):
     """Ouvre la palette universelle sur le document courant."""
     shell = MainJobShell(job)
@@ -111,6 +126,17 @@ def open_palette(job, model):
             shell.show_message(_t("palette.title"), _t("entry.need_document"))
         except Exception:
             pass
+        return None
+
+    # Avant le refus d'une fonction coupée : les communications valent pour
+    # tout le poste, pas pour l'assistant de cette application.
+    _show_communications(shell)
+
+    feature = f"{app}_assistant"
+    if not shell.feature_enabled(feature):
+        shell.log(f"[palette] {feature} coupé par le Device Management")
+        shell.telemetry("FeatureDisabled", {"action": "OpenAssistant", "feature": feature})
+        shell.show_message(_t("palette.title"), _t("msg.feature_disabled"))
         return None
 
     shell.refresh_models()

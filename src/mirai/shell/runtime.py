@@ -5,9 +5,11 @@ références qui doivent survivre d'une action à l'autre vivent ici, dans un
 objet unique par processus, et non sur la classe MainJob.
 """
 
+import logging
 import threading
 
-from .. import credentials, local_config, log_setup
+from .. import credentials, feature_flags, local_config, log_setup
+from . import communications
 from .model_list import ModelLists
 
 # Un enrôlement de fond rend la main en une ou deux secondes (refresh Keycloak,
@@ -66,7 +68,47 @@ class ShellRuntime:
         self.unhandled_reported = set()
         # Anti-tempête LlmRelayError : heure du dernier envoi par code d'erreur.
         self.llm_error_last_sent = {}
+        # Dernier bloc `features` servi par /config dans ce processus : une
+        # palette restée ouverte suit ainsi la réponse reçue par une action
+        # ultérieure. None tant qu'aucune réponse n'en a porté.
+        self.features = None
+        self.communications = communications.Communications()
         self.model_lists = ModelLists()
+
+    def remember_features(self, response):
+        """Une réponse sans bloc `features` laisse le dernier en place : elle
+        ne doit rien rallumer."""
+        features = feature_flags.served(response)
+        if features is not None:
+            self.features = features
+
+    def feature_enabled(self, name, config):
+        return feature_flags.enabled(name, self.features, config)
+
+    def config_answered(self, job, base, response):
+        """Le Device Management `base` vient de répondre à /config : le processus
+        retient les blocs `features` et `communications`, que seul le schéma 2
+        définit, et la boîte d'envoi des acquittements repart."""
+        meta = response.get("meta") if isinstance(response, dict) else None
+        if isinstance(meta, dict) and meta.get("schema_version") == 2:
+            self.remember_features(response)
+        try:
+            self.communications.answered(
+                job._local_config(), base, communications.served(response),
+                communications.ack_sender(job, base))
+        except Exception as exc:
+            # La réponse reste à appliquer : un fichier d'acquittements qui ne
+            # s'écrit pas ne doit priver le poste ni de sa configuration ni de
+            # son jeton.
+            logging.info(f"[communications] réponse /config non prise en compte : {exc}")
+
+    def communications_to_show(self, job):
+        return self.communications.to_show(job._local_config(), job._active_bootstrap_url())
+
+    def acknowledge_communications(self, job, identifiers):
+        self.communications.acknowledge(
+            job._local_config(), job._active_bootstrap_url(), identifiers,
+            lambda base: communications.ack_sender(job, base))
 
     def enrollment_settled(self):
         """Attend la fin de l'enrôlement en cours, au plus ENROLLMENT_WAIT_SECONDS ;
