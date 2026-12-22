@@ -557,6 +557,19 @@ def test_a_request_and_the_list_of_models_fetch_no_configuration_when_the_device
     assert (network.requests("GET", CONFIG), len(network.requests("GET", MODELS))) == ([], 1)
 
 
+def test_libreoffice_asks_its_configuration_at_start_even_with_a_recent_snapshot(
+        tmp_path, network):
+    """Au démarrage, le poste redemande sa configuration même si la dernière a moins
+    de cinq minutes : une mise à jour, une fonction coupée ou une communication
+    publiée entre-temps arrive sans attendre une action."""
+    network.on("GET", CONFIG, {"config": {"api_type": "completions"}})
+    MainJobShell(_job(tmp_path, background_refresh=True)).wait_for_config("run")
+    credentials.forget_all()
+    before = _config_fetches(network)
+    make_job(config_dir=str(tmp_path), ask_config_at_start=True)
+    assert _config_fetches(network) == before + 1
+
+
 def test_a_failed_refresh_of_one_action_does_not_hold_back_another(
         tmp_path, network, later):
     """La pause après un échec vit sur chaque instance : la demande d'une palette

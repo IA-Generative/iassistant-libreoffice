@@ -480,6 +480,7 @@ def _render_callback_page():
 class MainJob(unohelper.Base, XJobExecutor, XJob):
     # Méthodes par lesquelles __init__ lance un thread ou un timer.
     STARTUP_TASKS = (
+        "_schedule_config_refresh",
         "_send_telemetry",
         "_ensure_device_management_state_async",
         "_schedule_update_reconciliation",
@@ -562,6 +563,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Failed to send extension load telemetry: {str(e)}")
 
         try:
+            self._schedule_config_refresh(reason="startup")
             self._ensure_device_management_state_async()
         except Exception as e:
             log_to_file(f"Failed to initialize device management: {str(e)}")
