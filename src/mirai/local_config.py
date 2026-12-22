@@ -15,6 +15,8 @@ import time
 import urllib.parse
 
 from . import config_store
+
+# Réexporté pour l'add-in =PROMPT(), qui le lit ici.
 from .config_store import LOCAL_ONLY_KEYS as LOCAL_ONLY_KEYS
 from .config_store import SECRET_DM_KEYS, TRANSPORT_KEYS, select_settings
 
