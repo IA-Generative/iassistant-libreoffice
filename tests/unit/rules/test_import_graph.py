@@ -15,7 +15,7 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..",
 _SRC = os.path.join(_REPO_ROOT, "src", "mirai")
 _TESTS = os.path.join(_REPO_ROOT, "tests")
 
-COMMON = {"local_config", "credentials", "log_setup", "i18n", "feature_flags"}
+COMMON = {"local_config", "config_store", "credentials", "log_setup", "i18n", "feature_flags"}
 SHELL = {"entrypoint", "shell"}
 ADDIN = "calc_prompt_function"
 # Ce que le moteur et la palette prennent dans les modules communs ; le reste

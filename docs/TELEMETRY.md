@@ -164,7 +164,7 @@ Dans `settings.json` (dossier `<profil LibreOffice>/user/config/mirai/`, voir `d
 
 ### Valeurs par défaut
 
-Les valeurs par défaut sont définies dans la méthode `_get_telemetry_defaults()` :
+Les valeurs par défaut sont définies dans `config_store.TELEMETRY_DEFAULTS` :
 
 ```python
 {

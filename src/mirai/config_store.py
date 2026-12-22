@@ -1,0 +1,211 @@
+"""Précédence de la configuration : la valeur que prend une clé.
+
+Couches, de la plus forte à la plus faible : la réponse du Device Management
+gardée en mémoire, les réglages de l'utilisateur, le dernier instantané du DM,
+les défauts de l'OXT. Les clés de transport ne viennent que de l'OXT (ou des
+réglages sans OXT), les secrets du poste (credentials.STORED_KEYS) que du coffre
+ou de la mémoire, et un secret du DM jamais de l'instantané. Ce module ne lit
+aucun fichier lui-même : les couches lui sont passées.
+
+Module sans dépendance UNO, partagé par la coquille et `local_config`.
+"""
+
+from collections.abc import Callable
+from typing import Any, NamedTuple
+
+from . import credentials
+from .log_setup import log_to_file
+
+# Clés de la réponse /config qui portent un secret. La valeur est vidée avant
+# toute écriture sur disque ; la clé reste, car sa présence est un signal
+# (« llmToken » présent = proxy LLM du DM actif, cf. MainJob._llm_proxy_mode).
+SECRET_DM_KEYS = frozenset({
+    "llmToken", "llm_api_tokens", "embdToken", "telemetryKey", "tokenOWUI",
+    "keycloak_client_secret", "keycloakClientSecret", "client_secret", "clientSecret",
+    "proxy_password",
+})
+
+# Transport : seul le build (config.default.json embarqué) le fixe ; une valeur
+# présente dans les réglages ne le remplace jamais.
+TRANSPORT_KEYS = ("enabled", "bootstrap_urls", "bootstrap_url",
+                  "bootstrap_insecure_urls", "config_path")
+# Réglages du poste que le DM ne pilote jamais (réseau et confiance TLS).
+LOCAL_ONLY_KEYS = frozenset({
+    "proxy_enabled", "proxy_url", "proxy_username", "proxy_password",
+    "proxy_allow_insecure_ssl", "ca_bundle_path",
+})
+_SETTINGS_SECTIONS = ("config", "settings", "parameters", "mirai", "mirai_config", "miraiConfig")
+
+TELEMETRY_DEFAULTS = {
+    "telemetryEnabled": True,
+    "telemetryEndpoint": "https://traces.cpin.numerique-interieur.com/v1/traces",
+    "telemetryAuthorizationType": "Basic",
+    "telemetryKey": "",
+    "telemetrylogJson": False,
+}
+
+
+def select_settings(config_data):
+    """Premier sous-objet de réglages d'une réponse /config, ou None."""
+    if not isinstance(config_data, dict):
+        return None
+    for key in _SETTINGS_SECTIONS:
+        if isinstance(config_data.get(key), dict):
+            return config_data[key]
+    return None
+
+
+def from_files(files, key, default=None):
+    """Valeur de `key` dans les fichiers de `files` (un LocalConfig) : transport
+    de l'OXT, réglages de l'utilisateur, dernier instantané du DM, défauts de l'OXT."""
+    if key in TRANSPORT_KEYS:
+        return files.transport().get(key, default)
+    settings = files.settings()
+    if key in settings:
+        return settings[key]
+    if key not in LOCAL_ONLY_KEYS and key not in SECRET_DM_KEYS:
+        value = files.dm_settings().get(key)
+        if value not in (None, ""):
+            return value
+    package = files.package()
+    if key in package:
+        return package[key]
+    return default
+
+
+def local(files, key, default, scope):
+    """Valeur locale de `key` : coffre ou mémoire pour les secrets du poste, sinon
+    les fichiers. `files` rend le LocalConfig et `scope` la portée du coffre ; ils
+    ne sont appelés que s'ils servent."""
+    if key in credentials.STORED_KEYS:
+        # La mémoire ne porte qu'une écriture refusée par le coffre : plus
+        # récente que ce que le coffre garde encore.
+        return (credentials.recall(key)
+                or credentials.get_secret(key, scope()) or default)
+    if key in credentials.MEMORY_KEYS:
+        return credentials.recall(key) or default
+    return from_files(files(), key, default)
+
+
+class Sources(NamedTuple):
+    """Ce que `value` lit, à la demande : la réponse du DM gardée en mémoire et
+    sa fraîcheur, la retenue de la clé de l'utilisateur par l'instantané, la
+    lecture locale (`local`), les réglages de l'utilisateur, les modèles connus
+    pour une adresse et le test d'expiration d'un jeton."""
+
+    dm_answer: Callable[[], Any]
+    dm_fresh: Callable[[], bool]
+    keeps_user_key_back: Callable[[], bool]
+    local: Callable[[str, Any], Any]
+    user_settings: Callable[[], dict]
+    known_models: Callable[[str], list]
+    expired: Callable[[Any], bool]
+
+
+def value(key, default, sources):
+    """Valeur de `key` : la réponse du DM en mémoire d'abord, sinon la lecture
+    locale, avec les règles propres à l'adresse, au jeton et au modèle du service
+    d'IA et à la télémétrie."""
+    if key in TELEMETRY_DEFAULTS and default is None:
+        default = TELEMETRY_DEFAULTS[key]
+
+    if key == "llm_base_urls":
+        config_value = _dm_setting(sources, "llm_base_urls")
+        if config_value is not None:
+            if len(str(config_value)) >= 6:
+                return config_value
+        return sources.local("llm_base_urls", default)
+
+    if key == "llm_api_tokens":
+        return _llm_token(sources, default)
+
+    if key == "llm_default_models":
+        return _model(sources, default)
+
+    config_value = _dm_setting(sources, key)
+    # Valeur vidée avant l'écriture sur disque (cache réhydraté) : ce n'est
+    # pas la valeur du DM, on retombe sur la lecture locale.
+    if key in SECRET_DM_KEYS and config_value == "":
+        config_value = None
+    if key == "telemetryKey" and not config_value:
+        config_value = credentials.recall(credentials.DM_TELEMETRY_KEY) or None
+    if config_value is not None:
+        return config_value
+
+    return sources.local(key, default)
+
+
+def _dm_setting(sources, key):
+    config_cache = sources.dm_answer()
+    config_data = config_cache if isinstance(config_cache, dict) else None
+    if not config_data:
+        return None
+    settings = select_settings(config_data)
+    if isinstance(settings, dict) and key in settings:
+        return settings.get(key)
+    return None
+
+
+def _llm_token(sources, default):
+    """Résout le llmToken en gardant token et expiration SOLIDAIRES.
+
+    Le llmToken est court (TTL DM 3600 s par défaut) alors que le cache de
+    config vit 300 s : le servir sans vérifier son expiration produit un 401
+    `invalid_api_key` que rien ne rattrape. Token et `llmTokenExpiresAt`
+    sont donc lus depuis la même source, cache DM d'abord puis disque.
+    """
+    cached = _dm_setting(sources, "llm_api_tokens")
+    settings = select_settings(sources.dm_answer()) or {}
+    if cached and len(str(cached)) >= 6:
+        if not sources.expired(settings.get("llmTokenExpiresAt")):
+            return cached
+    remembered = credentials.recall(credentials.DM_LLM_TOKEN)
+    if remembered:
+        return remembered
+    # Instantané relu sans configuration fraîche, dont le service attend un jeton
+    # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
+    # n'envoyait aucune clé pour son service la laisse partir.
+    if not sources.dm_fresh() and sources.keeps_user_key_back():
+        return default
+    return sources.local("llm_api_tokens", default)
+
+
+def _model(sources, default):
+    local_model = str(sources.user_settings().get("llm_default_models", "") or "").strip()
+    config_model = _dm_model(sources)
+    endpoint = value("llm_base_urls", "http://127.0.0.1:5000", sources)
+    models = sources.known_models(str(endpoint))
+    return _pick_model(local_model, config_model, models, default)
+
+
+def _dm_model(sources):
+    config_model = _dm_setting(sources, "llm_default_models")
+    config_model = str(config_model).strip() if config_model is not None else ""
+    if config_model and len(config_model) < 6:
+        config_model = ""
+    if not config_model:
+        config_model = str(sources.local("llm_default_models", "") or "").strip()
+    return config_model
+
+
+def _pick_model(local_model, config_model, models, default):
+    if local_model:
+        if not models or local_model in models:
+            log_to_file(f"Model selection (local): {local_model}")
+            return local_model
+        log_to_file(f"Model not found in list (local): {local_model}")
+
+    if config_model:
+        if not models or config_model in models:
+            log_to_file(f"Model selection (dm): {config_model}")
+            return config_model
+        log_to_file(f"Model not found in list (dm): {config_model}")
+
+    if models:
+        log_to_file(f"Model selection (fallback first): {models[0]}")
+        return models[0]
+
+    fallback = local_model or config_model or default
+    if fallback:
+        log_to_file(f"Model selection (fallback): {fallback}")
+    return fallback
