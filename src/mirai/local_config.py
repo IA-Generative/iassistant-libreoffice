@@ -14,15 +14,9 @@ import threading
 import time
 import urllib.parse
 
-# Clés de la réponse /config qui portent un secret. La valeur est vidée avant
-# toute écriture sur disque ; la clé reste, car sa présence est un signal
-# (« llmToken » présent = proxy LLM du DM actif, cf. MainJob._llm_proxy_mode).
-SECRET_DM_KEYS = frozenset({
-    "llmToken", "llm_api_tokens", "embdToken", "telemetryKey", "tokenOWUI",
-    "keycloak_client_secret", "keycloakClientSecret", "client_secret", "clientSecret",
-    "proxy_password",
-})
-
+from . import config_store
+from .config_store import LOCAL_ONLY_KEYS as LOCAL_ONLY_KEYS
+from .config_store import SECRET_DM_KEYS, TRANSPORT_KEYS, select_settings
 
 # Clés de la réponse /config qui portent le jeton du service d'IA du DM.
 LLM_TOKEN_KEYS = ("llmToken", "llm_api_tokens")
@@ -143,17 +137,6 @@ SNAPSHOT_FILE = "dm_snapshot.json"
 INSTALL_STATE_FILE = "install_state.json"
 PACKAGE_CONFIG_FILE = "config.default.json"
 
-# Transport : seul le build (config.default.json embarqué) le fixe ; une valeur
-# présente dans les réglages ne le remplace jamais.
-TRANSPORT_KEYS = ("enabled", "bootstrap_urls", "bootstrap_url",
-                  "bootstrap_insecure_urls", "config_path")
-# Réglages du poste que le DM ne pilote jamais (réseau et confiance TLS).
-LOCAL_ONLY_KEYS = frozenset({
-    "proxy_enabled", "proxy_url", "proxy_username", "proxy_password",
-    "proxy_allow_insecure_ssl", "ca_bundle_path",
-})
-_SETTINGS_SECTIONS = ("config", "settings", "parameters", "mirai", "mirai_config", "miraiConfig")
-
 
 def data_dir(user_config_dir):
     return os.path.join(user_config_dir, DATA_DIR_NAME) if user_config_dir else ""
@@ -181,16 +164,6 @@ def package_config_candidates(module_dir):
     """config.default.json à côté du module, puis à la racine de l'OXT."""
     return [os.path.join(module_dir, PACKAGE_CONFIG_FILE),
             os.path.abspath(os.path.join(module_dir, "..", "..", PACKAGE_CONFIG_FILE))]
-
-
-def select_settings(config_data):
-    """Premier sous-objet de réglages d'une réponse /config, ou None."""
-    if not isinstance(config_data, dict):
-        return None
-    for key in _SETTINGS_SECTIONS:
-        if isinstance(config_data.get(key), dict):
-            return config_data[key]
-    return None
 
 
 class LocalConfig:
@@ -246,19 +219,7 @@ class LocalConfig:
         return select_settings(self.snapshot().get("config_data")) or {}
 
     def get(self, key, default=None):
-        if key in TRANSPORT_KEYS:
-            return self.transport().get(key, default)
-        settings = self.settings()
-        if key in settings:
-            return settings[key]
-        if key not in LOCAL_ONLY_KEYS and key not in SECRET_DM_KEYS:
-            value = self.dm_settings().get(key)
-            if value not in (None, ""):
-                return value
-        package = self.package()
-        if key in package:
-            return package[key]
-        return default
+        return config_store.from_files(self, key, default)
 
     def set(self, key, value):
         self.update({key: value})

@@ -145,7 +145,7 @@ import platform
 import shutil
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import credentials, local_config, log_setup
+from . import config_store, credentials, local_config, log_setup
 from .log_setup import curl_headers_for_log as _curl_headers_for_log
 from .log_setup import get_user_agent, log_to_file, set_user_agent
 from .log_setup import with_user_agent as _with_user_agent
@@ -878,27 +878,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self.set_config("plugin_uuid", extension_uuid)
         return extension_uuid
 
-    def _get_telemetry_defaults(self):
-        """Return default values for telemetry configuration."""
-        return {
-            "telemetryEnabled": True,
-            "telemetryEndpoint": "https://traces.cpin.numerique-interieur.com/v1/traces",
-            "telemetryAuthorizationType": "Basic",
-            "telemetryKey": "",
-            "telemetrylogJson": False,
-        }
-
     def _get_config_from_file(self, key, default):
-        """Valeur locale de `key` : transport de l'OXT, réglages de l'utilisateur,
-        dernier instantané du DM, défauts de l'OXT (cf. LocalConfig.get)."""
-        if key in credentials.STORED_KEYS:
-            # La mémoire ne porte qu'une écriture refusée par le coffre : plus
-            # récente que ce que le coffre garde encore.
-            return (credentials.recall(key)
-                    or credentials.get_secret(key, self._credential_scope()) or default)
-        if key in credentials.MEMORY_KEYS:
-            return credentials.recall(key) or default
-        return self._local_config().get(key, default)
+        """Valeur locale de `key`, sans la réponse du DM en mémoire (cf. config_store.local)."""
+        return config_store.local(self._local_config, key, default)
 
     def _device_management_enabled(self):
         return self._as_bool(self._get_config_from_file("enabled", False))
@@ -2177,76 +2159,20 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 if attempt < 2:
                     time.sleep(2 ** (attempt + 1))  # 2s, 4s
 
-    def _get_setting(self, key):
-        config_data = self.config_cache if isinstance(self.config_cache, dict) else None
-        if not config_data:
-            return None
-        settings = local_config.select_settings(config_data)
-        if isinstance(settings, dict) and key in settings:
-            return settings.get(key)
-        return None
-
     def get_config(self, key, default):
-        # Check for telemetry defaults first
-        telemetry_defaults = self._get_telemetry_defaults()
-        if key in telemetry_defaults and default is None:
-            default = telemetry_defaults[key]
+        return config_store.value(key, default, self._config_sources())
 
-        if key == "llm_base_urls":
-            config_value = self._get_setting("llm_base_urls")
-            if config_value is not None:
-                if len(str(config_value)) >= 6:
-                    return config_value
-            return self._get_config_from_file("llm_base_urls", default)
-
-        if key == "llm_api_tokens":
-            return self._resolve_llm_token(default)
-
-        if key == "llm_default_models":
-            local_model = str(self._local_config().settings().get("llm_default_models", "") or "").strip()
-            config_model = self._get_setting("llm_default_models")
-            config_model = str(config_model).strip() if config_model is not None else ""
-            if config_model and len(config_model) < 6:
-                config_model = ""
-            if not config_model:
-                config_model = str(
-                    self._get_config_from_file("llm_default_models", "") or "").strip()
-
-            endpoint = self.get_config("llm_base_urls", "http://127.0.0.1:5000")
-            models = self.runtime.model_lists.known(str(endpoint))
-
-            if local_model:
-                if not models or local_model in models:
-                    log_to_file(f"Model selection (local): {local_model}")
-                    return local_model
-                log_to_file(f"Model not found in list (local): {local_model}")
-
-            if config_model:
-                if not models or config_model in models:
-                    log_to_file(f"Model selection (dm): {config_model}")
-                    return config_model
-                log_to_file(f"Model not found in list (dm): {config_model}")
-
-            if models:
-                log_to_file(f"Model selection (fallback first): {models[0]}")
-                return models[0]
-
-            fallback = local_model or config_model or default
-            if fallback:
-                log_to_file(f"Model selection (fallback): {fallback}")
-            return fallback
-
-        config_value = self._get_setting(key)
-        # Valeur vidée avant l'écriture sur disque (cache réhydraté) : ce n'est
-        # pas la valeur du DM, on retombe sur la lecture locale.
-        if key in local_config.SECRET_DM_KEYS and config_value == "":
-            config_value = None
-        if key == "telemetryKey" and not config_value:
-            config_value = credentials.recall(credentials.DM_TELEMETRY_KEY) or None
-        if config_value is not None:
-            return config_value
-
-        return self._get_config_from_file(key, default)
+    def _config_sources(self):
+        """Couches que lit config_store.value, lues seulement quand une règle en a besoin."""
+        return config_store.Sources(
+            dm_answer=lambda: self.config_cache,
+            dm_fresh=lambda: bool(self.config_loaded_at),
+            keeps_user_key_back=lambda: self.config_keeps_user_key_back,
+            local=self._get_config_from_file,
+            user_settings=lambda: self._local_config().settings(),
+            known_models=lambda endpoint: self.runtime.model_lists.known(endpoint),
+            expired=self._token_expired_at,
+        )
 
     def set_config(self, key, value):
         if key in credentials.STORED_KEYS:
@@ -3649,29 +3575,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         return not self._token_expired_at(
             self._get_config_from_file("relay_key_expires_at", 0), skew_seconds
         )
-
-    def _resolve_llm_token(self, default):
-        """Résout le llmToken en gardant token et expiration SOLIDAIRES.
-
-        Le llmToken est court (TTL DM 3600 s par défaut) alors que le cache de
-        config vit 300 s : le servir sans vérifier son expiration produit un 401
-        `invalid_api_key` que rien ne rattrape. Token et `llmTokenExpiresAt`
-        sont donc lus depuis la même source, cache DM d'abord puis disque.
-        """
-        cached = self._get_setting("llm_api_tokens")
-        settings = local_config.select_settings(self.config_cache) or {}
-        if cached and len(str(cached)) >= 6:
-            if not self._token_expired_at(settings.get("llmTokenExpiresAt")):
-                return cached
-        remembered = credentials.recall(credentials.DM_LLM_TOKEN)
-        if remembered:
-            return remembered
-        # Instantané relu sans configuration fraîche, dont le service attend un jeton
-        # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
-        # n'envoyait aucune clé pour son service la laisse partir.
-        if not self.config_loaded_at and self.config_keeps_user_key_back:
-            return default
-        return self._get_config_from_file("llm_api_tokens", default)
 
     def _llm_auth_debug(self):
         """Une ligne sans ambiguïté sur le credential retenu pour l'appel LLM.
