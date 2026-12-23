@@ -81,10 +81,10 @@ class _DialogModel:
         self.dialog.controls[name] = _Control(model)
 
 
-def _click_test(monkeypatch, job, address=None, before=None):
-    """Ouvre Paramètres, saisit `address` à la place de celle affichée, laisse le
-    champ du jeton vide et clique sur « Tester le jeton » ; `before` joue ce qui
-    arrive pendant que la boîte est ouverte."""
+def _click_test(monkeypatch, job, address=None, before=None, key=None):
+    """Ouvre Paramètres, saisit `address` et `key` à la place de ce qui est affiché
+    et clique sur « Tester le jeton » ; `before` joue ce qui arrive pendant que la
+    boîte est ouverte."""
     clicks = []
 
     def script(dialog):
@@ -92,6 +92,8 @@ def _click_test(monkeypatch, job, address=None, before=None):
             before()
         if address:
             dialog.getControl("edit_endpoint").getModel().Text = address
+        if key:
+            dialog.getControl("edit_api_key").getModel().Text = key
         button = dialog.getControl("btn_test_token")
         for listener in button.listeners:
             listener.actionPerformed(SimpleNamespace(Source=button, ActionCommand="test_token"))
@@ -150,6 +152,17 @@ def test_testing_ones_own_service_under_a_dm_uses_the_saved_key(
     _click_test(monkeypatch, job, "https://ia.utilisateur/v1")
     assert "Bearer cle-utilisateur" in _presented(network, "ia.utilisateur")
     assert "Bearer cle-utilisateur" not in _presented(network, "ia-du-dm.example")
+
+
+def test_a_blank_typed_in_the_token_field_does_not_replace_the_saved_key(
+        tmp_path, network, monkeypatch):
+    job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **KEYCLOAK},
+                      llm_api_tokens="cle-utilisateur")
+    _click_test(monkeypatch, job, "https://ia.utilisateur/v1", key=" ")
+    network.settle()
+    network.sent.clear()
+    _click_test(monkeypatch, job, "https://ia.utilisateur/v1")
+    assert _presented(network, "ia.utilisateur") == {None, "Bearer cle-utilisateur"}
 
 
 @pytest.mark.parametrize("served", [KEYCLOAK, {"llm_api_tokens": "cle-du-dm"}],

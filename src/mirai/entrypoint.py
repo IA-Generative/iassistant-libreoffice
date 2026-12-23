@@ -5114,7 +5114,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 endpoint_val = str(field_controls["endpoint"].getModel().Text)
             except Exception:
                 endpoint_val = ""
-            api_key_val = _read_api_key_value()
+            api_key_val = _read_api_key_value().strip()
             effective_api_key = _token_to_present(endpoint_val)
             log_to_file("Token test: start")
             conn_ok, conn_detail = self._endpoint_connectivity_status(endpoint_val)
