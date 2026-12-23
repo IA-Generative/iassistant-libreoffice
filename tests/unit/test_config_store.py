@@ -1,9 +1,11 @@
 """Précédence de la configuration : la valeur que prend une clé selon les couches
-qu'on donne à `config_store` (réponse du DM en mémoire, réglages de
-l'utilisateur, instantané du DM, défauts de l'OXT, coffre et mémoire)."""
+qu'on donne à `config_store` (réponse du DM en mémoire, instantané du DM,
+réglages de l'utilisateur, défauts de l'OXT, coffre et mémoire)."""
 
 import json
 import os
+
+import pytest
 
 from src.mirai import config_store, credentials, local_config
 
@@ -54,11 +56,32 @@ def test_the_answer_of_the_device_management_beats_the_users_setting(tmp_path):
     assert _value("systemPrompt", "", files, answer={"systemPrompt": "dm"}) == "dm"
 
 
-def test_without_an_answer_the_users_setting_beats_the_snapshot(tmp_path):
+def test_without_an_answer_the_snapshot_beats_the_users_setting(tmp_path):
     files = _files(tmp_path, package={"systemPrompt": "oxt"},
                    settings={"systemPrompt": "utilisateur"},
                    snapshot={"systemPrompt": "instantané"})
-    assert _value("systemPrompt", "", files) == "utilisateur"
+    assert _value("systemPrompt", "", files) == "instantané"
+    assert config_store.from_files(files, "systemPrompt") == "instantané"
+
+
+def test_without_the_device_managements_value_the_users_setting_beats_the_package(tmp_path):
+    files = _files(tmp_path, package={"systemPrompt": "oxt"},
+                   settings={"systemPrompt": "utilisateur"},
+                   snapshot={"doc_url": "https://doc.dm"})
+    assert config_store.from_files(files, "systemPrompt") == "utilisateur"
+
+
+@pytest.mark.parametrize("blank", [None, ""])
+def test_a_blank_setting_of_the_user_does_not_hide_the_snapshot(tmp_path, blank):
+    files = _files(tmp_path, settings={"systemPrompt": blank},
+                   snapshot={"systemPrompt": "instantané"})
+    assert config_store.from_files(files, "systemPrompt") == "instantané"
+
+
+@pytest.mark.parametrize("blank", [None, ""])
+def test_a_blank_setting_of_the_user_still_hides_the_package(tmp_path, blank):
+    files = _files(tmp_path, package={"systemPrompt": "oxt"}, settings={"systemPrompt": blank})
+    assert config_store.from_files(files, "systemPrompt", "défaut") == blank
 
 
 def test_without_an_answer_the_snapshot_beats_the_package(tmp_path):
@@ -93,6 +116,18 @@ def test_a_transport_key_comes_from_the_package_never_from_the_users_settings(tm
 def test_without_a_package_the_transport_comes_from_the_users_settings(tmp_path):
     files = _files(tmp_path, settings={"bootstrap_url": "https://dm.dev"})
     assert config_store.from_files(files, "bootstrap_url") == "https://dm.dev"
+
+
+@pytest.mark.parametrize("key, user_value, served", [
+    ("proxy_url", "http://proxy.poste:3128", "http://proxy.dm:3128"),
+    ("ca_bundle_path", "/ca/du/poste.pem", "/ca/du/dm.pem"),
+    ("config_path", "/config/config.json", "/chemin/du/dm.json"),
+    ("enabled", True, False),
+])
+def test_the_answer_never_serves_a_setting_of_the_workstation_or_the_transport(
+        tmp_path, key, user_value, served):
+    files = _files(tmp_path, settings={key: user_value})
+    assert _value(key, None, files, answer={key: served}) == user_value
 
 
 def test_a_setting_of_the_workstation_never_comes_from_the_snapshot(tmp_path):
@@ -144,6 +179,17 @@ def test_the_address_of_the_ai_service_counts_from_six_characters(tmp_path):
                   answer={"llm_base_urls": "x" * 6}) == "x" * 6
     assert _value("llm_base_urls", "", files,
                   answer={"llm_base_urls": "x" * 5}) == "https://ia.utilisateur"
+
+
+@pytest.mark.parametrize("served, read", [("x" * 6, "x" * 6), ("x" * 5 + " ", "x" * 5 + " "),
+                                          ("x" * 5, "https://ia.utilisateur")])
+def test_the_address_of_the_snapshot_counts_from_six_characters_as_in_the_answer(
+        tmp_path, served, read):
+    files = _files(tmp_path, settings={"llm_base_urls": "https://ia.utilisateur"},
+                   snapshot={"llm_base_urls": served})
+    assert config_store.from_files(files, "llm_base_urls") == read
+    assert _value("llm_base_urls", "", files) == read
+    assert _value("llm_base_urls", "", files, answer={"llm_base_urls": served}) == read
 
 
 def test_the_token_of_the_answer_is_sent_until_it_expires(tmp_path):
@@ -214,6 +260,35 @@ def test_a_model_name_from_the_answer_counts_from_six_characters(tmp_path):
                   answer={"llm_default_models": "m" * 6}) == "m" * 6
     assert _value("llm_default_models", "", files,
                   answer={"llm_default_models": "m" * 5}) == "modele-de-l-oxt"
+
+
+@pytest.mark.parametrize("served, read", [("m" * 6, "m" * 6), ("m" * 5, "modele-de-l-oxt"),
+                                          ("m" * 5 + " ", "modele-de-l-oxt")])
+def test_a_model_name_of_the_snapshot_counts_from_six_characters_as_in_the_answer(
+        tmp_path, served, read):
+    files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"},
+                   snapshot={"llm_default_models": served})
+    assert config_store.from_files(files, "llm_default_models") == read
+    assert _value("llm_default_models", "", files) == read
+    assert _value("llm_default_models", "", files, answer={"llm_default_models": served}) == read
+
+
+def test_the_users_model_comes_before_the_snapshots(tmp_path):
+    files = _files(tmp_path, settings={"llm_default_models": "modele-utilisateur"},
+                   snapshot={"llm_default_models": "modele-du-dm"})
+    assert config_store.from_files(files, "llm_default_models") == "modele-utilisateur"
+    assert _value("llm_default_models", "", files) == "modele-utilisateur"
+
+
+@pytest.mark.parametrize("blank", [None, ""])
+def test_a_blank_model_of_the_user_gives_way_to_the_snapshots_but_not_to_the_package(
+        tmp_path, blank):
+    files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"},
+                   settings={"llm_default_models": blank},
+                   snapshot={"llm_default_models": "modele-du-dm"})
+    assert config_store.from_files(files, "llm_default_models") == "modele-du-dm"
+    files.save_dm_snapshot({"config": {}})
+    assert config_store.from_files(files, "llm_default_models", "défaut") == blank
 
 
 def test_the_users_model_is_read_in_the_users_settings_only(tmp_path):

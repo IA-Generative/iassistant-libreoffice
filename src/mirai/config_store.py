@@ -1,16 +1,20 @@
 """Précédence de la configuration : la valeur que prend une clé.
 
 Couches, de la plus forte à la plus faible : la réponse du Device Management
-gardée en mémoire, les réglages de l'utilisateur, le dernier instantané du DM,
-les défauts de l'OXT. Les clés de transport ne viennent que de l'OXT (ou des
-réglages sans OXT), les secrets du poste (credentials.STORED_KEYS) que du coffre
-ou de la mémoire, et un secret du DM jamais de l'instantané. Ce module ne lit
-aucun fichier lui-même : les couches lui sont passées.
+gardée en mémoire, sinon son dernier instantané, puis les réglages de
+l'utilisateur, puis les défauts de l'OXT ; le modèle choisi par l'utilisateur
+passe avant celui du DM. Les clés de transport ne viennent que de l'OXT (ou des
+réglages sans OXT), les réglages du poste (LOCAL_ONLY_KEYS) jamais du DM, les
+secrets du poste (credentials.STORED_KEYS) que du coffre ou de la mémoire, et un
+secret du DM jamais de l'instantané. Ce module ne lit aucun fichier lui-même :
+les couches lui sont passées.
 
-Module sans dépendance UNO, partagé par la coquille et `local_config`.
+Module sans dépendance UNO, partagé par la coquille, `local_config` et l'add-in
+=PROMPT().
 """
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from . import credentials
@@ -57,20 +61,50 @@ def select_settings(config_data):
 
 def from_files(files, key, default=None):
     """Valeur de `key` dans les fichiers de `files` (un LocalConfig) : transport
-    de l'OXT, réglages de l'utilisateur, dernier instantané du DM, défauts de l'OXT."""
+    de l'OXT, dernier instantané du DM, réglages de l'utilisateur, défauts de l'OXT."""
     if key in TRANSPORT_KEYS:
         return files.transport().get(key, default)
     settings = files.settings()
+    if key == "llm_default_models" and str(settings.get(key) or "").strip():
+        return settings[key]
+    value = _from_snapshot(files, key)
+    if value is not None:
+        return value
     if key in settings:
         return settings[key]
-    if key not in LOCAL_ONLY_KEYS and key not in SECRET_DM_KEYS:
-        value = files.dm_settings().get(key)
-        if value not in (None, ""):
-            return value
     package = files.package()
     if key in package:
         return package[key]
     return default
+
+
+def _from_snapshot(files, key):
+    """Valeur de l'instantané pour `key`, ou None : ni réglage du poste, ni secret,
+    ni valeur vide ; l'adresse et le modèle du service d'IA comptent à partir de
+    six caractères, comme dans la réponse en mémoire."""
+    if key in LOCAL_ONLY_KEYS or key in SECRET_DM_KEYS:
+        return None
+    value = files.dm_settings().get(key)
+    if value in (None, ""):
+        return None
+    # Mesurés comme dans `value` : le modèle sans ses espaces, l'adresse telle quelle.
+    measured = str(value).strip() if key == "llm_default_models" else str(value)
+    if key in ("llm_base_urls", "llm_default_models") and len(measured) < 6:
+        return None
+    return value
+
+
+def merged(files):
+    """Chaque clé que portent les fichiers de `files`, à la valeur que lui donne
+    `from_files` : la configuration de l'add-in =PROMPT(). Chaque fichier est lu
+    une seule fois, pour que toutes les clés viennent du même état du disque."""
+    layers = {name: getattr(files, name)()
+              for name in ("transport", "settings", "dm_settings", "package")}
+    read_once = SimpleNamespace(**{name: (lambda layer=layer: layer)
+                                   for name, layer in layers.items()})
+    absent = object()
+    values = {key: from_files(read_once, key, absent) for key in set().union(*layers.values())}
+    return {key: value for key, value in values.items() if value is not absent}
 
 
 def local(files, key, default, scope):
@@ -136,6 +170,8 @@ def value(key, default, sources):
 
 
 def _dm_setting(sources, key):
+    if key in TRANSPORT_KEYS or key in LOCAL_ONLY_KEYS:
+        return None
     config_cache = sources.dm_answer()
     config_data = config_cache if isinstance(config_cache, dict) else None
     if not config_data:

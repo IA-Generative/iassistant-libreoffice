@@ -158,13 +158,13 @@ def test_the_authorization_page_announced_by_the_device_management_is_not_opened
     assert opened.page == AUTHORIZATION
 
 
-def test_the_login_settings_of_the_workstation_beat_those_of_the_device_management(login):
-    callback = _callback()
-    opened = login(_keycloak(keycloak_allowed_redirect_uri=None),
-                   keycloakIssuerUrl="https://sso-local.example", keycloakRealm="local",
-                   keycloakClientId="poste", keycloak_redirect_uri=callback)
-    assert opened.page == "https://sso-local.example/realms/local/protocol/openid-connect/auth"
-    assert (opened.query["client_id"], opened.query["redirect_uri"]) == ("poste", callback)
+def test_the_login_settings_of_the_device_management_beat_those_of_the_workstation(login):
+    served = _keycloak(keycloak_allowed_redirect_uri=None)
+    opened = login(served, keycloakIssuerUrl="https://sso-local.example", keycloakRealm="local",
+                   keycloakClientId="poste", keycloak_redirect_uri=_callback())
+    assert opened.page == AUTHORIZATION
+    assert (opened.query["client_id"], opened.query["redirect_uri"]) == (
+        "bureautique", served["config"]["keycloak_redirect_uri"])
 
 
 def test_the_issuer_and_realm_of_the_workstation_may_use_their_snake_case_names(login):
@@ -532,19 +532,20 @@ def test_the_renewal_names_the_client_under_each_accepted_name(
     ("nested", "client_id"), ("nested", "clientId")])
 def test_the_renewal_prefers_the_client_of_the_device_management(
         tmp_path, network, source, chosen):
-    """À l'inverse de la connexion, où le réglage du poste l'emporte."""
+    """Comme à la connexion, il passe avant le réglage du poste."""
     served, _ = _with_names(source, chosen, (), _keycloak(keycloakClientId=None))
     [sent] = _renewals(tmp_path, network, served, keycloakClientId="poste")
     assert _form(sent)["client_id"] == CHOSEN
 
 
 @pytest.mark.parametrize("chosen", ["clientID", "keycloakClientId"])
-def test_a_client_named_otherwise_in_a_keycloak_dictionary_comes_after_the_workstation(
+def test_a_client_named_otherwise_in_a_keycloak_dictionary_beats_the_workstation(
         tmp_path, network, chosen):
-    """Sous ces noms, le dictionnaire ne le donne qu'à travers l'instantané."""
+    """Sous ces noms, le dictionnaire ne le donne qu'à travers l'instantané, qui
+    passe avant le réglage du poste."""
     served, _ = _with_names("nested", chosen, (), _keycloak(keycloakClientId=None))
     [sent] = _renewals(tmp_path, network, served, keycloakClientId="poste")
-    assert _form(sent)["client_id"] == "poste"
+    assert _form(sent)["client_id"] == CHOSEN
 
 
 @pytest.mark.parametrize("source, chosen, after", _source_cases(
@@ -633,16 +634,15 @@ def test_the_renewal_reads_the_settings_beside_an_empty_root_dictionary(tmp_path
     assert _form(sent)["client_id"] == "bureautique"
 
 
-@pytest.mark.parametrize("from_workstation, renewed_at", [
-    (None, CHOSEN), ("https://sso-local.example/token", "https://sso-local.example/token")])
-def test_a_token_endpoint_under_its_own_name_in_a_keycloak_dictionary_comes_after_the_workstation(
-        tmp_path, network, from_workstation, renewed_at):
-    """Sous ce nom, le dictionnaire ne le donne qu'à travers l'instantané, que le
-    réglage du poste précède ; il l'emporte encore sur le point du realm."""
+@pytest.mark.parametrize("from_workstation", [None, "https://sso-local.example/token"])
+def test_a_token_endpoint_under_its_own_name_in_a_keycloak_dictionary_beats_the_workstation(
+        tmp_path, network, from_workstation):
+    """Sous ce nom, le dictionnaire ne le donne qu'à travers l'instantané, qui passe
+    avant le réglage du poste ; il l'emporte encore sur le point du realm."""
     served = _keycloak()
     served["config"]["keycloak"] = {"keycloakTokenEndpoint": CHOSEN, "clientId": "bureautique"}
     settings = {} if from_workstation is None else {"keycloakTokenEndpoint": from_workstation}
-    assert [sent.url for sent in _renewals(tmp_path, network, served, **settings)] == [renewed_at]
+    assert [sent.url for sent in _renewals(tmp_path, network, served, **settings)] == [CHOSEN]
 
 
 def test_a_userinfo_endpoint_under_its_own_name_in_a_keycloak_dictionary_is_not_used(
@@ -689,18 +689,20 @@ def test_the_login_reads_the_client_of_the_workstation_under_one_name_only(login
 @pytest.mark.parametrize("name", ["keycloak_redirect_uri", "redirect_uri", "redirectUri"])
 def test_an_emptied_return_address_of_the_workstation_falls_back_to_the_config_section(
         login, name):
-    """Le réglage vide du poste masque celui de l'instantané ; la section `config`
-    de la réponse reçue est alors relue, sous chacun de ses noms."""
+    """Le réglage vide du poste ne masque pas l'adresse que la section `config` de
+    la réponse donne, sous chacun de ses noms."""
     callback = _callback()
     changes = {"keycloak_redirect_uri": None, "keycloak_allowed_redirect_uri": None, name: callback}
     opened = login(_keycloak(**changes), keycloak_redirect_uri="")
     assert opened.query["redirect_uri"] == callback
 
 
-def test_an_emptied_return_address_of_the_workstation_ignores_the_other_sections(login):
-    opened = login({"settings": _keycloak()["config"]}, keycloak_redirect_uri="")
-    assert opened.opened == []
-    assert opened.boxes == [_incomplete("msg.kc_redirect_missing")]
+def test_an_emptied_return_address_of_the_workstation_hides_no_section_of_the_answer(login):
+    """Vide sur le poste, l'adresse de retour du Device Management passe, quelle
+    que soit la section qui la porte."""
+    served = _keycloak()
+    opened = login({"settings": served["config"]}, keycloak_redirect_uri="")
+    assert opened.query["redirect_uri"] == served["config"]["keycloak_redirect_uri"]
 
 
 def test_a_blank_name_hides_the_names_after_it(tmp_path, network):

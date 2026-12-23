@@ -447,6 +447,62 @@ def test_load_config_reads_settings_and_dm_snapshot(tmp_path):
     assert config["llm_base_urls"] == "https://dm/llm/v1"
 
 
+def _package(tmp_path, monkeypatch, **values):
+    """Les réglages embarqués dans l'OXT, tels que l'add-in les trouve."""
+    from src.mirai import local_config
+    path = tmp_path / "oxt" / local_config.PACKAGE_CONFIG_FILE
+    path.parent.mkdir()
+    path.write_text(json.dumps(values), encoding="utf-8")
+    monkeypatch.setattr(local_config, "package_config_candidates", lambda module_dir: [str(path)])
+    return [str(path)]
+
+
+def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch):
+    """La valeur du DM, puis le réglage de l'utilisateur, même vide ; le modèle
+    choisi par l'utilisateur d'abord ; le proxy du poste, jamais celui du DM."""
+    from src.mirai import local_config
+    package = _package(tmp_path, monkeypatch, llm_base_urls="https://ia.oxt/v1",
+                       authHeaderName="X-Oxt", api_type="du-paquet")
+    cfg = local_config.LocalConfig(str(tmp_path), package)
+    cfg.update({"llm_base_urls": "https://ia.utilisateur/v1", "llm_default_models": "modele-choisi",
+                "authHeaderPrefix": "", "authHeaderName": "", "systemPrompt": "du poste",
+                "proxy_url": "http://proxy.poste:3128"})
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://dm/llm/v1",
+                                     "llm_default_models": "modele-du-dm",
+                                     "authHeaderPrefix": "Token", "systemPrompt": "",
+                                     "proxy_url": "http://proxy.dm:3128"}})
+    config = load_config(_make_ctx(str(tmp_path)))
+    assert (config["llm_base_urls"], config["llm_default_models"], config["authHeaderPrefix"],
+            config["authHeaderName"], config["systemPrompt"], config["proxy_url"]) == (
+        "https://dm/llm/v1", "modele-choisi", "Token", "", "du poste", "http://proxy.poste:3128")
+    assert config == {key: cfg.get(key) for key in config}
+    assert config["api_type"] == "du-paquet"
+
+
+def test_load_config_falls_back_to_the_user_then_to_the_defaults_of_the_oxt(
+        tmp_path, monkeypatch):
+    """Sans valeur du DM, le réglage de l'utilisateur, même vide, passe avant le
+    défaut de l'OXT."""
+    from src.mirai import local_config
+    _package(tmp_path, monkeypatch, llm_base_urls="https://ia.oxt/v1", systemPrompt="oxt",
+             authHeaderName="X-Oxt")
+    local_config.LocalConfig(str(tmp_path), []).update({"systemPrompt": "",
+                                                        "authHeaderName": "X-Poste"})
+    config = load_config(_make_ctx(str(tmp_path)))
+    assert (config["llm_base_urls"], config["systemPrompt"], config["authHeaderName"]) == (
+        "https://ia.oxt/v1", "", "X-Poste")
+
+
+def test_load_config_takes_no_setting_of_the_workstation_nor_secret_from_the_snapshot(tmp_path):
+    from src.mirai import local_config
+    local_config.LocalConfig(str(tmp_path), []).save_dm_snapshot({"config": {
+        "proxy_allow_insecure_ssl": True, "ca_bundle_path": "/ca/du/dm.pem",
+        "llmToken": "jeton", "config_path": "/chemin/du/dm.json"}})
+    config = load_config(_make_ctx(str(tmp_path)))
+    assert not {"proxy_allow_insecure_ssl", "ca_bundle_path", "llmToken", "config_path"} & set(config)
+    assert build_ssl_context(config).verify_mode == ssl.CERT_REQUIRED
+
+
 def test_prompt_uses_the_remembered_dm_token(tmp_path):
     from src.mirai import credentials
     credentials.remember(credentials.DM_LLM_TOKEN, "dm-token-123")
@@ -561,6 +617,41 @@ def test_prompt_prefers_the_session_copy_of_a_key_refused_by_the_store(tmp_path)
     with patch("src.mirai.calc_prompt_function.call_llm", side_effect=_fake_call):
         assert fn.prompt("bonjour") == "ok"
     assert seen["llm_api_tokens"] == "nouvelle"
+
+
+def test_prompt_sends_no_key_of_the_user_to_a_service_waiting_for_the_dm_token(tmp_path):
+    """Sans le jeton du Device Management, la clé enregistrée sur le poste ne part
+    pas vers le service d'IA que l'instantané annonce, comme pour la coquille."""
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True, "llm_base_urls": "https://ia.utilisateur/v1"})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://dm/llm/v1", "llmToken": "jeton"}})
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    with patch("src.mirai.calc_prompt_function.call_llm") as call:
+        assert fn.prompt("bonjour").startswith("#PROMPT_ERROR:")
+    call.assert_not_called()
+
+
+def test_prompt_sends_the_remembered_dm_token_to_a_service_waiting_for_it(tmp_path):
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://dm/llm/v1", "llmToken": "jeton"}})
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    seen = {}
+
+    def _fake_call(**kwargs):
+        seen.update(kwargs["config"])
+        return "ok"
+
+    with patch("src.mirai.calc_prompt_function.call_llm", side_effect=_fake_call):
+        assert fn.prompt("bonjour") == "ok"
+    assert (seen["llm_base_urls"], seen["llm_api_tokens"]) == ("https://dm/llm/v1", "jeton-du-dm")
 
 
 def _served_flags(tmp_path, features):
