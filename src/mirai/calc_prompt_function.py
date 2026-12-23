@@ -433,10 +433,10 @@ class PromptFunction(unohelper.Base):
 
 
 def _user_key(user_config, config) -> str:
-    """Clé enregistrée sur le poste pour le service d'IA, ou "" quand l'instantané
-    annonce un service qui attend un jeton du DM : la coquille ne l'y envoie pas
-    non plus (config_store._llm_token)."""
-    if local_config.keeps_user_key_back(user_config.snapshot()):
+    """Clé que l'utilisateur a enregistrée pour son service d'IA, ou "" quand
+    l'instantané annonce celui du DM : la coquille ne l'y envoie pas non plus
+    (config_store._llm_token)."""
+    if config_store.snapshot_address(user_config) is not None:
         return ""
     return (credentials.recall("llm_api_tokens")
             or credentials.get_secret("llm_api_tokens", user_config.transport_scope())
