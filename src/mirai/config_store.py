@@ -95,16 +95,20 @@ def _from_snapshot(files, key):
     return value
 
 
+def read_once(files):
+    """`files` tel que lu maintenant : chaque fichier est lu une seule fois, pour
+    que toutes les réponses viennent du même état du disque."""
+    return SimpleNamespace(**{name: (lambda layer=getattr(files, name)(): layer)
+                              for name in ("transport", "settings", "dm_settings", "package")})
+
+
 def merged(files):
     """Chaque clé que portent les fichiers de `files`, à la valeur que lui donne
-    `from_files` : la configuration de l'add-in =PROMPT(). Chaque fichier est lu
-    une seule fois, pour que toutes les clés viennent du même état du disque."""
-    layers = {name: getattr(files, name)()
-              for name in ("transport", "settings", "dm_settings", "package")}
-    read_once = SimpleNamespace(**{name: (lambda layer=layer: layer)
-                                   for name, layer in layers.items()})
+    `from_files` : la configuration de l'add-in =PROMPT()."""
+    files = read_once(files)
+    keys = set().union(files.transport(), files.settings(), files.dm_settings(), files.package())
     absent = object()
-    values = {key: from_files(read_once, key, absent) for key in set().union(*layers.values())}
+    values = {key: from_files(files, key, absent) for key in keys}
     return {key: value for key, value in values.items() if value is not absent}
 
 

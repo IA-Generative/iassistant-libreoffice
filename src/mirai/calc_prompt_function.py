@@ -127,17 +127,8 @@ def _user_config_path(ctx) -> str:
     return path
 
 
-def load_config(ctx) -> dict:
-    """
-    Load the config from the extension folder, each key at the value config_store
-    gives it (DM snapshot, user settings, embedded defaults).
-
-    Args:
-        ctx: UNO component context (com.sun.star.uno.XComponentContext).
-
-    Returns:
-        Merged flat config dict.  Always returns a dict (never raises).
-    """
+def _config_files(ctx):
+    """The config files of the extension folder, each one read once."""
     user_config_path = _user_config_path(ctx)
     cfg = local_config.LocalConfig(
         user_config_path, local_config.package_config_candidates(os.path.dirname(__file__)))
@@ -147,7 +138,22 @@ def load_config(ctx) -> dict:
             cfg.migrate_legacy(local_config.legacy_home_dir())
         except Exception as exc:
             _log(f"Local storage preparation failed: {exc}")
-    return config_store.merged(cfg)
+    return config_store.read_once(cfg)
+
+
+def load_config(ctx, files=None) -> dict:
+    """
+    Load the config from the extension folder, each key at the value config_store
+    gives it (DM snapshot, user settings, embedded defaults).
+
+    Args:
+        ctx: UNO component context (com.sun.star.uno.XComponentContext).
+        files: the config files when the caller has already read them.
+
+    Returns:
+        Merged flat config dict.  Always returns a dict (never raises).
+    """
+    return config_store.merged(files or _config_files(ctx))
 
 
 # HTTP helper
@@ -310,9 +316,9 @@ class PromptFunction(unohelper.Base):
             try:
                 # L'adresse gardée d'une cellule à l'autre peut survivre à
                 # l'instantané qui l'annonçait : on retient d'où elle vient.
-                files = local_config.LocalConfig(_user_config_path(self._ctx), [])
+                files = _config_files(self._ctx)
                 self._config_names_dm_service = config_store.snapshot_address(files) is not None
-                self._config = load_config(self._ctx)
+                self._config = load_config(self._ctx, files)
             except Exception as exc:
                 _log(f"Config load failed: {exc}")
                 self._config = {}
