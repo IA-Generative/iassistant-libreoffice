@@ -2829,9 +2829,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     self.send_response(400)
                     self.end_headers()
                     return
-                code = params.get("code", [None])[0]
-                error = params.get("error", [None])[0]
-                log_to_file(f"PKCE callback parsed: code={'set' if code else 'none'} error={error or 'none'}")
+                code, error = sso_session.read_callback(params, log_to_file)
                 result["code"] = code
                 result["error"] = error
                 if code or error:

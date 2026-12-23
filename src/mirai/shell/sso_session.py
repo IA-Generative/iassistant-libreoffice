@@ -42,6 +42,16 @@ def sign_in(ask, log):
     return answer
 
 
+def read_callback(params, log):
+    """Code d'autorisation et motif de refus que rapporte le navigateur, dont un
+    seul est présent. Le journal garde le motif et sa description, jamais le code."""
+    code, error, description = (params.get(name, [None])[0]
+                                for name in ("code", "error", "error_description"))
+    log(f"PKCE callback parsed: code={'set' if code else 'none'} error={error or 'none'}"
+        f"{f' ({description!r})' if description else ''}")
+    return code, error
+
+
 def refusal(error):
     """Motif d'un refus HTTP de Keycloak (`error`, `error_description`), {} quand la
     réponse n'en donne pas. Ces deux champs nomment la cause, jamais un jeton."""

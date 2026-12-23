@@ -347,7 +347,7 @@ class TestFullEnrollmentFlow(unittest.TestCase):
     def _client_without_long_session(self, url):
         """Keycloak refuse la portée avant même d'afficher sa page de connexion."""
         if "offline_access" in url:
-            _send_callback(url, error="invalid_scope")
+            _send_callback(url, error="invalid_scope", error_description="Invalid scopes: openid")
         else:
             _send_callback(url)
 
@@ -360,6 +360,7 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         shown.assert_not_called()
         self.assertTrue(any("long session refused (invalid_scope)" in line
                             for line in logs.output))
+        self.assertTrue(any("Invalid scopes: openid" in line for line in logs.output))
 
     def test_02m_a_user_refused_the_long_session_signs_in_with_a_short_one(self):
         """L'utilisateur n'a pas le rôle `offline_access` : Keycloak ne le dit qu'à
@@ -412,10 +413,13 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         self._assert_sign_in_failure_shown(shown, "invalid_scope")
 
     def test_02q_another_refusal_does_not_ask_twice(self):
-        pages, shown = self._sign_in_pages(
-            lambda url: _send_callback(url, error="access_denied"))
+        with self.assertLogs(level="INFO") as logs:
+            pages, shown = self._sign_in_pages(lambda url: _send_callback(
+                url, error="access_denied", error_description="User denied consent"))
         self.assertEqual(len(pages), 1)
         self._assert_sign_in_failure_shown(shown, "access_denied")
+        self.assertTrue(any("access_denied" in line and "User denied consent" in line
+                            for line in logs.output))
 
     def test_02r_the_log_names_the_type_of_the_refresh_token_never_the_token(self):
         for refresh_token, kind in ((make_jwt({"typ": "Offline"}), "Offline"),
