@@ -13,15 +13,16 @@ OWN_LLM = "https://ia-du-poste.example/v1"
 
 class _Workstation:
     """Un poste dont le DM sert `answer` ; `saved` est la clé que l'utilisateur a
-    enregistrée. Un jeton vide laisse place à la session."""
+    enregistrée et `snapshot` l'adresse de l'instantané. Un jeton vide laisse place
+    à la session."""
 
     def __init__(self, answer, saved="cle-utilisateur"):
-        self.answer, self.saved = answer, saved
+        self.answer, self.saved, self.snapshot = answer, saved, None
 
     def endpoint(self):
         local = {"llm_base_urls": OWN_LLM, "llm_api_tokens": self.saved}
         sources = config_store.Sources(
-            dm_answer=lambda: {"config": self.answer}, snapshot_address=lambda: None,
+            dm_answer=lambda: {"config": self.answer}, snapshot_address=lambda: self.snapshot,
             local=lambda key, default: local.get(key) or default,
             user_settings=dict, known_models=lambda address: [], expired=lambda expires_at: False)
         return SettingsEndpoint(sources, lambda token: token or "session")
@@ -79,3 +80,14 @@ def test_a_service_the_dm_announces_while_settings_is_open_gets_no_saved_key():
     endpoint.shown("")
     workstation.answer = {"llm_base_urls": NEW_DM_LLM}
     assert endpoint.token_for(NEW_DM_LLM) == "session"
+
+
+def test_a_service_the_dm_announces_to_another_action_gets_no_saved_key():
+    """L'action qui reçoit la réponse la range dans l'instantané ; Paramètres
+    garde en mémoire la réponse d'avant."""
+    workstation = _Workstation({"llm_base_urls": DM_LLM})
+    endpoint = workstation.endpoint()
+    assert endpoint.shown("") == DM_LLM
+    workstation.snapshot = NEW_DM_LLM
+    assert [endpoint.token_for(typed) for typed in (DM_LLM, NEW_DM_LLM, OWN_LLM)] == [
+        "session", "session", "cle-utilisateur"]

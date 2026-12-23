@@ -6,8 +6,9 @@ from .. import config_store
 
 
 class SettingsEndpoint:
-    """Le temps d'un dialogue, retient chaque service d'IA que le DM annonce :
-    l'adresse affichée reste la sienne s'il en change ou la retire entre-temps.
+    """Le temps d'un dialogue, retient les services d'IA que le DM annonce à son
+    ouverture et à chaque jeton demandé : l'adresse affichée reste celle du DM s'il
+    en change ou la retire entre-temps.
 
     `or_session` complète un jeton vide par celui de la session."""
 
@@ -33,8 +34,11 @@ class SettingsEndpoint:
 
     def _announced(self):
         address = config_store.announced_address(self._sources)
-        if address:
-            self._dm_hosts.add(_host(address))
+        # Une autre action a pu ranger dans l'instantané une réponse plus récente
+        # que celle que ce dialogue garde en mémoire.
+        for known in (address, self._sources.snapshot_address()):
+            if known:
+                self._dm_hosts.add(_host(known))
         return address
 
 
