@@ -13,6 +13,7 @@ Module sans dépendance UNO, partagé par la coquille, `local_config` et l'add-i
 =PROMPT().
 """
 
+import urllib.parse
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -211,6 +212,24 @@ def _llm_token(sources, default):
     if _answered_address(sources) is not None or sources.snapshot_address() is not None:
         return default
     return sources.local("llm_api_tokens", default)
+
+
+def token_for(address, sources):
+    """Jeton à présenter à `address`, saisie dans Paramètres : la clé de
+    l'utilisateur, sauf sur l'hôte du service d'IA que le DM annonce."""
+    announced = _answered_address(sources) or sources.snapshot_address()
+    if announced and _host(address) != _host(announced):
+        return sources.local("llm_api_tokens", "")
+    return _llm_token(sources, "")
+
+
+def _host(address):
+    """Hôte et port de `address`, sans les ports par défaut ; None si illisible."""
+    try:
+        parts = urllib.parse.urlsplit(str(address).strip())
+        return parts.hostname, None if parts.port in (80, 443) else parts.port
+    except ValueError:
+        return None
 
 
 def _model(sources, default):

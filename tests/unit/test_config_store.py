@@ -234,6 +234,28 @@ def test_the_users_key_is_given_when_the_device_management_announces_no_address(
     assert _value("llm_api_tokens", "aucune", files) == "cle-utilisateur"
 
 
+@pytest.mark.parametrize("typed, token", [
+    ("https://ia-du-poste.example/v1", "cle-utilisateur"),
+    ("https://ia-du-dm.example:8443/v1", "cle-utilisateur"),
+    ("https://ia-du-dm.example/v1", "jeton-en-memoire"),
+    ("http://IA-DU-DM.example:80/autre/chemin/", "jeton-en-memoire"),
+], ids=["other-host", "other-port", "same-address", "same-host-written-otherwise"])
+@pytest.mark.parametrize("layer", ["answer", "snapshot"])
+def test_a_typed_address_gets_the_token_of_the_service_it_names(tmp_path, layer, typed, token):
+    announced = {"llm_base_urls": "https://ia-du-dm.example/v1"}
+    files = _files(tmp_path, snapshot=announced if layer == "snapshot" else None)
+    credentials.set_secret("llm_api_tokens", "cle-utilisateur", files.transport_scope())
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-en-memoire")
+    sources = _sources(files, answer=announced if layer == "answer" else None)
+    assert config_store.token_for(typed, sources) == token
+
+
+@pytest.mark.parametrize("typed", ["", "ia.fr", "https://[", "https://ia.fr:port/v1"])
+def test_an_unusable_typed_address_does_not_fail(tmp_path, typed):
+    files = _files(tmp_path, snapshot={"llm_base_urls": "https://ia-du-dm.example/v1"})
+    assert config_store.token_for(typed, _sources(files)) == ""
+
+
 def test_a_remembered_token_goes_out_even_when_the_snapshot_keeps_the_users_key_back(
         tmp_path):
     files = _files(tmp_path, snapshot={"llm_base_urls": "https://ia-du-dm.example/v1"})

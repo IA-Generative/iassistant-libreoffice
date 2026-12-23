@@ -5088,6 +5088,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception:
                 return ""
 
+        def _token_to_present(endpoint_val):
+            return _read_api_key_value() or config_store.token_for(endpoint_val, self._config_sources())
+
         def _update_api_status_label(endpoint_val, api_key_val, email_value=None):
             anon_ok, auth_ok = self._api_status(endpoint_val, api_key_val)
             label, color = _status_style(anon_ok, auth_ok, email_value)
@@ -5111,7 +5114,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception:
                 endpoint_val = ""
             api_key_val = _read_api_key_value()
-            effective_api_key = self._effective_api_token(api_key_val or request_token)
+            effective_api_key = self._effective_api_token(_token_to_present(endpoint_val))
             log_to_file("Token test: start")
             conn_ok, conn_detail = self._endpoint_connectivity_status(endpoint_val)
             if not conn_ok:
@@ -5246,11 +5249,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                         except Exception as exc:
                             log_to_file(f"Post-login enroll scheduling failed: {str(exc)}")
                     email = self.outer._token_email(access_token, allow_network=False) if access_token else None
-                    _update_api_status_label(
-                        str(self.endpoint_control.getModel().Text) if self.endpoint_control else "",
-                        _read_api_key_value() or request_token,
-                        email_value=email
-                    )
+                    typed = str(self.endpoint_control.getModel().Text) if self.endpoint_control else ""
+                    _update_api_status_label(typed, _token_to_present(typed), email_value=email)
                 elif command == "test_token":
                     _test_token_and_refresh()
 
