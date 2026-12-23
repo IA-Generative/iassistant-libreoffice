@@ -71,3 +71,11 @@ def test_an_address_shown_for_the_dm_stays_its_own_once_it_has_changed(next_answ
     shown = endpoint.shown("")
     workstation.answer = next_answer
     assert endpoint.token_for(shown) == "session"
+
+
+def test_a_service_the_dm_announces_while_settings_is_open_gets_no_saved_key():
+    workstation = _Workstation({"llm_base_urls": DM_LLM})
+    endpoint = workstation.endpoint()
+    endpoint.shown("")
+    workstation.answer = {"llm_base_urls": NEW_DM_LLM}
+    assert endpoint.token_for(NEW_DM_LLM) == "session"
