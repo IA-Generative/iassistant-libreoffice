@@ -8,6 +8,8 @@ import unittest
 import urllib.error
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 # ── Install UNO stubs FIRST so the module can be imported outside LibreOffice ──
 from tests.stubs.helpers import base_config, http_response
 from tests.stubs.uno_stubs import install
@@ -617,6 +619,93 @@ def test_prompt_prefers_the_session_copy_of_a_key_refused_by_the_store(tmp_path)
     with patch("src.mirai.calc_prompt_function.call_llm", side_effect=_fake_call):
         assert fn.prompt("bonjour") == "ok"
     assert seen["llm_api_tokens"] == "nouvelle"
+
+
+@pytest.mark.parametrize("served", [
+    {"llmToken": ""},
+    {"llm_api_tokens": ""},
+    {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai"},
+], ids=["proxy-without-a-token", "direct-without-a-token", "keycloak"])
+def test_prompt_sends_no_key_of_the_user_to_the_service_the_dm_announces(tmp_path, served):
+    """La cellule dit qu'il manque un jeton, même quand le Device Management n'en
+    nomme aucun pour son service."""
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True, "llm_base_urls": "https://ia.utilisateur/v1"})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://ia-du-dm/v1", **served}})
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    with patch("src.mirai.calc_prompt_function.call_llm") as call:
+        assert fn.prompt("bonjour").startswith("#PROMPT_ERROR: jeton LLM indisponible")
+    call.assert_not_called()
+
+
+@pytest.mark.parametrize("withdrawn", [
+    {"llmToken": "", "llm_base_urls": ""}, {"llmToken": ""}, {"llm_api_tokens": ""}],
+    ids=["emptied", "proxy-gone", "direct-gone"])
+def test_a_service_the_dm_withdraws_gets_no_key_of_the_user_from_the_next_cells(
+        tmp_path, withdrawn):
+    """Une cellule a appelé le service du Device Management, qui ne l'annonce plus :
+    la suivante signale le jeton manquant, puis les autres vont au service de
+    l'utilisateur avec sa clé."""
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True, "llm_base_urls": "https://ia.utilisateur/v1"})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://ia-du-dm/v1", "llmToken": "x"}})
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    with patch("src.mirai.calc_prompt_function.call_llm", return_value="ok") as call:
+        assert fn.prompt("bonjour") == "ok"
+        cfg.save_dm_snapshot({"config": withdrawn})
+        credentials.remember_dm_tokens(withdrawn)
+        assert fn.prompt("bonjour").startswith("#PROMPT_ERROR: jeton LLM indisponible")
+        assert fn.prompt("bonjour") == "ok"
+    sent = [(made.kwargs["config"]["llm_base_urls"], made.kwargs["config"]["llm_api_tokens"])
+            for made in call.call_args_list]
+    assert sent == [("https://ia-du-dm/v1", "jeton-du-dm"),
+                    ("https://ia.utilisateur/v1", "cle-du-poste")]
+
+
+def test_a_service_the_dm_announces_replaces_the_one_of_the_user_in_the_next_cells(tmp_path):
+    """Sans jeton pour ce service, la cellule suivante signale qu'il manque ; dès
+    que le Device Management en donne un, elle l'appelle avec."""
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True, "llm_base_urls": "https://ia.utilisateur/v1"})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    with patch("src.mirai.calc_prompt_function.call_llm", return_value="ok") as call:
+        assert fn.prompt("bonjour") == "ok"
+        cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://ia-du-dm/v1"}})
+        assert fn.prompt("bonjour").startswith("#PROMPT_ERROR: jeton LLM indisponible")
+        credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+        assert fn.prompt("bonjour") == "ok"
+    sent = [(made.kwargs["config"]["llm_base_urls"], made.kwargs["config"]["llm_api_tokens"])
+            for made in call.call_args_list]
+    assert sent == [("https://ia.utilisateur/v1", "cle-du-poste"),
+                    ("https://ia-du-dm/v1", "jeton-du-dm")]
+
+
+@pytest.mark.parametrize("announced", [{}, {"llm_base_urls": ""}, {"llm_base_urls": "ia.fr"}],
+                         ids=["none", "empty", "under-six-characters"])
+def test_prompt_sends_the_key_of_the_user_to_their_own_service(tmp_path, announced):
+    """Le Device Management n'annonce pas de service d'IA, même s'il nomme un jeton."""
+    from src.mirai import credentials, local_config
+    credentials.forget_all()
+    cfg = local_config.LocalConfig(str(tmp_path), [])
+    cfg.update({"enabled": True, "llm_base_urls": "https://ia.utilisateur/v1"})
+    credentials.set_secret("llm_api_tokens", "cle-du-poste", cfg.transport_scope())
+    cfg.save_dm_snapshot({"config": {"llmToken": "", "api_type": "chat", **announced}})
+    fn = PromptFunction(_make_ctx(str(tmp_path)))
+    with patch("src.mirai.calc_prompt_function.call_llm", return_value="ok") as call:
+        assert fn.prompt("bonjour") == "ok"
+    config = call.call_args.kwargs["config"]
+    assert (config["llm_base_urls"], config["llm_api_tokens"]) == (
+        "https://ia.utilisateur/v1", "cle-du-poste")
 
 
 def test_prompt_sends_no_key_of_the_user_to_a_service_waiting_for_the_dm_token(tmp_path):

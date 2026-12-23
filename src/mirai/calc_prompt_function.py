@@ -127,17 +127,8 @@ def _user_config_path(ctx) -> str:
     return path
 
 
-def load_config(ctx) -> dict:
-    """
-    Load the config from the extension folder, each key at the value config_store
-    gives it (DM snapshot, user settings, embedded defaults).
-
-    Args:
-        ctx: UNO component context (com.sun.star.uno.XComponentContext).
-
-    Returns:
-        Merged flat config dict.  Always returns a dict (never raises).
-    """
+def _config_files(ctx):
+    """The config files of the extension folder, each one read once."""
     user_config_path = _user_config_path(ctx)
     cfg = local_config.LocalConfig(
         user_config_path, local_config.package_config_candidates(os.path.dirname(__file__)))
@@ -147,7 +138,22 @@ def load_config(ctx) -> dict:
             cfg.migrate_legacy(local_config.legacy_home_dir())
         except Exception as exc:
             _log(f"Local storage preparation failed: {exc}")
-    return config_store.merged(cfg)
+    return config_store.read_once(cfg)
+
+
+def load_config(ctx, files=None) -> dict:
+    """
+    Load the config from the extension folder, each key at the value config_store
+    gives it (DM snapshot, user settings, embedded defaults).
+
+    Args:
+        ctx: UNO component context (com.sun.star.uno.XComponentContext).
+        files: the config files when the caller has already read them.
+
+    Returns:
+        Merged flat config dict.  Always returns a dict (never raises).
+    """
+    return config_store.merged(files or _config_files(ctx))
 
 
 # HTTP helper
@@ -300,6 +306,7 @@ class PromptFunction(unohelper.Base):
     def __init__(self, ctx):
         self._ctx = ctx
         self._config: dict | None = None
+        self._config_names_dm_service = False
         self._ssl_ctx: ssl.SSLContext | None = None
 
     # Lazy initialisation helpers
@@ -307,7 +314,11 @@ class PromptFunction(unohelper.Base):
     def _get_config(self) -> dict:
         if self._config is None:
             try:
-                self._config = load_config(self._ctx)
+                # L'adresse gardée d'une cellule à l'autre peut survivre à
+                # l'instantané qui l'annonçait : on retient d'où elle vient.
+                files = _config_files(self._ctx)
+                self._config_names_dm_service = config_store.snapshot_address(files) is not None
+                self._config = load_config(self._ctx, files)
             except Exception as exc:
                 _log(f"Config load failed: {exc}")
                 self._config = {}
@@ -410,7 +421,9 @@ class PromptFunction(unohelper.Base):
             self._config = None
             return ("#PROMPT_ERROR: configuration LLM indisponible — ouvrez l'assistant "
                     "MIrAI puis recalculez la feuille")
-        token = credentials.recall(credentials.DM_LLM_TOKEN) or _user_key(user_config, config)
+        token = credentials.recall(credentials.DM_LLM_TOKEN)
+        if not token and not self._config_names_dm_service:
+            token = _user_key(user_config, config)
         if not token and local_config.truthy(config.get("enabled")):
             self._config = None
             return ("#PROMPT_ERROR: jeton LLM indisponible — ouvrez l'assistant MIrAI "
@@ -433,10 +446,10 @@ class PromptFunction(unohelper.Base):
 
 
 def _user_key(user_config, config) -> str:
-    """Clé enregistrée sur le poste pour le service d'IA, ou "" quand l'instantané
-    annonce un service qui attend un jeton du DM : la coquille ne l'y envoie pas
-    non plus (config_store._llm_token)."""
-    if local_config.keeps_user_key_back(user_config.snapshot()):
+    """Clé que l'utilisateur a enregistrée pour son service d'IA, ou "" quand
+    l'instantané annonce celui du DM : la coquille ne l'y envoie pas non plus
+    (config_store._llm_token)."""
+    if config_store.snapshot_address(user_config) is not None:
         return ""
     return (credentials.recall("llm_api_tokens")
             or credentials.get_secret("llm_api_tokens", user_config.transport_scope())
