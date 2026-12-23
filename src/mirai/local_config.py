@@ -35,18 +35,6 @@ def redact_dm_config(config_data):
     return config_data
 
 
-def keeps_user_key_back(snapshot):
-    """Vrai si le service d'IA que l'instantané annonce attend un jeton du DM : son
-    proxy (clé llmToken, même vide) ou un jeton que le DM avait envoyé. Sans cette
-    mention (instantané d'une version antérieure), vrai dès qu'il nomme un jeton."""
-    settings = select_settings(snapshot.get("config_data")) or {}
-    if "llmToken" in settings:
-        return True
-    if "llm_token_withheld" in snapshot:
-        return bool(snapshot["llm_token_withheld"])
-    return any(key in settings for key in LLM_TOKEN_KEYS)
-
-
 _frozen = False
 
 
@@ -257,9 +245,7 @@ class LocalConfig:
                 section = redacted.setdefault("config", {})
             section.update({key: value for key, value in extra_settings.items()
                             if key not in SECRET_DM_KEYS and value not in (None, "")})
-        settings = select_settings(config_data) or {}
-        snapshot = {"ts": time.time(), "config_data": redacted,
-                    "llm_token_withheld": any(settings.get(key) for key in LLM_TOKEN_KEYS)}
+        snapshot = {"ts": time.time(), "config_data": redacted}
         if features is None:
             features = self.snapshot().get("features")
         if isinstance(features, dict):
