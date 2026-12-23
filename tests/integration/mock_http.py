@@ -45,7 +45,8 @@ class MockHttpRouter:
         self.calls = []
         self._routes = []
 
-    def add(self, method, url_contains, body=None, status=200, headers=None, once=False):
+    def add(self, method, url_contains, body=None, status=200, headers=None, once=False,
+            error=None):
         """Register a handler.
 
         Args:
@@ -55,6 +56,7 @@ class MockHttpRouter:
             status:       HTTP status code
             headers:      dict of response headers
             once:         serve this answer to the first call only
+            error:        exception raised instead of an answer (network failure)
         """
         if isinstance(body, dict):
             raw = json.dumps(body).encode()
@@ -71,6 +73,7 @@ class MockHttpRouter:
             "raw": raw,
             "headers": headers or {},
             "once": once,
+            "error": error,
         })
 
     # Same signature as MainJob._urlopen (whose use_proxy defaults to True).
@@ -96,6 +99,8 @@ class MockHttpRouter:
                 continue
             if route["once"]:
                 self._routes.remove(route)
+            if route["error"]:
+                raise route["error"]
             if route["status"] >= 400:
                 raise urllib.error.HTTPError(url, route["status"], "mock error", {},
                                              io.BytesIO(route["raw"]))
