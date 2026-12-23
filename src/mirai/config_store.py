@@ -13,7 +13,6 @@ Module sans dépendance UNO, partagé par la coquille, `local_config` et l'add-i
 =PROMPT().
 """
 
-import urllib.parse
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -194,7 +193,25 @@ def _answered_address(sources):
     return address if address is not None and len(str(address)) >= 6 else None
 
 
+def announced_address(sources):
+    """Adresse du service d'IA que le DM annonce, dans sa réponse en mémoire
+    sinon dans son instantané, ou None."""
+    return _answered_address(sources) or sources.snapshot_address()
+
+
 def _llm_token(sources, default):
+    token = dm_token(sources)
+    if token:
+        return token
+    # L'utilisateur a enregistré sa clé pour son propre service : elle ne part
+    # pas vers celui que le DM annonce, même sous la même adresse, que
+    # Paramètres recopie dans les réglages.
+    if announced_address(sources):
+        return default
+    return sources.local("llm_api_tokens", default)
+
+
+def dm_token(sources):
     """Résout le llmToken en gardant token et expiration SOLIDAIRES.
 
     Le llmToken est court (TTL DM 3600 s par défaut) alors que le cache de
@@ -207,33 +224,7 @@ def _llm_token(sources, default):
     if cached and len(str(cached)) >= 6:
         if not sources.expired(settings.get("llmTokenExpiresAt")):
             return cached
-    remembered = credentials.recall(credentials.DM_LLM_TOKEN)
-    if remembered:
-        return remembered
-    # L'utilisateur a enregistré sa clé pour son propre service : elle ne part
-    # pas vers celui que le DM annonce, même sous la même adresse, que
-    # Paramètres recopie dans les réglages.
-    if _answered_address(sources) is not None or sources.snapshot_address() is not None:
-        return default
-    return sources.local("llm_api_tokens", default)
-
-
-def token_for(address, sources):
-    """Jeton à présenter à `address`, saisie dans Paramètres : la clé de
-    l'utilisateur, sauf sur l'hôte du service d'IA que le DM annonce."""
-    announced = _answered_address(sources) or sources.snapshot_address()
-    if announced and _host(address) != _host(announced):
-        return sources.local("llm_api_tokens", "")
-    return _llm_token(sources, "")
-
-
-def _host(address):
-    """Hôte et port de `address`, sans les ports par défaut ; None si illisible."""
-    try:
-        parts = urllib.parse.urlsplit(str(address).strip())
-        return parts.hostname, None if parts.port in (80, 443) else parts.port
-    except ValueError:
-        return None
+    return credentials.recall(credentials.DM_LLM_TOKEN)
 
 
 def _model(sources, default):

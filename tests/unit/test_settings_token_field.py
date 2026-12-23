@@ -9,7 +9,8 @@ import pytest
 
 from src.mirai import entrypoint
 from src.mirai.core.shell_facade import MainJobShell
-from tests.stubs.uno_stubs import install, make_job, seed_user_config
+from tests.stubs.fake_network import HeldAnswer
+from tests.stubs.uno_stubs import install, make_job, make_jwt, seed_user_config
 
 install()
 
@@ -80,14 +81,21 @@ class _DialogModel:
         self.dialog.controls[name] = _Control(model)
 
 
-def _click_test(monkeypatch, job, address):
-    """Ouvre Paramètres, saisit `address`, laisse le champ du jeton vide et clique
-    sur « Tester le jeton »."""
+def _click_test(monkeypatch, job, address=None, before=None):
+    """Ouvre Paramètres, saisit `address` à la place de celle affichée, laisse le
+    champ du jeton vide et clique sur « Tester le jeton » ; `before` joue ce qui
+    arrive pendant que la boîte est ouverte."""
+    clicks = []
+
     def script(dialog):
-        dialog.getControl("edit_endpoint").getModel().Text = address
+        if before:
+            before()
+        if address:
+            dialog.getControl("edit_endpoint").getModel().Text = address
         button = dialog.getControl("btn_test_token")
         for listener in button.listeners:
             listener.actionPerformed(SimpleNamespace(Source=button, ActionCommand="test_token"))
+            clicks.append(button)
 
     made = {"com.sun.star.awt.UnoControlDialog": lambda: _Dialog(script),
             "com.sun.star.awt.UnoControlDialogModel": _DialogModel}
@@ -99,30 +107,84 @@ def _click_test(monkeypatch, job, address):
         monkeypatch.setitem(sys.modules, "com.sun.star." + name, MagicMock())
     monkeypatch.setattr(entrypoint, "pump_events", lambda *args: None)
     monkeypatch.setattr(entrypoint.time, "sleep", lambda seconds: None)
-    job.settings_box()
+    job.trigger("settings")
+    # L'action retient ses erreurs : sans clic, le test ne montrerait rien.
+    assert len(clicks) == 1
 
 
-@pytest.mark.parametrize("served", [
-    {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai"},
-    {"llmToken": "", "llm_api_tokens": ""}], ids=["keycloak", "proxy"])
-def test_testing_ones_own_service_under_a_dm_uses_the_saved_key(
-        tmp_path, network, monkeypatch, served):
-    """Le champ du jeton reste vide sous un Device Management : la clé enregistrée
-    accompagne l'adresse du service de l'utilisateur, jamais celle du DM."""
-    network.on("GET", "/config/config.json", {
-        "config": {"llm_base_urls": "https://ia-du-dm.example/v1", **served}})
+def _under_a_dm(tmp_path, network, served, then=None, held=None, **settings):
+    """Un poste enrôlé qui vient de recevoir `served` du Device Management ; la
+    réponse suivante, `then`, reste en vol jusqu'à `held.set()`."""
+    network.on("GET", "/config/config.json", {"config": served})
+    if held:
+        network.on("GET", "/config/config.json", {"config": then}, hold=held)
     network.on("GET", "/health", {})
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
     seed_user_config(str(tmp_path), {
         "enabled": True, "bootstrap_urls": ["https://dm.example"], "telemetryEnabled": False,
-        "relay_client_id": "poste-1", "relay_client_key": "cle-1",
-        "relay_dm_base": "https://dm.example", "relay_key_expires_at": 4102444800,
-        "llm_api_tokens": "cle-utilisateur"})
+        "enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
+        "relay_dm_base": "https://dm.example", "relay_key_expires_at": 4102444800, **settings})
     job = make_job(config_dir=str(tmp_path))
     MainJobShell(job).recover_llm_auth()
-    _click_test(monkeypatch, job, "https://ia.utilisateur/v1")
+    return job
+
+
+def _presented(network, host):
+    """Les en-têtes `Authorization` que `host` a reçus."""
     network.settle()
-    presented = {(sent.url.split("/")[2], sent.header("Authorization"))
-                 for sent in network.requests("GET", "/models")}
-    assert ("ia.utilisateur", "Bearer cle-utilisateur") in presented
-    assert ("ia-du-dm.example", "Bearer cle-utilisateur") not in presented
+    return {sent.header("Authorization") for sent in network.sent if sent.url.split("/")[2] == host}
+
+
+DM_LLM = "https://ia-du-dm.example/v1"
+KEYCLOAK = {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai"}
+
+
+@pytest.mark.parametrize("served", [KEYCLOAK, {"llmToken": "", "llm_api_tokens": ""}],
+                         ids=["keycloak", "proxy"])
+def test_testing_ones_own_service_under_a_dm_uses_the_saved_key(
+        tmp_path, network, monkeypatch, served):
+    """Le champ du jeton reste vide sous un Device Management : la clé enregistrée
+    accompagne l'adresse du service de l'utilisateur, jamais celle du DM."""
+    job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **served},
+                      llm_api_tokens="cle-utilisateur")
+    _click_test(monkeypatch, job, "https://ia.utilisateur/v1")
+    assert "Bearer cle-utilisateur" in _presented(network, "ia.utilisateur")
+    assert "Bearer cle-utilisateur" not in _presented(network, "ia-du-dm.example")
+
+
+@pytest.mark.parametrize("served", [KEYCLOAK, {"llm_api_tokens": "cle-du-dm"}],
+                         ids=["keycloak", "direct-with-a-dm-key"])
+def test_testing_another_service_without_a_saved_key_presents_no_token(
+        tmp_path, network, monkeypatch, served):
+    job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **served},
+                      access_token=make_jwt({"exp": 4102444800}))
+    _click_test(monkeypatch, job, "https://ia.autre/v1")
+    assert _presented(network, "ia.autre") == {None}
+
+
+def test_testing_the_service_of_the_dm_presents_the_session(tmp_path, network, monkeypatch):
+    session = make_jwt({"exp": 4102444800})
+    job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **KEYCLOAK},
+                      llm_api_tokens="cle-utilisateur", access_token=session)
+    _click_test(monkeypatch, job, before=network.sent.clear)
+    assert _presented(network, "ia-du-dm.example") == {None, "Bearer " + session}
+
+
+@pytest.mark.parametrize("next_answer", [
+    {"llmToken": "", "llm_base_urls": "https://nouvelle-ia-du-dm.example/v1"}, {"llmToken": ""}],
+    ids=["moved", "withdrawn"])
+def test_the_address_the_dm_changes_while_settings_is_open_gets_no_saved_key(
+        tmp_path, network, monkeypatch, next_answer):
+    held = HeldAnswer()
+    _under_a_dm(tmp_path, network, {"llmToken": "", "llm_base_urls": DM_LLM},
+                then=next_answer, held=held, llm_api_tokens="cle-utilisateur")
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+
+    def the_answer_lands():
+        assert job.get_config("llm_base_urls", "") == DM_LLM
+        held.set()
+        network.settle()
+        assert job.get_config("llm_base_urls", "") != DM_LLM
+
+    _click_test(monkeypatch, job, before=the_answer_lands)
+    assert _presented(network, "ia-du-dm.example") == {None}

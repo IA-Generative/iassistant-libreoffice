@@ -157,6 +157,7 @@ from .i18n import (
 from .shell import config_fetch, dm_bases
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
+from .shell.settings_endpoint import SettingsEndpoint
 from .shell.settings_result import apply_settings_result
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
@@ -4215,7 +4216,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
     def _api_status(self, endpoint, api_key):
         anon_ok, _ = self._endpoint_connectivity_status(endpoint)
 
-        api_key = self._effective_api_token(api_key)
         auth_headers = self._build_auth_headers(api_key)
 
         auth_ok = False
@@ -4695,7 +4695,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
 
         En mode DM le jeton est le llmToken minté par le DM : le champ reste vide,
         sinon l'enregistrer comme clé utilisateur le rendrait persistant. Les
-        requêtes du dialogue utilisent le jeton courant."""
+        requêtes à l'adresse affichée utilisent le jeton courant."""
         token = str(self.get_config("llm_api_tokens", "") or "")
         if self._device_management_enabled():
             return "", token
@@ -4840,7 +4840,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         wait_dialog, wait_label, wait_toolkit = show_wait_dialog()
         try:
             animate_wait(wait_label, wait_toolkit, steps=4, delay=0.15)
-            endpoint_value = str(self.get_config("llm_base_urls","http://127.0.0.1:5000/api"))
+            endpoint = SettingsEndpoint(self._config_sources(), self._effective_api_token)
+            endpoint_value = endpoint.shown("http://127.0.0.1:5000/api")
             api_key_value, request_token = self._settings_token_values()
             log_to_file(f"Settings open: llm_api_tokens length={len(request_token)}")
             current_model = str(self._get_config_from_file("llm_default_models","")).strip()
@@ -4973,7 +4974,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
 
         access_token = str(self._get_config_from_file("access_token", "")).strip()
         email = self._token_email(access_token, allow_network=False) if access_token else None
-        anon_ok, auth_ok = self._api_status(endpoint_value, request_token)
+        anon_ok, auth_ok = self._api_status(endpoint_value, self._effective_api_token(request_token))
 
         def _status_style(anon_ok, auth_ok, email_value):
             if auth_ok:
@@ -5089,7 +5090,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 return ""
 
         def _token_to_present(endpoint_val):
-            return _read_api_key_value() or config_store.token_for(endpoint_val, self._config_sources())
+            return _read_api_key_value().strip() or endpoint.token_for(endpoint_val)
 
         def _update_api_status_label(endpoint_val, api_key_val, email_value=None):
             anon_ok, auth_ok = self._api_status(endpoint_val, api_key_val)
@@ -5114,7 +5115,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception:
                 endpoint_val = ""
             api_key_val = _read_api_key_value()
-            effective_api_key = self._effective_api_token(_token_to_present(endpoint_val))
+            effective_api_key = _token_to_present(endpoint_val)
             log_to_file("Token test: start")
             conn_ok, conn_detail = self._endpoint_connectivity_status(endpoint_val)
             if not conn_ok:
@@ -5369,7 +5370,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 )
                 return
             try:
-                endpoint_val = str(self.get_config("llm_base_urls", ""))
+                endpoint_val = endpoint.shown("")
                 api_key_val = str(self.get_config("llm_api_tokens", ""))
                 model_val = str(self.get_config("llm_default_models", ""))
                 models, model_descriptions_local = self._fetch_models(endpoint_val, api_key_val, include_info=True)
