@@ -504,7 +504,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         self.config_cache = None
         self.config_loaded_at = 0
         self.config_ttl = 300
-        self.config_keeps_user_key_back = False
         self._config_last_failure_at = 0
         self._config_failure_backoff = 30
         # Bootstrap DM base URL that last answered (failover winner across bootstrap_urls)
@@ -1107,7 +1106,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         fresh = 0 <= age < self.config_ttl and not token_lost
         self.config_cache = data
         self.config_loaded_at = ts if fresh else 0
-        self.config_keeps_user_key_back = local_config.keeps_user_key_back(blob)
         log_to_file(f"config cache hydrated from disk (age {int(age)}s, "
                     f"{'fresh' if fresh else 'stale'})")
 
@@ -2166,8 +2164,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         """Couches que lit config_store.value, lues seulement quand une règle en a besoin."""
         return config_store.Sources(
             dm_answer=lambda: self.config_cache,
-            dm_fresh=lambda: bool(self.config_loaded_at),
-            keeps_user_key_back=lambda: self.config_keeps_user_key_back,
+            snapshot_address=lambda: config_store.snapshot_address(self._local_config()),
             local=self._get_config_from_file,
             user_settings=lambda: self._local_config().settings(),
             known_models=lambda endpoint: self.runtime.model_lists.known(endpoint),

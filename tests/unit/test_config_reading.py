@@ -917,6 +917,8 @@ WAITING_FOR_THE_DM_TOKEN = {
     "proxy": {"llmToken": TOKEN},
     "proxy-sans-jeton-emis": {"llmToken": "", "llm_api_tokens": ""},
     "direct-avec-cle-du-dm": {"llm_api_tokens": TOKEN},
+    "reglages-keycloak": {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai",
+                          "keycloakClientId": "bureautique"},
 }
 
 
@@ -950,23 +952,23 @@ def test_without_an_ai_service_from_the_dm_the_key_goes_to_the_service_of_the_us
     assert request.get_header("Authorization") == "Bearer cle-du-poste"
 
 
-def test_the_service_the_dm_has_just_announced_without_a_token_gets_the_key_of_the_user(
+def test_the_service_the_dm_has_just_announced_without_a_token_gets_no_key_of_the_user(
         tmp_path, network):
     """En mode direct, le DM annonce son service d'IA sans jeton : la clé
-    enregistrée sur le poste part vers ce service."""
+    enregistrée sur le poste ne part pas vers ce service."""
     network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
     job = _job(tmp_path, background_refresh=True, llm_api_tokens="cle-du-poste")
     job.trigger("Documentation")
     network.settle()
     request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
     assert request.full_url.startswith(DM_LLM)
-    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+    assert request.get_header("Authorization") is None
 
 
-def test_in_direct_mode_the_key_of_the_user_goes_even_when_the_dm_does_not_answer(
+def test_in_direct_mode_the_key_of_the_user_stays_when_the_dm_does_not_answer(
         tmp_path, network):
     """Le DM annonce son service d'IA sans clé pour lui : quand il ne répond plus,
-    la demande part vers ce service avec la clé du poste."""
+    la demande part vers ce service sans la clé du poste."""
     network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
     network.on("GET", CONFIG, status=503)
     first = _job(tmp_path, background_refresh=True, llm_api_tokens="cle-du-poste")
@@ -979,20 +981,22 @@ def test_in_direct_mode_the_key_of_the_user_goes_even_when_the_dm_does_not_answe
     shell.wait_for_config("run")
     request = shell.build_chat_request([{"role": "user", "content": "bonjour"}])
     assert request.full_url.startswith(DM_LLM)
-    assert request.get_header("Authorization") == "Bearer cle-du-poste"
+    assert request.get_header("Authorization") is None
 
 
 def test_the_configuration_that_lands_decides_the_key_of_the_user(tmp_path, network):
-    """Le DM est passé en mode direct sans clé pour son service : la configuration
-    qui arrive laisse partir la clé du poste, quel que soit l'instantané relu."""
+    """Le DM n'annonce plus de service d'IA : la configuration qui arrive laisse
+    partir la clé du poste vers le sien, quel que soit l'instantané relu."""
     network.on("GET", CONFIG, {"config": {"llmToken": TOKEN, "llm_base_urls": DM_LLM}})
-    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
-    MainJobShell(_job(tmp_path, llm_api_tokens="cle-du-poste")).recover_llm_auth()
+    network.on("GET", CONFIG, {"config": {"llm_api_tokens": ""}})
+    MainJobShell(_job(tmp_path, llm_base_urls=LOCAL_LLM,
+                      llm_api_tokens="cle-du-poste")).recover_llm_auth()
     credentials.forget_all()
     job = make_job(config_dir=str(tmp_path), background_refresh=True)
     job.trigger("Documentation")
     network.settle()
     request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(LOCAL_LLM)
     assert request.get_header("Authorization") == "Bearer cle-du-poste"
 
 

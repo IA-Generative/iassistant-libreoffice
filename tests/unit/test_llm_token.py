@@ -260,21 +260,44 @@ def test_without_a_device_management_no_session_token_is_presented(tmp_path, net
     assert _presented(request) is None
 
 
-def test_in_front_of_the_proxy_an_expired_token_lets_the_key_of_the_user_through(
-        tmp_path, network):
-    network.on("GET", CONFIG, _answer(llmToken="jeton-expire", llmTokenExpiresAt=1))
+@pytest.mark.parametrize("served", [
+    _answer(llmToken="", llm_api_tokens=""),
+    _answer(llmToken="jeton-expire", llmTokenExpiresAt=1),
+    _answer(llm_api_tokens=""),
+    _answer(llm_api_tokens="jeton-du-cache", llmTokenExpiresAt=1),
+], ids=["proxy-without-a-token", "proxy-expired-token", "direct-without-a-token",
+        "direct-expired-token"])
+def test_without_a_valid_token_the_service_of_the_device_management_gets_no_key_of_the_user(
+        tmp_path, network, served):
+    """Un jeton échu ne part pas, et la clé que l'utilisateur a enregistrée pour son
+    propre service ne prend pas sa place."""
+    network.on("GET", CONFIG, served)
     job = _job(tmp_path, llm_api_tokens="cle-utilisateur")
     _warm(job)
-    assert _presented(_build(job)) == "Bearer cle-utilisateur"
+    MainJobShell(job).refresh_models()
+    network.settle()
+    [models] = network.requests("GET", "/models")
+    assert _presented(_build(job)) is None
+    assert models.header("Authorization") is None
 
 
-def test_an_expired_token_of_the_answer_in_cache_lets_the_key_of_the_user_through(
+def test_with_the_login_settings_its_ai_service_gets_the_session_and_not_the_key_of_the_user(
         tmp_path, network):
-    """`llm_api_tokens` servi avec une échéance passée ne part pas, même gardé dans la
-    réponse en cache : la clé de l'utilisateur part à sa place."""
-    network.on("GET", CONFIG, _answer(llm_api_tokens="jeton-du-cache", llmTokenExpiresAt=1))
-    job = _job(tmp_path, llm_api_tokens="cle-utilisateur")
+    """Le Device Management annonce son service d'IA et les réglages Keycloak, sans
+    jeton : ce service attend le jeton de la session."""
+    network.on("GET", CONFIG, dm_response("keycloak"))
+    session = _session()
+    job = _job(tmp_path, llm_api_tokens="cle-utilisateur", access_token=session)
     _warm(job)
+    MainJobShell(job).refresh_models()
+    network.settle()
+    [models] = network.requests("GET", "/models")
+    assert _presented(_build(job)) == "Bearer " + session
+    assert models.header("Authorization") == "Bearer " + session
+
+
+def test_without_a_device_management_the_key_of_the_user_is_presented(tmp_path, network):
+    job = _job(tmp_path, enabled=False, llm_api_tokens="cle-utilisateur", access_token=_session())
     assert _presented(_build(job)) == "Bearer cle-utilisateur"
 
 
@@ -525,14 +548,30 @@ def test_the_request_is_replayed_even_when_no_token_is_recovered(tmp_path, netwo
 
 
 def test_a_key_of_the_user_counts_as_a_recovered_token(tmp_path, network):
-    """Même refusée par l'IA : le poste sans paire ne s'enrôle pas et la requête
-    repart avec elle."""
-    network.on("GET", CONFIG, _answer())
+    """Même refusée par le service d'IA de l'utilisateur, que le Device Management ne
+    remplace pas : le poste sans paire ne s'enrôle pas et la requête repart avec elle."""
+    network.on("GET", CONFIG, _answer(llm_base_urls=""))
     _llm(network, 401)
     job = _job(tmp_path, paired=False, llm_api_tokens="cle-refusee", access_token=_session())
     assert _step(job).error == "http_401"
     assert _chats(network) == ["Bearer cle-refusee"] * 2
     assert network.requests("POST", "/enroll") == []
+
+
+def test_a_key_of_the_user_is_no_recovered_token_for_the_service_of_the_device_management(
+        tmp_path, network):
+    """Son proxy refuse une requête partie sans jeton : le poste sans paire s'enrôle,
+    puis la requête repart avec le jeton que le Device Management lui donne."""
+    unminted = _answer(llmToken="", llm_api_tokens="")
+    for served in (unminted, unminted, dm_response("v2")):
+        network.on("GET", CONFIG, served)
+    network.on("POST", "/enroll", ENROLLED)
+    _llm(network, 401, 200)
+    job = _job(tmp_path, paired=False, background_refresh=True,
+               llm_api_tokens="cle-utilisateur", access_token=_session())
+    MainJobShell(job).wait_for_config("run")
+    assert _step(job).text == "ok"
+    assert _chats(network) == [None, "Bearer jeton-du-dm"]
 
 
 def test_a_refused_token_the_configuration_gives_again_counts_as_recovered(tmp_path, network):

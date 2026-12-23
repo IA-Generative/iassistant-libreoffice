@@ -122,14 +122,13 @@ def local(files, key, default, scope):
 
 
 class Sources(NamedTuple):
-    """Ce que `value` lit, à la demande : la réponse du DM gardée en mémoire et
-    sa fraîcheur, la retenue de la clé de l'utilisateur par l'instantané, la
-    lecture locale (`local`), les réglages de l'utilisateur, les modèles connus
-    pour une adresse et le test d'expiration d'un jeton."""
+    """Ce que `value` lit, à la demande : la réponse du DM gardée en mémoire,
+    l'adresse du service d'IA de son instantané, la lecture locale (`local`), les
+    réglages de l'utilisateur, les modèles connus pour une adresse et le test
+    d'expiration d'un jeton."""
 
     dm_answer: Callable[[], Any]
-    dm_fresh: Callable[[], bool]
-    keeps_user_key_back: Callable[[], bool]
+    snapshot_address: Callable[[], Any]
     local: Callable[[str, Any], Any]
     user_settings: Callable[[], dict]
     known_models: Callable[[str], list]
@@ -144,11 +143,8 @@ def value(key, default, sources):
         default = TELEMETRY_DEFAULTS[key]
 
     if key == "llm_base_urls":
-        config_value = _dm_setting(sources, "llm_base_urls")
-        if config_value is not None:
-            if len(str(config_value)) >= 6:
-                return config_value
-        return sources.local("llm_base_urls", default)
+        address = _answered_address(sources)
+        return sources.local("llm_base_urls", default) if address is None else address
 
     if key == "llm_api_tokens":
         return _llm_token(sources, default)
@@ -182,6 +178,17 @@ def _dm_setting(sources, key):
     return None
 
 
+def snapshot_address(files):
+    """Adresse du service d'IA que l'instantané du DM annonce, ou None."""
+    return _from_snapshot(files, "llm_base_urls")
+
+
+def _answered_address(sources):
+    """Adresse du service d'IA que la réponse en mémoire annonce, ou None."""
+    address = _dm_setting(sources, "llm_base_urls")
+    return address if address is not None and len(str(address)) >= 6 else None
+
+
 def _llm_token(sources, default):
     """Résout le llmToken en gardant token et expiration SOLIDAIRES.
 
@@ -198,10 +205,10 @@ def _llm_token(sources, default):
     remembered = credentials.recall(credentials.DM_LLM_TOKEN)
     if remembered:
         return remembered
-    # Instantané relu sans configuration fraîche, dont le service attend un jeton
-    # du DM : la clé de l'utilisateur n'y part pas. Un DM en mode direct qui
-    # n'envoyait aucune clé pour son service la laisse partir.
-    if not sources.dm_fresh() and sources.keeps_user_key_back():
+    # L'utilisateur a enregistré sa clé pour son propre service : elle ne part
+    # pas vers celui que le DM annonce, même sous la même adresse, que
+    # Paramètres recopie dans les réglages.
+    if _answered_address(sources) is not None or sources.snapshot_address() is not None:
         return default
     return sources.local("llm_api_tokens", default)
 

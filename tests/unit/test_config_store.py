@@ -29,8 +29,7 @@ def _files(tmp_path, package=None, settings=None, snapshot=None):
     return files
 
 
-def _sources(files, answer=None, fresh=True, keeps_user_key_back=False, models=None,
-             asked=None):
+def _sources(files, answer=None, models=None, asked=None):
     def known_models(address):
         if asked is not None:
             asked.append(address)
@@ -38,8 +37,7 @@ def _sources(files, answer=None, fresh=True, keeps_user_key_back=False, models=N
 
     return config_store.Sources(
         dm_answer=lambda: {"config": answer} if answer is not None else None,
-        dm_fresh=lambda: fresh,
-        keeps_user_key_back=lambda: keeps_user_key_back,
+        snapshot_address=lambda: config_store.snapshot_address(files),
         local=lambda key, default: config_store.local(lambda: files, key, default, files.transport_scope),
         user_settings=files.settings,
         known_models=known_models,
@@ -212,24 +210,36 @@ def test_a_token_of_the_answer_counts_from_six_characters(tmp_path):
                   answer=dict(served, llm_api_tokens="t" * 5)) == "jeton-en-memoire"
 
 
-def test_a_snapshot_that_keeps_the_users_key_back_sends_no_key(tmp_path):
-    files = _files(tmp_path)
+@pytest.mark.parametrize("layers", [
+    {"answer": {"llm_base_urls": "https://ia-du-dm.example/v1"}},
+    {"snapshot": {"llm_base_urls": "https://ia-du-dm.example/v1"}},
+], ids=["answer", "snapshot"])
+def test_the_users_key_is_not_given_for_an_address_of_the_device_management(tmp_path, layers):
+    """Même quand l'utilisateur a enregistré une adresse, ou la même que le DM."""
+    for saved in ("https://ia-du-poste.example/v1", "https://ia-du-dm.example/v1"):
+        files = _files(tmp_path, settings={"llm_base_urls": saved},
+                       snapshot=layers.get("snapshot"))
+        credentials.set_secret("llm_api_tokens", "cle-utilisateur", files.transport_scope())
+        assert _value("llm_api_tokens", "aucune", files, answer=layers.get("answer")) == "aucune"
+
+
+@pytest.mark.parametrize("served", [{}, {"llm_base_urls": ""}, {"llm_base_urls": "ia.fr"}],
+                         ids=["none", "empty", "under-six-characters"])
+def test_the_users_key_is_given_when_the_device_management_announces_no_address(
+        tmp_path, served):
+    files = _files(tmp_path, package={"llm_base_urls": "https://ia-de-l-oxt.example/v1"},
+                   snapshot=served)
     credentials.set_secret("llm_api_tokens", "cle-utilisateur", files.transport_scope())
-    assert _value("llm_api_tokens", "aucune", files, fresh=False,
-                  keeps_user_key_back=True) == "aucune"
-    assert _value("llm_api_tokens", "aucune", files, fresh=True,
-                  keeps_user_key_back=True) == "cle-utilisateur"
-    assert _value("llm_api_tokens", "aucune", files, fresh=False,
-                  keeps_user_key_back=False) == "cle-utilisateur"
+    assert _value("llm_api_tokens", "aucune", files, answer=served) == "cle-utilisateur"
+    assert _value("llm_api_tokens", "aucune", files) == "cle-utilisateur"
 
 
 def test_a_remembered_token_goes_out_even_when_the_snapshot_keeps_the_users_key_back(
         tmp_path):
-    files = _files(tmp_path)
+    files = _files(tmp_path, snapshot={"llm_base_urls": "https://ia-du-dm.example/v1"})
     credentials.set_secret("llm_api_tokens", "cle-utilisateur", files.transport_scope())
     credentials.remember(credentials.DM_LLM_TOKEN, "jeton-en-memoire")
-    assert _value("llm_api_tokens", "aucune", files, fresh=False,
-                  keeps_user_key_back=True) == "jeton-en-memoire"
+    assert _value("llm_api_tokens", "aucune", files) == "jeton-en-memoire"
 
 
 def test_the_users_model_is_kept_when_the_ai_service_lists_it(tmp_path):
