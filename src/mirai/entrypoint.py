@@ -5090,7 +5090,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 return ""
 
         def _token_to_present(endpoint_val):
-            return _read_api_key_value().strip() or endpoint.token_for(endpoint_val)
+            return (_read_api_key_value() or endpoint.token_for(endpoint_val)).strip()
 
         def _update_api_status_label(endpoint_val, api_key_val, email_value=None):
             anon_ok, auth_ok = self._api_status(endpoint_val, api_key_val)
@@ -5114,7 +5114,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 endpoint_val = str(field_controls["endpoint"].getModel().Text)
             except Exception:
                 endpoint_val = ""
-            api_key_val = _read_api_key_value().strip()
+            api_key_val = _read_api_key_value()
             effective_api_key = _token_to_present(endpoint_val)
             log_to_file("Token test: start")
             conn_ok, conn_detail = self._endpoint_connectivity_status(endpoint_val)

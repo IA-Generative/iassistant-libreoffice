@@ -162,12 +162,13 @@ def test_the_key_typed_in_settings_is_the_one_tested(tmp_path, network, monkeypa
     assert _presented(network, "ia.utilisateur") == {None, "Bearer cle-saisie"}
 
 
-def test_a_blank_typed_in_the_token_field_does_not_replace_the_saved_key(
-        tmp_path, network, monkeypatch):
-    job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **KEYCLOAK},
-                      llm_api_tokens="cle-utilisateur")
+@pytest.mark.parametrize("served", [{"llm_base_urls": DM_LLM, **KEYCLOAK}, {}],
+                         ids=["service-of-the-dm", "no-service-of-the-dm"])
+def test_testing_a_blank_token_presents_none_and_keeps_the_saved_key(
+        tmp_path, network, monkeypatch, served):
+    job = _under_a_dm(tmp_path, network, served, llm_api_tokens="cle-utilisateur")
     _click_test(monkeypatch, job, "https://ia.utilisateur/v1", key=" ")
-    network.settle()
+    assert _presented(network, "ia.utilisateur") == {None}
     network.sent.clear()
     _click_test(monkeypatch, job, "https://ia.utilisateur/v1")
     assert _presented(network, "ia.utilisateur") == {None, "Bearer cle-utilisateur"}
