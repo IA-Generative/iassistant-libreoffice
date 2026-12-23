@@ -984,6 +984,20 @@ def test_in_direct_mode_the_key_of_the_user_stays_when_the_dm_does_not_answer(
     assert request.get_header("Authorization") is None
 
 
+def test_the_service_another_action_has_just_received_gets_no_key_of_the_user(
+        tmp_path, network):
+    """L'action ouverte tient une réponse sans service d'IA ; celui que le DM annonce
+    ensuite à une autre action devient le sien par l'instantané, sans la clé du poste."""
+    network.on("GET", CONFIG, {"config": {"llm_api_tokens": ""}})
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
+    job = _job(tmp_path, llm_base_urls=LOCAL_LLM, llm_api_tokens="cle-du-poste")
+    MainJobShell(job).recover_llm_auth()
+    MainJobShell(_new_instance(tmp_path)).recover_llm_auth()
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    assert request.full_url.startswith(DM_LLM)
+    assert request.get_header("Authorization") is None
+
+
 def test_the_configuration_that_lands_decides_the_key_of_the_user(tmp_path, network):
     """Le DM n'annonce plus de service d'IA : la configuration qui arrive laisse
     partir la clé du poste vers le sien, quel que soit l'instantané relu."""

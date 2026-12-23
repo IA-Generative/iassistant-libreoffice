@@ -558,12 +558,14 @@ def test_a_key_of_the_user_counts_as_a_recovered_token(tmp_path, network):
     assert network.requests("POST", "/enroll") == []
 
 
+@pytest.mark.parametrize("unusable", [
+    _answer(llmToken="", llm_api_tokens=""), _answer(llmToken="jeton-expire", llmTokenExpiresAt=1)],
+    ids=["none", "expired"])
 def test_a_key_of_the_user_is_no_recovered_token_for_the_service_of_the_device_management(
-        tmp_path, network):
+        tmp_path, network, unusable):
     """Son proxy refuse une requête partie sans jeton : le poste sans paire s'enrôle,
     puis la requête repart avec le jeton que le Device Management lui donne."""
-    unminted = _answer(llmToken="", llm_api_tokens="")
-    for served in (unminted, unminted, dm_response("v2")):
+    for served in (unusable, unusable, dm_response("v2")):
         network.on("GET", CONFIG, served)
     network.on("POST", "/enroll", ENROLLED)
     _llm(network, 401, 200)
