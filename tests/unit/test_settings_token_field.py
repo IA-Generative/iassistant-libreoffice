@@ -104,7 +104,7 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None):
     ctx = MagicMock()
     ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = (
         lambda name, _ctx: made.get(name, MagicMock)())
-    monkeypatch.setattr(entrypoint.uno, "getComponentContext", lambda: ctx)
+    monkeypatch.setattr(entrypoint, "uno", MagicMock(getComponentContext=lambda: ctx))
     for name in ("awt.PosSize", "awt.PushButtonType", "util.MeasureUnit"):
         monkeypatch.setitem(sys.modules, "com.sun.star." + name, MagicMock())
     monkeypatch.setattr(entrypoint, "pump_events", lambda *args: None)
