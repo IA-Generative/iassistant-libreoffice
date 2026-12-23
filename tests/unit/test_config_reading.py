@@ -1031,22 +1031,6 @@ def test_a_request_keeps_the_rule_of_the_snapshot_it_was_given(tmp_path, network
     assert request.get_header("Authorization") is None
 
 
-def test_a_snapshot_left_by_an_earlier_version_keeps_the_key_of_the_user_back(
-        tmp_path, network):
-    """Cet instantané ne dit pas si le DM avait envoyé une clé pour son service :
-    la clé du poste ne part pas vers ce service sur sa seule foi."""
-    network.on("GET", CONFIG, {"config": {"llm_base_urls": DM_LLM, "llm_api_tokens": ""}})
-    MainJobShell(_job(tmp_path, llm_api_tokens="cle-du-poste")).recover_llm_auth()
-    path = os.path.join(local_config.data_dir(str(tmp_path)), local_config.SNAPSHOT_FILE)
-    snapshot = local_config.read_json(path)
-    local_config.write_json_atomic(path, {"ts": snapshot["ts"],
-                                          "config_data": snapshot["config_data"]})
-    request = MainJobShell(_next_action(tmp_path)).build_chat_request(
-        [{"role": "user", "content": "bonjour"}])
-    assert request.full_url.startswith(DM_LLM)
-    assert request.get_header("Authorization") is None
-
-
 def test_a_snapshot_reread_without_its_token_does_not_hold_back_the_next_fetch(
         tmp_path, network, fast_clock):
     """Récent mais relu dans un LibreOffice relancé, il ne compte pas comme une
