@@ -300,6 +300,7 @@ class PromptFunction(unohelper.Base):
     def __init__(self, ctx):
         self._ctx = ctx
         self._config: dict | None = None
+        self._config_names_dm_service = False
         self._ssl_ctx: ssl.SSLContext | None = None
 
     # Lazy initialisation helpers
@@ -307,6 +308,10 @@ class PromptFunction(unohelper.Base):
     def _get_config(self) -> dict:
         if self._config is None:
             try:
+                # L'adresse gardée d'une cellule à l'autre peut survivre à
+                # l'instantané qui l'annonçait : on retient d'où elle vient.
+                files = local_config.LocalConfig(_user_config_path(self._ctx), [])
+                self._config_names_dm_service = config_store.snapshot_address(files) is not None
                 self._config = load_config(self._ctx)
             except Exception as exc:
                 _log(f"Config load failed: {exc}")
@@ -410,7 +415,9 @@ class PromptFunction(unohelper.Base):
             self._config = None
             return ("#PROMPT_ERROR: configuration LLM indisponible — ouvrez l'assistant "
                     "MIrAI puis recalculez la feuille")
-        token = credentials.recall(credentials.DM_LLM_TOKEN) or _user_key(user_config, config)
+        token = credentials.recall(credentials.DM_LLM_TOKEN)
+        if not token and not self._config_names_dm_service:
+            token = _user_key(user_config, config)
         if not token and local_config.truthy(config.get("enabled")):
             self._config = None
             return ("#PROMPT_ERROR: jeton LLM indisponible — ouvrez l'assistant MIrAI "
