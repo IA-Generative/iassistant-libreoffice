@@ -96,6 +96,9 @@ Chaque action génère une trace OpenTelemetry avec :
 # Construire le paquet OXT
 ./scripts/02-build-oxt.sh
 
+# Version développeur, jamais publiée (voir docs/CONFIGURATIONS.md)
+./scripts/02-build-oxt.sh --dev --config config/profiles/config.default.integration.json
+
 # Installer
 /Applications/LibreOffice.app/Contents/MacOS/unopkg add --force --suppress-license dist/mirai.oxt
 ```
@@ -220,7 +223,7 @@ Documentation complète : [docs/DEPLOY.md](docs/DEPLOY.md)
 | `integration` | Environnement d'intégration/recette |
 | `docker` | Bootstrap local Docker Compose |
 | `kubernetes` | Template k8s générique |
-| `local-llm` | 100 % local, bootstrap désactivé |
+| `local-llm` | 100 % local, bootstrap désactivé, sans télémétrie ([docs/CONFIGURATIONS.md](docs/CONFIGURATIONS.md)) |
 
 ---
 

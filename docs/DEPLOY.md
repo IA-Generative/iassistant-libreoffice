@@ -80,6 +80,14 @@ Reponse :
 }
 ```
 
+`deploy-release.sh` controle le paquet avant l'envoi, avec `scripts/check_release_package.py --deploy`. Il refuse une version developpeur (construite avec `--dev`) et une version sans Device Management, dont les postes ne reviendraient plus vers leur DM. Le workflow `release.yml` lance le meme controle sans `--deploy` : il refuse la version developpeur, et accepterait une version sans DM (il n'en construit pas).
+
+Limite : ni ce `curl` ni la console du DM n'appellent ce controle. Avant un envoi a la main, le lancer soi-meme :
+
+```bash
+python3 scripts/check_release_package.py --deploy dist/mirai.oxt
+```
+
 ### 3. Suivre le deploiement
 
 ```bash
@@ -176,9 +184,12 @@ deduits.
 
 Resultat : `dist/mirai.oxt`
 
+Avec `--dev`, le resultat est `dist/mirai-dev.oxt`. Une version developpeur ne se publie pas (voir CONFIGURATIONS.md, section sur les versions a construire).
+
 ### Etape 3 — Deployer via l'endpoint unifie
 
 ```bash
+python3 scripts/check_release_package.py --deploy dist/mirai.oxt &&
 curl -X POST \
   https://bootstrap.fake-domain.name/api/plugins/mirai-libreoffice/deploy \
   -H "X-Admin-Token: $DM_ADMIN_TOKEN" \

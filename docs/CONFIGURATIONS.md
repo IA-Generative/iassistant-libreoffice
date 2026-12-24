@@ -26,6 +26,28 @@
 
 ---
 
+## Versions à construire
+
+`scripts/02-build-oxt.sh` produit quatre versions, selon l'option `--dev` et le profil passé à `--config`. Le fichier est celui de la colonne, sauf avec `--output`.
+
+| Version | Commande | Fichier | Comportement |
+|---|---|---|---|
+| Normale | `--config <profil avec DM>` | `dist/mirai.oxt` | Interroge le Device Management (DM) et se met à jour seule. Publiable. |
+| Développeur | `--dev --config <profil avec DM>` | `dist/mirai-dev.oxt` | Comme la normale, mais ignore toute mise à jour ou retour arrière annoncé par le DM. « À propos » affiche « Version X (développeur) » sans bouton « Mises à jour ». Jamais publiable. |
+| Sans DM | `--config config/profiles/config.default.local-llm.json` | `dist/mirai.oxt` | Ne consulte aucun DM. Pas de bouton « Mises à jour », pas de télémétrie. Acceptée pour une release GitHub, refusée par `deploy-release.sh`. |
+| Sans DM, développeur | `--dev --config config/profiles/config.default.local-llm.json` | `dist/mirai-dev.oxt` | Les deux comportements ci-dessus. |
+
+Règles :
+
+- Une version développeur ignore toute mise à jour ou retour arrière annoncé par le DM, quelle que soit son urgence. Une ligne va au journal, rien n'est envoyé au DM.
+- La marque développeur n'est écrite que par `--dev`, dans le `config.default.json` embarqué, et n'est lue que dans l'OXT. Ni `settings.json` ni le DM ne la posent ni ne l'effacent.
+- Le script refuse un profil qui contient la clé `developer`, et un profil qui coupe le DM (`enabled` à faux) tout en nommant une URL (`bootstrap_urls` ou `bootstrap_url`).
+- Une version développeur se remplace à la main : installer un OXT normal pour en sortir.
+- Le profil `local-llm` coupe la télémétrie (`telemetryEnabled: false`). Un profil dérivé peut la rallumer avec `telemetryEnabled: true`.
+- Ce que la publication refuse est décrit dans [DEPLOY.md](DEPLOY.md).
+
+---
+
 ## Tier 1 — DM local en Docker + Ollama
 
 ### Prérequis
