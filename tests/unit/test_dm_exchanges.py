@@ -534,6 +534,32 @@ def test_nothing_but_the_package_ends_a_developer_version(tmp_path, network, mon
     assert [sent.url for sent in network.sent] == [DM_A + CONFIG]
 
 
+@pytest.mark.parametrize("packaged, marked, downloads", [
+    ({}, True, [DM_A + PACKAGE] * 2),
+    ({"developer": True}, False, [])], ids=["normal", "developer"])
+def test_a_stored_answer_does_not_change_the_kind_of_version(
+        tmp_path, network, fast_clock, monkeypatch, packaged, marked, downloads):
+    """La réponse du Device Management relue au démarrage suivant ne fait pas une
+    version développeur, et n'y met pas fin."""
+    _packaged(tmp_path, monkeypatch, **packaged)
+    first = dm_response("v2")
+    first["config"].update({"developer": marked, "llm_default_models": "modele-premiere"})
+    network.on("GET", CONFIG, first)
+    network.on("GET", CONFIG, _directed())
+    network.on("GET", PACKAGE, status=404)
+    network.on("POST", STATUS)
+    _recover(_job(tmp_path, extension_version="1.4.0"))
+
+    shell_runtime.reset_for_tests()
+    restarted = make_job(config_dir=str(tmp_path), extension_version="1.4.0")
+    assert restarted.get_config("llm_default_models", "") == "modele-premiere"
+    assert _recover(restarted) is True
+    network.settle()
+
+    assert _asked(network) == [DM_A, DM_A]
+    assert [sent.url for sent in network.requests("GET", PACKAGE)] == downloads
+
+
 @pytest.mark.parametrize("package, status", [
     ({"status": 404}, "download_error"), ({"body": b"autre paquet"}, "checksum_error")])
 def test_a_failed_update_is_reported_to_the_device_management_that_answered(
