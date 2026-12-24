@@ -41,7 +41,7 @@ Règles :
 
 - Une version développeur ignore toute mise à jour ou retour arrière annoncé par le DM, quelle que soit son urgence. Une ligne va au journal, rien n'est envoyé au DM.
 - La marque développeur n'est écrite que par `--dev`, dans le `config.default.json` embarqué, et n'est lue que dans l'OXT. Ni `settings.json` ni le DM ne la posent ni ne l'effacent.
-- Le script refuse un profil qui contient la clé `developer`, et un profil qui coupe le DM (`enabled` à faux) tout en nommant une URL (`bootstrap_urls` ou `bootstrap_url`).
+- Le script refuse un profil qui contient la clé `developer`, et un profil qui coupe le DM (`enabled` à faux) tout en nommant une URL (`bootstrap_urls`, `bootstrap_url`, `dm_bootstrap_urls` ou `last_bootstrap_url`).
 - Une version développeur se remplace à la main : installer un OXT normal pour en sortir.
 - Le profil `local-llm` coupe la télémétrie (`telemetryEnabled: false`). Un profil dérivé peut la rallumer avec `telemetryEnabled: true`.
 - Ce que la publication refuse est décrit dans [DEPLOY.md](DEPLOY.md).

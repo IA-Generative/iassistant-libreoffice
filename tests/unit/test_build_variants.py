@@ -79,6 +79,8 @@ def test_a_developer_build_goes_where_it_is_told(tree, tmp_path):
     (LOCAL_LLM, {"developer": True}, "developer"),
     (LOCAL_LLM, {"bootstrap_urls": ["https://dm.example"]}, "bootstrap_urls"),
     (LOCAL_LLM, {"bootstrap_url": "https://dm.example"}, "bootstrap_url"),
+    (LOCAL_LLM, {"dm_bootstrap_urls": ["https://dm.example"]}, "dm_bootstrap_urls"),
+    (LOCAL_LLM, {"last_bootstrap_url": "https://dm.example"}, "last_bootstrap_url"),
     (DEV_PROFILE, {"enabled": "false"}, "bootstrap_urls"),
     (DEV_PROFILE, {"enabled": None}, "bootstrap_urls")])
 def test_the_build_refuses_a_profile_that_lies_about_the_version(

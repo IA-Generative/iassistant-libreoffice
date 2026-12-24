@@ -180,7 +180,8 @@ with open(sys.argv[1], encoding="utf-8") as f:
 if "developer" in cfg:
     sys.exit("« developer » ne se pose pas dans un profil : construire avec --dev")
 dm_on = str(cfg.get("enabled")).strip().lower() in ("1", "true", "yes", "on")
-named = [key for key in ("bootstrap_urls", "bootstrap_url") if cfg.get(key)]
+named = [key for key in ("bootstrap_urls", "bootstrap_url", "dm_bootstrap_urls", "last_bootstrap_url")
+         if cfg.get(key)]
 if named and not dm_on:
     sys.exit("« enabled » coupe le Device Management, mais le profil en nomme un : "
              + ", ".join(named))
