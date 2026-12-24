@@ -11,6 +11,7 @@ import threading
 from .. import credentials, feature_flags, local_config, log_setup
 from . import communications
 from .model_list import ModelLists
+from .token_refresh import SessionRefresh
 
 # Un enrôlement de fond rend la main en une ou deux secondes (refresh Keycloak,
 # POST /enroll) ; au-delà, on le laisse finir sans l'attendre.
@@ -74,6 +75,7 @@ class ShellRuntime:
         self.features = None
         self.communications = communications.Communications()
         self.model_lists = ModelLists()
+        self.session_refresh = SessionRefresh()
 
     def remember_features(self, response):
         """Une réponse sans bloc `features` laisse le dernier en place : elle

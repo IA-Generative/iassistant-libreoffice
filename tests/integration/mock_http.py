@@ -90,7 +90,8 @@ class MockHttpRouter:
             req_headers = {}
             data = None
 
-        self.calls.append({"method": method, "url": url, "headers": req_headers, "data": data})
+        self.calls.append({"method": method, "url": url, "headers": req_headers, "data": data,
+                           "timeout": timeout})
 
         for route in self._routes:
             if route["method"] != method.upper():

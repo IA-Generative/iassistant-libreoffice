@@ -136,7 +136,7 @@ def test_outside_the_proxy_an_expired_session_is_renewed_in_the_background(
                refresh_token="renouvellement-1")
     _warm(job)
     assert _opening(job, network, renewal) == [
-        ("POST", "/realms/mirai/protocol/openid-connect/token", 20, False),
+        ("POST", "/realms/mirai/protocol/openid-connect/token", 35, False),
         ("GET", "/v1/models", 10, False)]
     assert not renewal.timed_out, "l'ouverture a attendu le renouvellement"
 
