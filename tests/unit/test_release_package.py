@@ -34,8 +34,12 @@ def _check(path, *options):
 
 @pytest.mark.parametrize("embedded, released, deployed", [
     (NORMAL, True, True), (WITHOUT_DM, True, False),
-    (DEVELOPER, False, False), (DEVELOPER_WITHOUT_DM, False, False)],
-    ids=["normal", "without-dm", "developer", "developer-without-dm"])
+    (DEVELOPER, False, False), (DEVELOPER_WITHOUT_DM, False, False),
+    ({"enabled": True, "bootstrap_url": "https://dm.example"}, True, True),
+    ({"enabled": True}, True, False), ({"enabled": True, "bootstrap_urls": []}, True, False),
+    ({"enabled": True, "bootstrap_urls": [""], "bootstrap_url": " "}, True, False)],
+    ids=["normal", "without-dm", "developer", "developer-without-dm", "single-address",
+         "no-address", "empty-list", "blank-addresses"])
 def test_each_version_is_accepted_or_refused(tmp_path, embedded, released, deployed):
     """Une version développeur n'est jamais publiée. Une version sans Device Management
     peut l'être, mais aucun Device Management ne doit la servir à ses postes."""

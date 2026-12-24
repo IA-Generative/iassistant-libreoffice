@@ -80,7 +80,7 @@ Reponse :
 }
 ```
 
-`deploy-release.sh` controle le paquet avant l'envoi, avec `scripts/check_release_package.py --deploy`. Il refuse une version developpeur (construite avec `--dev`) et une version sans Device Management, dont les postes ne reviendraient plus vers leur DM. Le workflow `release.yml` lance le meme controle sans `--deploy` : il refuse la version developpeur, et accepterait une version sans DM (il n'en construit pas).
+`deploy-release.sh` controle le paquet avant l'envoi, avec `scripts/check_release_package.py --deploy`. Il refuse une version developpeur (construite avec `--dev`) et une version sans Device Management (coupe, ou sans adresse), dont les postes ne reviendraient plus vers leur DM. Le workflow `release.yml` lance le meme controle sans `--deploy` : il refuse la version developpeur, et accepterait une version sans DM (il n'en construit pas).
 
 Limite : ni ce `curl` ni la console du DM n'appellent ce controle. Avant un envoi a la main, le lancer soi-meme :
 

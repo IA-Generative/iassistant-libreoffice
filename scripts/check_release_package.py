@@ -4,9 +4,9 @@ configuration qu'il embarque : le contrôle vaut quelle que soit la façon dont 
 paquet a été construit.
 
 - Une version développeur (construite avec --dev) n'est jamais publiée.
-- Avec --deploy, une version sans Device Management est refusée aussi : les postes
-  qui la recevraient n'interrogeraient plus leur DM, et aucune campagne ne
-  pourrait les ramener.
+- Avec --deploy, une version sans Device Management (coupé, ou dont l'adresse
+  manque) est refusée aussi : les postes qui la recevraient n'interrogeraient
+  plus leur DM, et aucune campagne ne pourrait les ramener.
 
 Usage : check_release_package.py [--deploy] <paquet.oxt>
 """
@@ -28,7 +28,9 @@ def refusal(path, deploy):
     if config.get("developer"):
         return "version développeur, à ne jamais publier"
     dm_on = str(config.get("enabled")).strip().lower() in ("1", "true", "yes", "on")
-    if deploy and not dm_on:
+    urls = config.get("bootstrap_urls")
+    named = [*(urls if isinstance(urls, list) else []), config.get("bootstrap_url")]
+    if deploy and not (dm_on and any(str(url or "").strip() for url in named)):
         return ("version sans Device Management : les postes qui la recevraient "
                 "ne reviendraient plus vers leur DM")
     return None
