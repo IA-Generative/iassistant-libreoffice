@@ -428,19 +428,20 @@ def test_an_expired_session_is_renewed_at_the_token_endpoint_of_the_realm(tmp_pa
                            "refresh_token": "jeton-de-renouvellement", "client_id": "bureautique"}
 
 
-def test_a_renewal_logs_the_type_of_the_refresh_token_received_never_the_token(
+def test_a_renewal_logs_the_type_of_the_refresh_token_received_never_a_token(
         tmp_path, network, caplog):
     """Au démarrage, cette ligne dit si la session du poste est longue (Offline)."""
+    stored = {"access_token": make_jwt({"email": EMAIL, "exp": int(time.time()) - 60}),
+              "refresh_token": "jeton-de-renouvellement"}
     renewed = {"access_token": make_jwt({"email": EMAIL, "exp": int(time.time()) + 300}),
                "refresh_token": make_jwt({"typ": "Offline"})}
     network.on("POST", REALM_TOKEN, renewed)
     network.on("POST", "/enroll", {})
     with caplog.at_level(logging.INFO):
-        _recover(tmp_path, network, _keycloak(), refresh_token="jeton-de-renouvellement",
-                 access_token=make_jwt({"email": EMAIL, "exp": int(time.time()) - 60}))
+        _recover(tmp_path, network, _keycloak(), **stored)
     assert [line for line in caplog.messages if "refresh token type: Offline" in line]
     assert [line for line in caplog.messages
-            if any(token in line for token in renewed.values())] == []
+            if any(token in line for token in (*stored.values(), *renewed.values()))] == []
 
 
 def test_a_refused_renewal_logs_the_reason_given_by_keycloak(tmp_path, network, caplog):
@@ -450,6 +451,7 @@ def test_a_refused_renewal_logs_the_reason_given_by_keycloak(tmp_path, network, 
         _renewals(tmp_path, network, _keycloak())
     assert [line for line in caplog.messages
             if "invalid_grant" in line and "Token is not active" in line]
+    assert [line for line in caplog.messages if "jeton-de-renouvellement" in line] == []
 
 
 _TOKEN_FROM_DM = ("token_endpoint", "tokenEndpoint", "keycloakTokenEndpoint",

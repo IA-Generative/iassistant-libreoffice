@@ -651,6 +651,7 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         """Titre, texte et bouton du dernier écran du wizard, après connexion SSO."""
         state = {"step": 4, "cancelled": False}
         screens = []
+        dialog = dialog or MagicMock()
 
         def update(title, text, label, step, **kwargs):
             screens.append((title, text, kwargs.get("btn_next")))
@@ -659,10 +660,11 @@ class TestFullEnrollmentFlow(unittest.TestCase):
             """Le clic arrive avec les événements que pompe l'extension."""
             if screens and screens[-1][2]:
                 state["step"] += 1
+                dialog.click_on_the_button()
 
         toolkit = MagicMock()
         toolkit.processEventsToIdle.side_effect = click
-        wizard = (True, dialog or MagicMock(), toolkit, update, state)
+        wizard = (True, dialog, toolkit, update, state)
         self.job.config_cache = DM_PUBLIC_CONFIG
         self.job.config_loaded_at = time.time()
         with self._patch_urlopen(), \
@@ -671,6 +673,12 @@ class TestFullEnrollmentFlow(unittest.TestCase):
              patch("webbrowser.open", side_effect=browser):
             self.job._authorization_code_flow(DM_PUBLIC_CONFIG)
         return screens[-1]
+
+    def _assert_closed_by_the_click(self, dialog):
+        """La fenêtre reste ouverte jusqu'au clic : l'utilisateur a pu lire le motif."""
+        self.assertEqual([call[0] for call in dialog.method_calls
+                          if call[0] in ("click_on_the_button", "dispose")],
+                         ["click_on_the_button", "dispose"])
 
     def _wizard_outcome(self):
         """Titre final du wizard d'enrôlement, après connexion SSO."""
@@ -685,7 +693,7 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         self.assertEqual(self._wizard_last_screen(dialog), (
             t("enroll.failed_conn_title"),
             t("enroll.error_config_text", error="invalid_grant"), t("common.close")))
-        dialog.dispose.assert_called_once()
+        self._assert_closed_by_the_click(dialog)
 
     def _cancel_on_page(self, number):
         """L'utilisateur clique « Annuler » quand s'ouvre la page `number` ; rend le
@@ -712,7 +720,7 @@ class TestFullEnrollmentFlow(unittest.TestCase):
                 title, opened, dialog = self._cancel_on_page(number)
                 self.assertEqual((title, opened), (t("enroll.cancelled_title"), number))
                 self.assertEqual(self._session(), ("", ""))
-                dialog.dispose.assert_called_once()
+                self._assert_closed_by_the_click(dialog)
 
     def test_03e_wizard_reports_failure_without_a_relay_pair(self):
         self._enroll_answers({})
