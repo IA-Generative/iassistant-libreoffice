@@ -8,8 +8,9 @@ EXTENSION_NAME="mirai"
 
 INSTALL_AFTER_BUILD=false
 RESTART_LIBREOFFICE=false
-OUTPUT_PATH="$ROOT_DIR/dist/${EXTENSION_NAME}.oxt"
+OUTPUT_PATH=""
 CONFIG_PATH=""
+DEV_BUILD=false
 
 usage() {
   cat <<USAGE
@@ -19,7 +20,10 @@ Options:
   --install                 Install extension after build (unopkg)
   --restart                 Restart LibreOffice after install
   --config <path>           Config file to embed as config.default.json
-  --output <path>           Output OXT file path (default: ./dist/mirai.oxt)
+  --output <path>           Output OXT file path (default: ./dist/mirai.oxt,
+                            ./dist/mirai-dev.oxt with --dev)
+  --dev                     Developer version: never updates itself, refused at
+                            release (docs/CONFIGURATIONS.md)
   -h, --help                Show this help
 USAGE
 }
@@ -115,6 +119,10 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2
       ;;
+    --dev)
+      DEV_BUILD=true
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -126,6 +134,12 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ -z "$OUTPUT_PATH" ]; then
+  # Un nom à part : `dist/mirai.oxt` est le fichier que l'on envoie au DM.
+  [ "$DEV_BUILD" = true ] && EXTENSION_NAME="${EXTENSION_NAME}-dev"
+  OUTPUT_PATH="$ROOT_DIR/dist/${EXTENSION_NAME}.oxt"
+fi
 
 require_cmd zip
 
@@ -156,6 +170,21 @@ cp "$ROOT_DIR/main.py" "$STAGE_DIR/main.py"
   cp "$ROOT_DIR/$rel" "$STAGE_DIR/$rel"
 done
 cp "$CONFIG_IN_USE" "$STAGE_DIR/config.default.json"
+# Le profil ne ment pas sur la version : la marque développeur vient de --dev
+# seul, et un profil sans DM n'en nomme aucun, car l'extension interroge toute
+# adresse qu'elle connaît quand on lui demande de recharger la configuration.
+python3 - "$STAGE_DIR/config.default.json" <<'PY' || { err "Profil refusé : $CONFIG_IN_USE"; exit 1; }
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    cfg = json.load(f)
+if "developer" in cfg:
+    sys.exit("« developer » ne se pose pas dans un profil : construire avec --dev")
+dm_on = str(cfg.get("enabled")).strip().lower() in ("1", "true", "yes", "on")
+named = [key for key in ("bootstrap_urls", "bootstrap_url") if cfg.get(key)]
+if named and not dm_on:
+    sys.exit("« enabled » coupe le Device Management, mais le profil en nomme un : "
+             + ", ".join(named))
+PY
 # Anti-fuite : la config embarquée d'un profil ONLINE doit être transport-only
 # (bootstrap_urls/config_path/enabled). Aucun SSO/keycloak/LLM baké : ils sont servis
 # par le DM au runtime. Un profil offline (enabled:false) est exempté (pas de DM).
@@ -173,6 +202,18 @@ if leaked:
     sys.exit(1)
 print("✓ embedded config.default.json: transport-only (no SSO/keycloak/LLM leak)")
 PY
+
+if [ "$DEV_BUILD" = true ]; then
+  python3 - "$STAGE_DIR/config.default.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    cfg = json.load(f)
+cfg["developer"] = True
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=4, ensure_ascii=False)
+PY
+  log "Version développeur : ne jamais la publier"
+fi
 
 # Anti-fuite (2/2) : aucun nom d'hôte interne dans les fichiers suivis par git (profils, docs, tests).
 python3 - "$ROOT_DIR" <<'PY' || { err "Des noms d'hôtes internes sont présents dans des fichiers suivis par git"; exit 1; }
