@@ -531,7 +531,7 @@ def test_nothing_but_the_package_ends_a_developer_version(tmp_path, network, mon
     network.on("GET", CONFIG, served)
     _recover(_job(tmp_path, extension_version="1.4.0", developer=False))
     network.settle()
-    assert network.requests("GET", PACKAGE) == []
+    assert [sent.url for sent in network.sent] == [DM_A + CONFIG]
 
 
 @pytest.mark.parametrize("package, status", [

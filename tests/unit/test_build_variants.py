@@ -64,6 +64,17 @@ def test_a_developer_build_marks_the_package_and_names_it_apart(tree, profile):
         **_profile(tree, profile), "developer": True}
 
 
+def test_a_profile_that_enables_the_device_management_as_text_is_built(tree, tmp_path):
+    """`enabled` se lit comme dans l'extension : « true » en texte vaut vrai."""
+    profile = {**_profile(tree, DEV_PROFILE), "enabled": "true"}
+    textual = tmp_path / "profil.json"
+    textual.write_text(json.dumps(profile), encoding="utf-8")
+    done, built = _build(tree, "--config", str(textual))
+    assert done.returncode == 0, done.stderr
+    assert built == ["mirai.oxt"]
+    assert _embedded(tree / "dist" / "mirai.oxt") == profile
+
+
 def test_a_developer_build_goes_where_it_is_told(tree, tmp_path):
     package = tmp_path / "essai.oxt"
     done, built = _build(tree, "--output", str(package), "--dev", "--config", DEV_PROFILE)
