@@ -154,7 +154,7 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, sso_session, token_refresh
+from .shell import config_fetch, dm_bases, sso_session, token_refresh, update_directive
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
@@ -1006,16 +1006,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 meta = config_data.get("meta") if isinstance(config_data.get("meta"), dict) else {}
                 self.runtime.config_answered(self, base_url, config_data)
                 if meta.get("schema_version") == 2:
-                    update_directive = config_data.get("update")
-                    if isinstance(update_directive, dict) and update_directive.get("action") in ("update", "rollback"):
-                        target_ver = str(update_directive.get("target_version", "")).strip()
-                        current_ver = str(self._get_extension_version() or "").strip()
-                        if target_ver and current_ver and target_ver == current_ver:
-                            log_to_file(f"Update skipped: already at target version {target_ver}")
-                        else:
-                            self._schedule_update(update_directive)
-                    else:
-                        log_to_file("No update directive in EnrichedConfigResponse")
+                    directive = update_directive.to_apply(
+                        config_data, self._get_extension_version(),
+                        self._local_config().developer_build())
+                    if directive:
+                        self._schedule_update(directive)
                 self.config_cache = config_data
                 self.config_loaded_at = now
                 self._config_last_failure_at = 0
