@@ -18,6 +18,8 @@ All external HTTP calls are intercepted via MockHttpRouter.
 The PKCE callback server IS real (localhost socket started by _wait_for_auth_code).
 webbrowser.open is patched to auto-send the auth code to that server.
 """
+import base64
+import hashlib
 import socket
 import tempfile
 import threading
@@ -61,6 +63,12 @@ def _joining_new_threads(action):
 
 
 _STATE_OF_THE_URL = object()
+
+_LONG_SESSION_NOT_ALLOWED = {"status": 400, "body": {
+    "error": "not_allowed",
+    "error_description": "Offline tokens not allowed for the user or client"}}
+_CODE_NOT_VALID = {"status": 400, "body": {
+    "error": "invalid_grant", "error_description": "Code not valid"}}
 
 
 def _send_callback(auth_url, state=_STATE_OF_THE_URL, **query):
@@ -313,6 +321,137 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         return [urllib.parse.parse_qs(call["data"].decode())["code"][0]
                 for call in self.router.calls_for("POST", "/protocol/openid-connect/token")]
 
+    def _sign_in_pages(self, answer=_send_callback):
+        """Paramètres de chaque page de connexion ouverte, `answer(url)` jouant le
+        navigateur, et le mock des messages affichés."""
+        pages = []
+
+        def browser(url):
+            pages.append(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query)))
+            answer(url)
+
+        shown = self._run_pkce_flow(browser)
+        return pages, shown
+
+    def test_02k_the_sign_in_asks_for_a_session_that_outlives_the_browser(self):
+        for enrolled in (False, True):
+            with self.subTest(enrolled=enrolled):
+                self.job.set_config("enrolled", enrolled)
+                [page], _ = self._sign_in_pages()
+                self.assertEqual(page["scope"], "openid profile email offline_access")
+
+    def _token_endpoint_answers(self, *answers):
+        """Réponses successives du point de jeton, avant celle qui connecte."""
+        self.router = MockHttpRouter()
+        for answer in answers:
+            self.router.add("POST", "/protocol/openid-connect/token", once=True, **answer)
+        self._register_routes()
+
+    def _session(self):
+        return (self.job._get_config_from_file("access_token", ""),
+                self.job._get_config_from_file("refresh_token", ""))
+
+    def _client_without_long_session(self, url):
+        """Keycloak refuse la portée avant même d'afficher sa page de connexion."""
+        if "offline_access" in url:
+            _send_callback(url, error="invalid_scope", error_description="Invalid scopes: openid")
+        else:
+            _send_callback(url)
+
+    def test_02l_a_client_refused_the_long_session_signs_in_with_a_short_one(self):
+        with self.assertLogs(level="INFO") as logs:
+            pages, shown = self._sign_in_pages(self._client_without_long_session)
+        self.assertEqual([page.get("scope") for page in pages],
+                         ["openid profile email offline_access", None])
+        self.assertEqual(self._session(), (FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN))
+        shown.assert_not_called()
+        self.assertTrue(any("long session refused (invalid_scope)" in line
+                            for line in logs.output))
+        self.assertTrue(any("Invalid scopes: openid" in line for line in logs.output))
+
+    def test_02m_a_user_refused_the_long_session_signs_in_with_a_short_one(self):
+        """L'utilisateur n'a pas le rôle `offline_access` : Keycloak ne le dit qu'à
+        l'échange du code, la seconde demande repart donc de la page de connexion."""
+        self._token_endpoint_answers(_LONG_SESSION_NOT_ALLOWED)
+        with self.assertLogs(level="INFO") as logs:
+            pages, shown = self._sign_in_pages()
+        self.assertEqual([page.get("scope") for page in pages],
+                         ["openid profile email offline_access", None])
+        self.assertNotEqual(pages[0]["state"], pages[1]["state"])
+        self.assertEqual(self._session(), (FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN))
+        shown.assert_not_called()
+        self.assertTrue(any("long session refused (not_allowed)" in line
+                            for line in logs.output))
+        self.assertTrue(any("Offline tokens not allowed for the user or client" in line
+                            for line in logs.output))
+
+    def test_02s_each_code_is_exchanged_with_the_verifier_of_its_own_page(self):
+        """Keycloak refuse un code dont le `code_verifier` ne répond pas au
+        `code_challenge` de la page qui l'a donné."""
+        self._token_endpoint_answers(_LONG_SESSION_NOT_ALLOWED)
+        pages, _ = self._sign_in_pages()
+        verifiers = [urllib.parse.parse_qs(call["data"].decode())["code_verifier"][0]
+                     for call in self.router.calls_for("POST", "/protocol/openid-connect/token")]
+        self.assertEqual([page["code_challenge"] for page in pages], [
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode().rstrip("=") for verifier in verifiers])
+        self.assertEqual(len(set(verifiers)), 2)
+
+    def _assert_sign_in_failure_shown(self, shown, reason):
+        shown.assert_called_once()
+        self.assertEqual(shown.call_args.args, (
+            t("enroll.failed_conn_title"), t("enroll.error_config_text", error=reason)))
+        self.assertEqual(self._session(), ("", ""))
+
+    def test_02n_a_refused_code_exchange_is_shown_with_its_reason(self):
+        self._token_endpoint_answers(_CODE_NOT_VALID)
+        with self.assertLogs(level="INFO") as logs:
+            pages, shown = self._sign_in_pages()
+        self.assertEqual(len(pages), 1)
+        self._assert_sign_in_failure_shown(shown, "invalid_grant")
+        self.assertTrue(any("invalid_grant" in line and "Code not valid" in line
+                            for line in logs.output))
+        self.assertEqual([line for line in logs.output if "FAKE_AUTH_CODE" in line], [])
+
+    def test_02o_a_code_exchange_without_a_readable_answer_is_shown(self):
+        for answer in ({"error": urllib.error.URLError("hors ligne")},
+                       {"status": 502}, {"status": 502, "body": "<html>Bad gateway</html>"},
+                       {"body": "<html>Portail captif</html>"}, {"body": "[]"}):
+            with self.subTest(**answer):
+                self._token_endpoint_answers(answer)
+                pages, shown = self._sign_in_pages()
+                self.assertEqual(len(pages), 1)
+                self._assert_sign_in_failure_shown(shown, t("enroll.unknown_error"))
+
+    def test_02p_a_short_session_refused_too_is_shown_after_a_single_retry(self):
+        pages, shown = self._sign_in_pages(
+            lambda url: _send_callback(url, error="invalid_scope"))
+        self.assertEqual(len(pages), 2)
+        self._assert_sign_in_failure_shown(shown, "invalid_scope")
+
+    def test_02q_another_refusal_does_not_ask_twice(self):
+        with self.assertLogs(level="INFO") as logs:
+            pages, shown = self._sign_in_pages(lambda url: _send_callback(
+                url, error="access_denied", error_description="User denied consent"))
+        self.assertEqual(len(pages), 1)
+        self._assert_sign_in_failure_shown(shown, "access_denied")
+        self.assertTrue(any("access_denied" in line and "User denied consent" in line
+                            for line in logs.output))
+
+    def test_02r_the_log_names_the_type_of_the_refresh_token_never_the_token(self):
+        for refresh_token, kind in ((make_jwt({"typ": "Offline"}), "Offline"),
+                                    (make_jwt({"typ": "Refresh"}), "Refresh"),
+                                    ("opaque-refresh-token", "unknown")):
+            with self.subTest(kind=kind):
+                self._token_endpoint_answers({"body": {"access_token": FAKE_ACCESS_TOKEN,
+                                                       "refresh_token": refresh_token}})
+                with self.assertLogs(level="INFO") as logs:
+                    self._sign_in_pages()
+                self.assertTrue(any(f"refresh token type: {kind}" in line
+                                    for line in logs.output))
+                self.assertEqual([line for line in logs.output
+                                  if refresh_token in line or FAKE_ACCESS_TOKEN in line], [])
+
     def test_02b_callback_sent_as_the_browser_opens_is_received(self):
         """Avec une session SSO ouverte, Keycloak redirige aussitôt : le serveur
         de callback écoute déjà quand le navigateur s'ouvre."""
@@ -508,28 +647,80 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         self.assertFalse(self.router.called("POST", "/enroll"))
         self.assertTrue(read_user_config(self.tmpdir).get("enrolled"))
 
-    def _wizard_outcome(self):
-        """Titre final du wizard d'enrôlement, après connexion SSO."""
+    def _wizard_last_screen(self, dialog=None, browser=_send_callback):
+        """Titre, texte et bouton du dernier écran du wizard, après connexion SSO."""
         state = {"step": 4, "cancelled": False}
-        titles = []
+        screens = []
+        dialog = dialog or MagicMock()
 
         def update(title, text, label, step, **kwargs):
-            titles.append(title)
-            if "btn_next" in kwargs:
-                state["step"] += 1
+            screens.append((title, text, kwargs.get("btn_next")))
 
-        wizard = (True, MagicMock(), MagicMock(), update, state)
+        def click():
+            """Le clic arrive avec les événements que pompe l'extension."""
+            if screens and screens[-1][2]:
+                state["step"] += 1
+                dialog.click_on_the_button()
+
+        toolkit = MagicMock()
+        toolkit.processEventsToIdle.side_effect = click
+        wizard = (True, dialog, toolkit, update, state)
         self.job.config_cache = DM_PUBLIC_CONFIG
         self.job.config_loaded_at = time.time()
         with self._patch_urlopen(), \
              self._patch_show_message(), \
              patch.object(self.job, "_show_enrollment_wizard", return_value=wizard), \
-             patch("webbrowser.open", side_effect=_send_callback):
+             patch("webbrowser.open", side_effect=browser):
             self.job._authorization_code_flow(DM_PUBLIC_CONFIG)
-        return titles[-1]
+        return screens[-1]
+
+    def _assert_closed_by_the_click(self, dialog):
+        """La fenêtre reste ouverte jusqu'au clic : l'utilisateur a pu lire le motif."""
+        self.assertEqual([call[0] for call in dialog.method_calls
+                          if call[0] in ("click_on_the_button", "dispose")],
+                         ["click_on_the_button", "dispose"])
+
+    def _wizard_outcome(self):
+        """Titre final du wizard d'enrôlement, après connexion SSO."""
+        return self._wizard_last_screen()[0]
 
     def test_03d_wizard_reports_success_with_a_relay_pair(self):
         self.assertEqual(self._wizard_outcome(), t("enroll.done_title"))
+
+    def test_03h_wizard_reports_a_refused_code_exchange_then_closes(self):
+        self._token_endpoint_answers(_CODE_NOT_VALID)
+        dialog = MagicMock()
+        self.assertEqual(self._wizard_last_screen(dialog), (
+            t("enroll.failed_conn_title"),
+            t("enroll.error_config_text", error="invalid_grant"), t("common.close")))
+        self._assert_closed_by_the_click(dialog)
+
+    def _cancel_on_page(self, number):
+        """L'utilisateur clique « Annuler » quand s'ouvre la page `number` ; rend le
+        titre affiché, le nombre de pages ouvertes et le dialogue."""
+        self._token_endpoint_answers(_LONG_SESSION_NOT_ALLOWED)
+        dialog = MagicMock()
+        pages = []
+
+        def browser(url):
+            pages.append(url)
+            if len(pages) < number:
+                _send_callback(url)
+                return
+            cancel_button = dialog.getControl("wiz_btn_cancel")
+            cancel_button.addActionListener.call_args.args[0].actionPerformed(None)
+
+        title, _, _ = self._wizard_last_screen(dialog, browser)
+        return title, len(pages), dialog
+
+    def test_03i_cancelling_the_sign_in_ends_it_on_either_page(self):
+        """« Annuler » vaut aussi pendant la seconde page, celle de la session courte."""
+        for number in (1, 2):
+            with self.subTest(page=number):
+                title, opened, dialog = self._cancel_on_page(number)
+                self.assertEqual((title, opened), (t("enroll.cancelled_title"), number))
+                self.assertEqual(self._session(), ("", ""))
+                self._assert_closed_by_the_click(dialog)
 
     def test_03e_wizard_reports_failure_without_a_relay_pair(self):
         self._enroll_answers({})

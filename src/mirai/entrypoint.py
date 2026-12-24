@@ -154,7 +154,7 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases
+from .shell import config_fetch, dm_bases, sso_session
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
@@ -2733,6 +2733,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             with self._urlopen(request, context=self.get_ssl_context(), timeout=20) as response:
                 payload = response.read().decode("utf-8")
             return json.loads(payload)
+        except urllib.error.HTTPError as e:
+            refused = sso_session.refusal(e)
+            log_to_file(f"Token request failed: {str(e)} {refused or ''}")
+            return refused
         except Exception as e:
             log_to_file(f"Token request failed: {str(e)}")
             return None
@@ -2746,6 +2750,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             self.set_config("access_token", access_token)
         if refresh_token:
             self.set_config("refresh_token", refresh_token)
+            log_to_file("Keycloak refresh token type: "
+                        f"{self._jwt_payload(refresh_token).get('typ') or 'unknown'}")
 
     def _clear_tokens(self):
         try:
@@ -2823,9 +2829,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     self.send_response(400)
                     self.end_headers()
                     return
-                code = params.get("code", [None])[0]
-                error = params.get("error", [None])[0]
-                log_to_file(f"PKCE callback parsed: code={'set' if code else 'none'} error={error or 'none'}")
+                code, error = sso_session.read_callback(params, log_to_file)
                 result["code"] = code
                 result["error"] = error
                 if code or error:
@@ -2976,23 +2980,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file("Keycloak auth canceled by user before browser open")
             return None
 
-        code_verifier = self._pkce_code_verifier()
-        code_challenge = self._pkce_code_challenge(code_verifier)
-        state = uuid.uuid4().hex
-
-        query = urllib.parse.urlencode({
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-            "state": state
-        })
-        auth_url = f"{auth_endpoint}?{query}"
-        log_to_file(
-            "Keycloak auth URL built: "
-            f"auth_endpoint={auth_endpoint} client_id={client_id} redirect_uri={redirect_uri}"
-        )
         auth_cancel_event = threading.Event()
 
         # Étape 4/5 : attente du callback Keycloak
@@ -3107,15 +3094,39 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if auth_timeout_seconds < 60:
             auth_timeout_seconds = 60
 
-        # Ouvert une fois le serveur de callback à l'écoute : avec une session SSO
-        # déjà ouverte, Keycloak redirige aussitôt vers le callback.
-        code, error = self._wait_for_auth_code(
-            redirect_uri, state,
-            timeout_seconds=auth_timeout_seconds,
-            tick=_tick,
-            cancel_event=auth_cancel_event,
-            on_listening=lambda: open_url(self.ctx, auth_url),
-        )
+        def _ask(scope):
+            code_verifier = self._pkce_code_verifier()
+            state = uuid.uuid4().hex
+            query = sso_session.authorization_query(
+                client_id, redirect_uri, self._pkce_code_challenge(code_verifier), state, scope)
+            log_to_file(
+                "Keycloak auth URL built: "
+                f"auth_endpoint={auth_endpoint} client_id={client_id} redirect_uri={redirect_uri}"
+            )
+            # Ouvert une fois le serveur de callback à l'écoute : avec une session SSO
+            # déjà ouverte, Keycloak redirige aussitôt vers le callback.
+            code, error = self._wait_for_auth_code(
+                redirect_uri, state,
+                timeout_seconds=auth_timeout_seconds,
+                tick=_tick,
+                cancel_event=auth_cancel_event,
+                on_listening=lambda: open_url(self.ctx, f"{auth_endpoint}?{query}"),
+            )
+            if not code:
+                return {"error": error}
+            log_to_file("Authorization code received, exchanging for token")
+            answer = self._request_token(token_endpoint, {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": code_verifier
+            })
+            return answer if isinstance(answer, dict) else {}
+
+        token_response = sso_session.sign_in(_ask, log_to_file)
+        access_token = token_response.get("access_token")
+        error = token_response.get("error")
 
         if wait_dialog:
             try:
@@ -3150,7 +3161,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 _t("enroll.cancelled_text"),
             )
             return None
-        if not code:
+        if not access_token:
             log_to_file(f"Authorization code flow failed: {error}")
             err_txt = (
                 _t("enroll.timeout_text")
@@ -3169,90 +3180,77 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             else:
                 self._show_message(_t("enroll.failed_conn_title"), err_txt)
             return None
-        log_to_file("Authorization code received, exchanging for token")
+        self._store_tokens(token_response)
+        try:
+            if wiz_dialog and wiz_update and wiz_toolkit and wiz_state:
+                wiz_update(
+                    _t("enroll.enrolling_title"),
+                    _t("enroll.enrolling_text"),
+                    _t("enroll.step5_enroll_label"),
+                    5,
+                )
+                enroll_result = {"done": False, "success": False, "error": ""}
 
-        token_payload = {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": redirect_uri,
-            "client_id": client_id,
-            "code_verifier": code_verifier
-        }
-        token_response = self._request_token(token_endpoint, token_payload)
-        if isinstance(token_response, dict) and token_response.get("access_token"):
-            self._store_tokens(token_response)
-            access_token = token_response.get("access_token")
-            try:
-                if wiz_dialog and wiz_update and wiz_toolkit and wiz_state:
-                    wiz_update(
-                        _t("enroll.enrolling_title"),
-                        _t("enroll.enrolling_text"),
-                        _t("enroll.step5_enroll_label"),
-                        5,
-                    )
-                    enroll_result = {"done": False, "success": False, "error": ""}
+                def _enroll_worker():
+                    try:
+                        self._ensure_device_management_state()
+                        enroll_result["success"] = self._relay_credentials_valid()
+                        if not enroll_result["success"]:
+                            enroll_result["error"] = _t("enroll.not_confirmed")
+                    except Exception as exc:
+                        enroll_result["success"] = False
+                        enroll_result["error"] = str(exc)
+                    finally:
+                        enroll_result["done"] = True
 
-                    def _enroll_worker():
-                        try:
-                            self._ensure_device_management_state()
-                            enroll_result["success"] = self._relay_credentials_valid()
-                            if not enroll_result["success"]:
-                                enroll_result["error"] = _t("enroll.not_confirmed")
-                        except Exception as exc:
-                            enroll_result["success"] = False
-                            enroll_result["error"] = str(exc)
-                        finally:
-                            enroll_result["done"] = True
+                threading.Thread(target=_enroll_worker, daemon=True).start()
 
-                    threading.Thread(target=_enroll_worker, daemon=True).start()
-
-                    tick_i = [0]
-                    while not enroll_result["done"]:
-                        tick_i[0] += 1
-                        dots = "." * ((tick_i[0] % 3) + 1)
-                        try:
-                            wiz_dialog.getControl("wiz_text").getModel().Label = _t(
-                                "enroll.enrolling_progress", dots=dots
-                            )
-                            pump_events(wiz_toolkit)
-                        except Exception:
-                            pass
-                        time.sleep(0.4)
-
-                    wiz_state["cancelled"] = False
-                    step_snap = wiz_state["step"]
-                    if enroll_result["success"]:
-                        wiz_update(
-                            _t("enroll.done_title"),
-                            _t("enroll.done_text"),
-                            _t("enroll.step5_done_label"),
-                            5,
-                            btn_next=_t("enroll.done_button"),
-                            title_color=_UI["success"],
+                tick_i = [0]
+                while not enroll_result["done"]:
+                    tick_i[0] += 1
+                    dots = "." * ((tick_i[0] % 3) + 1)
+                    try:
+                        wiz_dialog.getControl("wiz_text").getModel().Label = _t(
+                            "enroll.enrolling_progress", dots=dots
                         )
-                    else:
-                        error_msg = enroll_result["error"] or _t("enroll.unknown_error")
-                        wiz_update(
-                            _t("enroll.failed_title"),
-                            _t("enroll.failed_text", reason=error_msg),
-                            _t("enroll.step5_error_label"),
-                            5,
-                            btn_next=_t("common.close"),
-                            title_color=_UI["error"],
-                        )
-
-                    while wiz_state["step"] == step_snap:
                         pump_events(wiz_toolkit)
-                        time.sleep(0.1)
+                    except Exception:
+                        pass
+                    time.sleep(0.4)
 
-                    _wiz_dispose()
-
+                wiz_state["cancelled"] = False
+                step_snap = wiz_state["step"]
+                if enroll_result["success"]:
+                    wiz_update(
+                        _t("enroll.done_title"),
+                        _t("enroll.done_text"),
+                        _t("enroll.step5_done_label"),
+                        5,
+                        btn_next=_t("enroll.done_button"),
+                        title_color=_UI["success"],
+                    )
                 else:
-                    self._ensure_device_management_state_async()
-            except Exception as exc:
-                log_to_file(f"Post-SSO enroll scheduling failed: {str(exc)}")
-            return access_token
-        return None
+                    error_msg = enroll_result["error"] or _t("enroll.unknown_error")
+                    wiz_update(
+                        _t("enroll.failed_title"),
+                        _t("enroll.failed_text", reason=error_msg),
+                        _t("enroll.step5_error_label"),
+                        5,
+                        btn_next=_t("common.close"),
+                        title_color=_UI["error"],
+                    )
+
+                while wiz_state["step"] == step_snap:
+                    pump_events(wiz_toolkit)
+                    time.sleep(0.1)
+
+                _wiz_dispose()
+
+            else:
+                self._ensure_device_management_state_async()
+        except Exception as exc:
+            log_to_file(f"Post-SSO enroll scheduling failed: {str(exc)}")
+        return access_token
 
     def _ensure_access_token(self, config_data, interactive=True):
         access_token = str(self._get_config_from_file("access_token", "")).strip()

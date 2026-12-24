@@ -11,6 +11,7 @@ Usage:
 
     assert router.called("GET", "/config/libreoffice/config.json")
 """
+import io
 import json
 import urllib.error
 import urllib.request
@@ -44,7 +45,8 @@ class MockHttpRouter:
         self.calls = []
         self._routes = []
 
-    def add(self, method, url_contains, body=None, status=200, headers=None):
+    def add(self, method, url_contains, body=None, status=200, headers=None, once=False,
+            error=None):
         """Register a handler.
 
         Args:
@@ -53,6 +55,8 @@ class MockHttpRouter:
             body:         dict → JSON-encoded, bytes → raw, None → empty
             status:       HTTP status code
             headers:      dict of response headers
+            once:         serve this answer to the first call only
+            error:        exception raised instead of an answer (network failure)
         """
         if isinstance(body, dict):
             raw = json.dumps(body).encode()
@@ -68,6 +72,8 @@ class MockHttpRouter:
             "status": status,
             "raw": raw,
             "headers": headers or {},
+            "once": once,
+            "error": error,
         })
 
     # Same signature as MainJob._urlopen (whose use_proxy defaults to True).
@@ -91,8 +97,13 @@ class MockHttpRouter:
                 continue
             if route["url_contains"] not in url:
                 continue
+            if route["once"]:
+                self._routes.remove(route)
+            if route["error"]:
+                raise route["error"]
             if route["status"] >= 400:
-                raise urllib.error.HTTPError(url, route["status"], "mock error", {}, None)
+                raise urllib.error.HTTPError(url, route["status"], "mock error", {},
+                                             io.BytesIO(route["raw"]))
             return _FakeResponse(route["status"], route["raw"], route["headers"])
 
         raise urllib.error.URLError(f"MockHttpRouter: no handler for {method} {url}")

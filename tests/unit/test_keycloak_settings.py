@@ -5,6 +5,7 @@ donne l'adresse électronique."""
 
 import base64
 import json
+import logging
 import os
 import socket
 import time
@@ -136,7 +137,8 @@ def test_the_login_opens_the_authorization_page_of_the_realm(login):
     assert query.pop("code_challenge")
     assert query.pop("state")
     assert query == {"response_type": "code", "client_id": "bureautique",
-                     "redirect_uri": callback, "code_challenge_method": "S256"}
+                     "redirect_uri": callback, "code_challenge_method": "S256",
+                     "scope": "openid profile email offline_access"}
     assert opened.boxes == [_consent(), (t("msg.kc_expired_title"),
                                       t("msg.kc_expired_body", redirect_uri=callback))]
 
@@ -424,6 +426,32 @@ def test_an_expired_session_is_renewed_at_the_token_endpoint_of_the_realm(tmp_pa
     assert sent.header("Content-Type") == "application/x-www-form-urlencoded"
     assert _form(sent) == {"grant_type": "refresh_token",
                            "refresh_token": "jeton-de-renouvellement", "client_id": "bureautique"}
+
+
+def test_a_renewal_logs_the_type_of_the_refresh_token_received_never_a_token(
+        tmp_path, network, caplog):
+    """Au démarrage, cette ligne dit si la session du poste est longue (Offline)."""
+    stored = {"access_token": make_jwt({"email": EMAIL, "exp": int(time.time()) - 60}),
+              "refresh_token": "jeton-de-renouvellement"}
+    renewed = {"access_token": make_jwt({"email": EMAIL, "exp": int(time.time()) + 300}),
+               "refresh_token": make_jwt({"typ": "Offline"})}
+    network.on("POST", REALM_TOKEN, renewed)
+    network.on("POST", "/enroll", {})
+    with caplog.at_level(logging.INFO):
+        _recover(tmp_path, network, _keycloak(), **stored)
+    assert [line for line in caplog.messages if "refresh token type: Offline" in line]
+    assert [line for line in caplog.messages
+            if any(token in line for token in (*stored.values(), *renewed.values()))] == []
+
+
+def test_a_refused_renewal_logs_the_reason_given_by_keycloak(tmp_path, network, caplog):
+    network.on("POST", REALM_TOKEN, {"error": "invalid_grant",
+                                     "error_description": "Token is not active"}, status=400)
+    with caplog.at_level(logging.INFO):
+        _renewals(tmp_path, network, _keycloak())
+    assert [line for line in caplog.messages
+            if "invalid_grant" in line and "Token is not active" in line]
+    assert [line for line in caplog.messages if "jeton-de-renouvellement" in line] == []
 
 
 _TOKEN_FROM_DM = ("token_endpoint", "tokenEndpoint", "keycloakTokenEndpoint",
