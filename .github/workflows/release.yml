@@ -59,6 +59,9 @@ jobs:
       - name: Build the OXT
         run: ./scripts/02-build-oxt.sh --config "$RUNNER_TEMP/config.production.json" --output "dist/mirai-$VERSION.oxt"
 
+      - name: Refuse a developer version
+        run: python3 scripts/check_release_package.py "dist/mirai-$VERSION.oxt"
+
       - name: Attach the OXT to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

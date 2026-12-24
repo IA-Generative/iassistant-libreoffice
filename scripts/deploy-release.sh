@@ -80,6 +80,7 @@ if [ -n "$BUILD_CONFIG" ]; then
 fi
 "$ROOT_DIR/scripts/02-build-oxt.sh" "${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}"
 ok "OXT built: $OXT_PATH"
+python3 "$ROOT_DIR/scripts/check_release_package.py" --deploy "$OXT_PATH"
 
 CHECKSUM="sha256:$(shasum -a 256 "$OXT_PATH" | awk '{print $1}')"
 FILE_SIZE=$(stat -f%z "$OXT_PATH" 2>/dev/null || stat --printf=%s "$OXT_PATH")
