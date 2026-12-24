@@ -507,43 +507,46 @@ def _enrollment(job):
 
 def _action_during_a_renewal(tmp_path, network, first, answer, **settings):
     """`first` renouvelle la session ; pendant que Keycloak prépare sa réponse,
-    `answer`, l'utilisateur lance une autre action. Rend le jeton que celle-ci
-    présente. Keycloak refuse le jeton de renouvellement à son second usage."""
+    `answer`, l'utilisateur lance une autre action. Rend ce que rend `first`, puis
+    le jeton que l'autre action présente. Keycloak refuse le jeton de renouvellement
+    à son second usage."""
     held = threading.Event()
     job = _renewing(tmp_path, network, {**answer, "hold": held}, **settings)
     network.on("POST", TOKEN, **REFUSED_RENEWAL)
     network.on("POST", "/enroll", ENROLLED)
-    threading.Thread(target=first, args=(job,), daemon=True).start()
+    given = {}
+    threading.Thread(target=lambda: given.update(first=first(job)), daemon=True).start()
     deadline = time.monotonic() + 2
     while not network.requests("POST", TOKEN) and time.monotonic() < deadline:
         time.sleep(0.01)
-    presented = []
-    action = threading.Thread(
-        target=lambda: presented.append(_chat(make_job(config_dir=str(tmp_path)))), daemon=True)
+    action = threading.Thread(target=lambda: given.update(
+        action=_chat(make_job(config_dir=str(tmp_path)))), daemon=True)
     action.start()
     action.join(0.2)
     held.set()
     action.join(2)
     network.settle()
-    return presented[0]
+    return given["first"], given["action"]
 
 
-@pytest.mark.parametrize("first, settings", [
-    (_models_refresh, {}), (_chat, {}), (_enrollment, {"paired": False})],
-    ids=["list-of-models", "another-action", "enrollment"])
-def test_an_action_during_a_renewal_waits_for_it_and_shares_its_token(
-        tmp_path, network, first, settings):
-    presented = _action_during_a_renewal(tmp_path, network, first, RENEWED, **settings)
-    assert presented == "Bearer acces-2"
+@pytest.mark.parametrize("first, request_of_first, settings", [
+    (_models_refresh, ("GET", "/models"), {}), (_enrollment, ("POST", "/enroll"), {"paired": False})],
+    ids=["list-of-models", "enrollment"])
+def test_an_action_during_a_background_renewal_waits_for_it_and_both_carry_the_new_token(
+        tmp_path, network, first, request_of_first, settings):
+    session = _session()
+    _, presented = _action_during_a_renewal(tmp_path, network, first, {
+        "body": {"access_token": session, "refresh_token": "renouvellement-2"}}, **settings)
+    assert presented == "Bearer " + session
+    assert [sent.header("Authorization") for sent in network.requests(*request_of_first)] == [
+        "Bearer " + session]
     assert len(network.requests("POST", TOKEN)) == 1
 
 
-def test_the_list_of_models_and_the_action_that_waited_both_carry_the_new_token(
-        tmp_path, network):
-    assert _action_during_a_renewal(tmp_path, network, _models_refresh, RENEWED) == (
-        "Bearer acces-2")
-    assert [sent.header("Authorization") for sent in network.requests("GET", "/models")] == [
-        "Bearer acces-2"]
+def test_two_actions_share_one_renewal_and_both_carry_the_new_token(tmp_path, network):
+    assert _action_during_a_renewal(tmp_path, network, _chat, RENEWED) == (
+        "Bearer acces-2", "Bearer acces-2")
+    assert len(network.requests("POST", TOKEN)) == 1
 
 
 @pytest.mark.parametrize("answer", [
@@ -551,7 +554,8 @@ def test_the_list_of_models_and_the_action_that_waited_both_carry_the_new_token(
     ids=["refused", "unreachable"])
 def test_an_action_that_waited_for_a_failed_renewal_does_not_ask_another(
         tmp_path, network, answer):
-    assert _action_during_a_renewal(tmp_path, network, _models_refresh, answer) is None
+    _, presented = _action_during_a_renewal(tmp_path, network, _models_refresh, answer)
+    assert presented is None
     assert len(network.requests("POST", TOKEN)) == 1
 
 

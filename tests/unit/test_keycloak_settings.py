@@ -82,9 +82,10 @@ def _named(chosen, after):
 
 
 class _Login:
-    """Ce que voit l'utilisateur d'un poste enrôlé, sans session ni paire relais,
-    qui lance une action : la page ouverte dans le navigateur et les boîtes
-    affichées. Il accepte la connexion ; le navigateur ne revient jamais."""
+    """Ce que voit l'utilisateur d'un poste sans paire relais qui lance une action,
+    enrôlé et sans session sauf si `settings` dit autre chose : la page ouverte dans
+    le navigateur et les boîtes affichées. Il accepte la connexion ; le navigateur
+    ne revient jamais."""
 
     def __init__(self, tmp_path, network, served, settings):
         network.on("GET", CONFIG, served)

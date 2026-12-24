@@ -294,8 +294,8 @@ def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, m
 
 def test_a_sign_in_made_while_the_old_session_is_written_keeps_the_new_one(
         tmp_path, network, monkeypatch):
-    """Une session renouvelée pendant qu'une connexion écrit ses jetons ne remplace
-    pas celle-ci : les jetons gardés sont ceux de la session neuve."""
+    """L'utilisateur se connecte pendant que le renouvellement écrit ses jetons :
+    ceux qui restent sont ceux de la session neuve."""
     written = threading.Event()
 
     class _SlowStore(credentials.MemoryStore):
