@@ -147,6 +147,9 @@ def _presented(network, host):
 
 DM_LLM = "https://ia-du-dm.example/v1"
 KEYCLOAK = {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai"}
+TOKEN = "/protocol/openid-connect/token"
+FRESH = {"access_token": make_jwt({"email": "agent@ministere.example", "exp": 4102444800}),
+         "refresh_token": "renouvellement-neuf"}
 
 
 @pytest.mark.parametrize("served", [KEYCLOAK, {"llmToken": "", "llm_api_tokens": ""}],
@@ -232,19 +235,12 @@ def _signs_in(url):
     return True
 
 
-@pytest.mark.parametrize("late", [
-    {"body": {"access_token": "acces-ancien", "refresh_token": "renouvellement-ancien"}},
-    {"status": 400, "body": {"error": "invalid_grant"}},
-    {"status": 503}], ids=["renewed", "refused", "unavailable"])
-def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, monkeypatch, late):
-    """Une autre action renouvelle l'ancienne session pendant que l'utilisateur en
-    ouvre une neuve : la neuve reste, et cette action s'en sert."""
-    held = HeldAnswer()
-    fresh = {"access_token": make_jwt({"email": "agent@ministere.example", "exp": 4102444800}),
-             "refresh_token": "renouvellement-neuf"}
-    token = "/protocol/openid-connect/token"
-    network.on("POST", token, hold=held, **late)
-    network.on("POST", token, fresh)
+def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True):
+    """Une autre action renouvelle la session expirée, et Keycloak retient sa réponse,
+    `late`, jusqu'à `held.set()` ; pendant ce temps l'utilisateur clique sur
+    « Login SSO » puis confirme, ou annule. Rend l'action et ce que l'autre présente."""
+    network.on("POST", TOKEN, hold=held, **late)
+    network.on("POST", TOKEN, FRESH)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         callback = f"http://localhost:{probe.getsockname()[1]}/callback"
@@ -253,7 +249,7 @@ def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, m
         "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback},
         access_token=make_jwt({"exp": 4102444800}), refresh_token="renouvellement-1")
     toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
-    toolkit.createMessageBox.return_value.execute.return_value = 1
+    toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
     waiting = []
 
     def the_session_expires():
@@ -263,7 +259,7 @@ def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, m
             other.build_chat_request([]).get_header("Authorization")), daemon=True)
         thread.start()
         deadline = time.monotonic() + 2
-        while not network.requests("POST", token) and time.monotonic() < deadline:
+        while not network.requests("POST", TOKEN) and time.monotonic() < deadline:
             thread.join(0.01)
 
     with patch("webbrowser.open", side_effect=_signs_in):
@@ -271,8 +267,29 @@ def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, m
                     button=("btn_keycloak", "keycloak_login"))
     held.set()
     network.settle()
+    return job, waiting
+
+
+@pytest.mark.parametrize("late", [
+    {"body": {"access_token": "acces-ancien", "refresh_token": "renouvellement-ancien"}},
+    {"status": 400, "body": {"error": "invalid_grant"}},
+    {"status": 503}], ids=["renewed", "refused", "unavailable"])
+def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, monkeypatch, late):
+    """Une autre action renouvelle l'ancienne session pendant que l'utilisateur en
+    ouvre une neuve : la neuve reste, et cette action s'en sert."""
+    held = HeldAnswer()
+    job, waiting = _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late)
     assert not held.timed_out, "la connexion a attendu le renouvellement"
-    assert len(network.requests("POST", token)) == 2
-    assert job.get_config("access_token", "") == fresh["access_token"]
+    assert len(network.requests("POST", TOKEN)) == 2
+    assert job.get_config("access_token", "") == FRESH["access_token"]
     assert job.get_config("refresh_token", "") == "renouvellement-neuf"
-    assert waiting == ["Bearer " + fresh["access_token"]]
+    assert waiting == ["Bearer " + FRESH["access_token"]]
+
+
+def test_a_sign_in_cancelled_during_a_renewal_gives_settings_back_at_once(
+        tmp_path, network, monkeypatch):
+    held = HeldAnswer()
+    _sign_in_during_a_renewal(
+        tmp_path, network, monkeypatch, held, {"status": 503}, confirms=False)
+    assert not held.timed_out, "Paramètres a attendu le renouvellement"
+    assert len(network.requests("POST", TOKEN)) == 1

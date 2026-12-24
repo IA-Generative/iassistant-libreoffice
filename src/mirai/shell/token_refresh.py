@@ -38,22 +38,25 @@ class SessionRefresh:
         # connexion n'attend pas le renouvellement de la session qu'elle remplace.
         self.tokens_lock = threading.RLock()
 
-    def once(self, current, refresh):
+    def once(self, current, renewable, refresh):
         """Jeton d'accès de la session, ou None. `current()` rend le jeton gardé
-        s'il est encore valide, `refresh()` renouvelle la session et rend le
-        nouveau. Un appelant qui a attendu un renouvellement en prend l'issue,
-        échec compris : redemander à tour de rôle additionnerait les attentes."""
+        s'il est encore valide, `renewable()` le jeton de renouvellement gardé et
+        `refresh(celui-ci)` renouvelle la session et rend le nouveau jeton d'accès.
+        Un appelant qui a attendu un renouvellement en prend l'issue, échec
+        compris : redemander à tour de rôle additionnerait les attentes. Sans jeton
+        de renouvellement il n'attend pas : la session renouvelée n'est plus la sienne."""
         ended = self._ended
+        refresh_token = renewable()
         token = current()
-        if token:
-            return token
+        if token or not refresh_token:
+            return token or None
         if not self._in_progress.acquire(timeout=TOKEN_TIMEOUT_SECONDS):
             return current() or None
         try:
             if self._ended == ended:
                 self._outcome = None
                 try:
-                    self._outcome = refresh()
+                    self._outcome = refresh(refresh_token)
                 finally:
                     self._ended += 1
             return self._outcome

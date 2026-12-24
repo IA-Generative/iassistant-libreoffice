@@ -3264,16 +3264,16 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             token = str(read("access_token")).strip()
             return "" if self._token_is_expired(token) else token
 
-        def refresh():
-            refresh_token = str(read("refresh_token")).strip()
-            if not refresh_token:
-                return None
+        def renewable():
+            return str(read("refresh_token")).strip()
+
+        def refresh(refresh_token):
             _, token_endpoint = self._keycloak_endpoints(config_data)
             answer = self._request_token(token_endpoint, token_refresh.refresh_payload(
                 refresh_token, self._keycloak_config(config_data), read))
             answer = answer if isinstance(answer, dict) else {}
             with self.runtime.session_refresh.tokens_lock:
-                if str(read("refresh_token")).strip() != refresh_token:
+                if renewable() != refresh_token:
                     log_to_file("Keycloak session replaced during its renewal: answer ignored")
                     return current() or None
                 if answer.get("access_token"):
@@ -3283,7 +3283,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     log_to_file("Keycloak session ended: refresh token erased, sign-in required")
             return answer.get("access_token")
 
-        access_token = self.runtime.session_refresh.once(current, refresh)
+        access_token = self.runtime.session_refresh.once(current, renewable, refresh)
         if access_token:
             return access_token
 
