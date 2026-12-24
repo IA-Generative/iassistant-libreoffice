@@ -88,7 +88,7 @@ class _Login:
 
     def __init__(self, tmp_path, network, served, settings):
         network.on("GET", CONFIG, served)
-        job = _job(tmp_path, enrolled=True, **settings)
+        job = _job(tmp_path, **{"enrolled": True, **settings})
         toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
         toolkit.createMessageBox.return_value.execute.return_value = 1
         with patch("webbrowser.open", return_value=True) as browser:
@@ -752,3 +752,20 @@ def test_a_client_secret_written_in_the_settings_of_the_workstation_is_not_sent(
         tmp_path, network):
     [sent] = _renewals(tmp_path, network, _keycloak(), keycloak_client_secret="secret-du-poste")
     assert "client_secret" not in _form(sent)
+
+
+@pytest.mark.parametrize("refusal", [
+    {"status": 400, "body": {"error": "invalid_grant"}},
+    {"status": 503},
+], ids=["refused", "unavailable"])
+def test_a_first_enrollment_whose_session_cannot_be_renewed_opens_the_sign_in_page(
+        login, network, refusal):
+    """Au premier enrôlement, une session expirée que Keycloak ne renouvelle pas
+    ouvre la page de connexion : l'utilisateur peut se connecter."""
+    network.on("POST", REALM_TOKEN, **refusal)
+    opened = login(_keycloak(), enrolled=False,
+                   access_token=make_jwt({"exp": int(time.time()) - 60}),
+                   refresh_token="renouvellement-1")
+    [renewal] = network.requests("POST", REALM_TOKEN)
+    assert _form(renewal)["grant_type"] == "refresh_token"
+    assert opened.page == AUTHORIZATION

@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.mirai import entrypoint
+from src.mirai import credentials, entrypoint
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.fake_network import HeldAnswer
 from tests.stubs.uno_stubs import install, make_job, make_jwt, seed_user_config
@@ -235,10 +235,13 @@ def _signs_in(url):
     return True
 
 
-def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True):
+def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True,
+                              written=None):
     """Une autre action renouvelle la session expirée, et Keycloak retient sa réponse,
-    `late`, jusqu'à `held.set()` ; pendant ce temps l'utilisateur clique sur
-    « Login SSO » puis confirme, ou annule. Rend l'action et ce que l'autre présente."""
+    `late`, jusqu'à `held.set()` (sans `held`, elle arrive aussitôt) ; pendant ce temps
+    l'utilisateur clique sur « Login SSO » puis confirme, ou annule. Avec `written`,
+    le clic attend que le renouvellement écrive ses jetons. Rend l'action et ce que
+    l'autre présente."""
     network.on("POST", TOKEN, hold=held, **late)
     network.on("POST", TOKEN, FRESH)
     with socket.socket() as probe:
@@ -261,11 +264,14 @@ def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confir
         deadline = time.monotonic() + 2
         while not network.requests("POST", TOKEN) and time.monotonic() < deadline:
             thread.join(0.01)
+        if written:
+            assert written.wait(2)
 
     with patch("webbrowser.open", side_effect=_signs_in):
         _click_test(monkeypatch, job, before=the_session_expires,
                     button=("btn_keycloak", "keycloak_login"))
-    held.set()
+    if held:
+        held.set()
     network.settle()
     return job, waiting
 
@@ -284,6 +290,29 @@ def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, m
     assert job.get_config("access_token", "") == FRESH["access_token"]
     assert job.get_config("refresh_token", "") == "renouvellement-neuf"
     assert waiting == ["Bearer " + FRESH["access_token"]]
+
+
+def test_a_sign_in_made_while_the_old_session_is_written_keeps_the_new_one(
+        tmp_path, network, monkeypatch):
+    """Une session renouvelée pendant qu'une connexion écrit ses jetons ne remplace
+    pas celle-ci : les jetons gardés sont ceux de la session neuve."""
+    written = threading.Event()
+
+    class _SlowStore(credentials.MemoryStore):
+        def set(self, name, value):
+            if "renouvellement-ancien" in str(value):
+                written.set()
+                # Event.wait et non time.sleep : _click_test remplace time.sleep.
+                threading.Event().wait(0.3)
+            return super().set(name, value)
+
+    credentials.use_store(_SlowStore())
+    job, _ = _sign_in_during_a_renewal(
+        tmp_path, network, monkeypatch, None,
+        {"body": {"access_token": "acces-ancien", "refresh_token": "renouvellement-ancien"}},
+        written=written)
+    assert job.get_config("access_token", "") == FRESH["access_token"]
+    assert job.get_config("refresh_token", "") == "renouvellement-neuf"
 
 
 def test_a_sign_in_cancelled_during_a_renewal_gives_settings_back_at_once(
