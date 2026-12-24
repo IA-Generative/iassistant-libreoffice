@@ -154,7 +154,7 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, sso_session
+from .shell import config_fetch, dm_bases, sso_session, token_refresh
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
@@ -2730,7 +2730,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     headers=_with_user_agent({"Content-Type": "application/x-www-form-urlencoded"})
                 )
 
-            with self._urlopen(request, context=self.get_ssl_context(), timeout=20) as response:
+            with self._urlopen(request, context=self.get_ssl_context(),
+                               timeout=token_refresh.TOKEN_TIMEOUT_SECONDS) as response:
                 payload = response.read().decode("utf-8")
             return json.loads(payload)
         except urllib.error.HTTPError as e:
@@ -2746,17 +2747,20 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             return
         access_token = token_response.get("access_token", "")
         refresh_token = token_response.get("refresh_token", "")
-        if access_token:
-            self.set_config("access_token", access_token)
+        with self.runtime.session_refresh.tokens_lock:
+            if access_token:
+                self.set_config("access_token", access_token)
+            if refresh_token:
+                self.set_config("refresh_token", refresh_token)
         if refresh_token:
-            self.set_config("refresh_token", refresh_token)
             log_to_file("Keycloak refresh token type: "
                         f"{self._jwt_payload(refresh_token).get('typ') or 'unknown'}")
 
     def _clear_tokens(self):
         try:
-            self.set_config("access_token", "")
-            self.set_config("refresh_token", "")
+            with self.runtime.session_refresh.tokens_lock:
+                self.set_config("access_token", "")
+                self.set_config("refresh_token", "")
             log_to_file("Keycloak tokens cleared")
         except Exception:
             pass
@@ -3253,39 +3257,35 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         return access_token
 
     def _ensure_access_token(self, config_data, interactive=True):
-        access_token = str(self._get_config_from_file("access_token", "")).strip()
-        if access_token and not self._token_is_expired(access_token):
+        def read(key):
+            return self._get_config_from_file(key, "")
+
+        def current():
+            token = str(read("access_token")).strip()
+            return "" if self._token_is_expired(token) else token
+
+        def renewable():
+            return str(read("refresh_token")).strip()
+
+        def refresh(refresh_token):
+            _, token_endpoint = self._keycloak_endpoints(config_data)
+            answer = self._request_token(token_endpoint, token_refresh.refresh_payload(
+                refresh_token, self._keycloak_config(config_data), read))
+            answer = answer if isinstance(answer, dict) else {}
+            with self.runtime.session_refresh.tokens_lock:
+                if renewable() != refresh_token:
+                    log_to_file("Keycloak session replaced during its renewal: answer ignored")
+                    return current() or None
+                if answer.get("access_token"):
+                    self._store_tokens(answer)
+                elif answer.get("error") == "invalid_grant":
+                    self.set_config("refresh_token", "")
+                    log_to_file("Keycloak session ended: refresh token erased, sign-in required")
+            return answer.get("access_token")
+
+        access_token = self.runtime.session_refresh.once(current, renewable, refresh)
+        if access_token:
             return access_token
-
-        refresh_token = str(self._get_config_from_file("refresh_token", "")).strip()
-        keycloak = self._keycloak_config(config_data)
-        _, token_endpoint = self._keycloak_endpoints(config_data)
-        client_id = (
-            keycloak.get("client_id")
-            or keycloak.get("clientId")
-            or self._get_config_from_file("keycloakClientId", "")
-            or self._get_config_from_file("keycloak_client_id", "")
-            or self._get_config_from_file("client_id", "")
-        )
-        client_secret = (
-            keycloak.get("client_secret")
-            or keycloak.get("clientSecret")
-            or self._get_config_from_file("keycloak_client_secret", "")
-            or self._get_config_from_file("client_secret", "")
-        )
-
-        if refresh_token:
-            refresh_payload = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id
-            }
-            if client_secret:
-                refresh_payload["client_secret"] = client_secret
-            token_response = self._request_token(token_endpoint, refresh_payload)
-            if isinstance(token_response, dict) and token_response.get("access_token"):
-                self._store_tokens(token_response)
-                return token_response.get("access_token")
 
         if not interactive:
             log_to_file("Access token unavailable (interactive login disabled for this flow)")

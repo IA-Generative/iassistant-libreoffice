@@ -1,13 +1,19 @@
 """En mode DM, le champ « Token OWUI » reste vide ; les requêtes utilisent le
-llmToken minté par le DM. Hors DM, le champ affiche la clé de l'utilisateur."""
+llmToken minté par le DM. Hors DM, le champ affiche la clé de l'utilisateur.
+« Login SSO » ouvre une session neuve."""
 
+import http.client
+import socket
 import sys
+import threading
+import time
+import urllib.parse
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.mirai import entrypoint
+from src.mirai import credentials, entrypoint
 from src.mirai.core.shell_facade import MainJobShell
 from tests.stubs.fake_network import HeldAnswer
 from tests.stubs.uno_stubs import install, make_job, make_jwt, seed_user_config
@@ -81,10 +87,12 @@ class _DialogModel:
         self.dialog.controls[name] = _Control(model)
 
 
-def _click_test(monkeypatch, job, address=None, before=None, key=None):
+def _click_test(monkeypatch, job, address=None, before=None, key=None,
+                button=("btn_test_token", "test_token")):
     """Ouvre Paramètres, saisit `address` et `key` à la place de ce qui est affiché
-    et clique sur « Tester le jeton » ; `before` joue ce qui arrive pendant que la
-    boîte est ouverte."""
+    et clique sur « Tester le jeton », ou sur `button` (nom, commande) ; `before`
+    joue ce qui arrive pendant que la boîte est ouverte."""
+    name, command = button
     clicks = []
 
     def script(dialog):
@@ -94,10 +102,10 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None):
             dialog.getControl("edit_endpoint").getModel().Text = address
         if key:
             dialog.getControl("edit_api_key").getModel().Text = key
-        button = dialog.getControl("btn_test_token")
-        for listener in button.listeners:
-            listener.actionPerformed(SimpleNamespace(Source=button, ActionCommand="test_token"))
-            clicks.append(button)
+        control = dialog.getControl(name)
+        for listener in control.listeners:
+            listener.actionPerformed(SimpleNamespace(Source=control, ActionCommand=command))
+            clicks.append(control)
 
     made = {"com.sun.star.awt.UnoControlDialog": lambda: _Dialog(script),
             "com.sun.star.awt.UnoControlDialogModel": _DialogModel}
@@ -105,8 +113,8 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None):
     ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = (
         lambda name, _ctx: made.get(name, MagicMock)())
     monkeypatch.setattr(entrypoint, "uno", MagicMock(getComponentContext=lambda: ctx))
-    for name in ("awt.PosSize", "awt.PushButtonType", "util.MeasureUnit"):
-        monkeypatch.setitem(sys.modules, "com.sun.star." + name, MagicMock())
+    for module in ("awt.PosSize", "awt.PushButtonType", "util.MeasureUnit"):
+        monkeypatch.setitem(sys.modules, "com.sun.star." + module, MagicMock())
     monkeypatch.setattr(entrypoint, "pump_events", lambda *args: None)
     monkeypatch.setattr(entrypoint.time, "sleep", lambda seconds: None)
     job.trigger("settings")
@@ -139,6 +147,9 @@ def _presented(network, host):
 
 DM_LLM = "https://ia-du-dm.example/v1"
 KEYCLOAK = {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai"}
+TOKEN = "/protocol/openid-connect/token"
+FRESH = {"access_token": make_jwt({"email": "agent@ministere.example", "exp": 4102444800}),
+         "refresh_token": "renouvellement-neuf"}
 
 
 @pytest.mark.parametrize("served", [KEYCLOAK, {"llmToken": "", "llm_api_tokens": ""}],
@@ -210,3 +221,104 @@ def test_the_address_the_dm_changes_while_settings_is_open_gets_no_saved_key(
 
     _click_test(monkeypatch, job, before=the_answer_lands)
     assert _presented(network, "ia-du-dm.example") == {None}
+
+
+def _signs_in(url):
+    """Le navigateur d'un utilisateur déjà connecté à Keycloak : il revient
+    aussitôt avec un code, par la boucle locale et non par le faux réseau."""
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    back = urllib.parse.urlsplit(query["redirect_uri"])
+    connection = http.client.HTTPConnection("127.0.0.1", back.port, timeout=2)
+    connection.request("GET", f"{back.path}?code=code-neuf&state={query['state']}")
+    assert connection.getresponse().status == 200
+    connection.close()
+    return True
+
+
+def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True,
+                              written=None):
+    """Une autre action renouvelle la session expirée, et Keycloak retient sa réponse,
+    `late`, jusqu'à `held.set()` (sans `held`, elle arrive aussitôt) ; pendant ce temps
+    l'utilisateur clique sur « Login SSO » puis confirme, ou annule. Avec `written`,
+    le clic attend que le renouvellement écrive ses jetons. Rend l'action et ce que
+    l'autre présente."""
+    network.on("POST", TOKEN, hold=held, **late)
+    network.on("POST", TOKEN, FRESH)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        callback = f"http://localhost:{probe.getsockname()[1]}/callback"
+    job = _under_a_dm(tmp_path, network, {
+        "llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "bureautique",
+        "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback},
+        access_token=make_jwt({"exp": 4102444800}), refresh_token="renouvellement-1")
+    toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
+    waiting = []
+
+    def the_session_expires():
+        job.set_config("access_token", make_jwt({"exp": 1}))
+        other = MainJobShell(make_job(config_dir=str(tmp_path)))
+        thread = threading.Thread(target=lambda: waiting.append(
+            other.build_chat_request([]).get_header("Authorization")), daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 2
+        while not network.requests("POST", TOKEN) and time.monotonic() < deadline:
+            thread.join(0.01)
+        if written:
+            assert written.wait(2)
+
+    with patch("webbrowser.open", side_effect=_signs_in):
+        _click_test(monkeypatch, job, before=the_session_expires,
+                    button=("btn_keycloak", "keycloak_login"))
+    if held:
+        held.set()
+    network.settle()
+    return job, waiting
+
+
+@pytest.mark.parametrize("late", [
+    {"body": {"access_token": "acces-ancien", "refresh_token": "renouvellement-ancien"}},
+    {"status": 400, "body": {"error": "invalid_grant"}},
+    {"status": 503}], ids=["renewed", "refused", "unavailable"])
+def test_a_sign_in_wins_over_the_renewal_that_ends_after_it(tmp_path, network, monkeypatch, late):
+    """Une autre action renouvelle l'ancienne session pendant que l'utilisateur en
+    ouvre une neuve : la neuve reste, et cette action s'en sert."""
+    held = HeldAnswer()
+    job, waiting = _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late)
+    assert not held.timed_out, "la connexion a attendu le renouvellement"
+    assert len(network.requests("POST", TOKEN)) == 2
+    assert job.get_config("access_token", "") == FRESH["access_token"]
+    assert job.get_config("refresh_token", "") == "renouvellement-neuf"
+    assert waiting == ["Bearer " + FRESH["access_token"]]
+
+
+def test_a_sign_in_made_while_the_old_session_is_written_keeps_the_new_one(
+        tmp_path, network, monkeypatch):
+    """L'utilisateur se connecte pendant que le renouvellement écrit ses jetons :
+    ceux qui restent sont ceux de la session neuve."""
+    written = threading.Event()
+
+    class _SlowStore(credentials.MemoryStore):
+        def set(self, name, value):
+            if "renouvellement-ancien" in str(value):
+                written.set()
+                # Event.wait et non time.sleep : _click_test remplace time.sleep.
+                threading.Event().wait(0.3)
+            return super().set(name, value)
+
+    credentials.use_store(_SlowStore())
+    job, _ = _sign_in_during_a_renewal(
+        tmp_path, network, monkeypatch, None,
+        {"body": {"access_token": "acces-ancien", "refresh_token": "renouvellement-ancien"}},
+        written=written)
+    assert job.get_config("access_token", "") == FRESH["access_token"]
+    assert job.get_config("refresh_token", "") == "renouvellement-neuf"
+
+
+def test_a_sign_in_cancelled_during_a_renewal_gives_settings_back_at_once(
+        tmp_path, network, monkeypatch):
+    held = HeldAnswer()
+    _sign_in_during_a_renewal(
+        tmp_path, network, monkeypatch, held, {"status": 503}, confirms=False)
+    assert not held.timed_out, "Paramètres a attendu le renouvellement"
+    assert len(network.requests("POST", TOKEN)) == 1

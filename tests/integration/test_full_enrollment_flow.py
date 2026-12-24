@@ -397,6 +397,12 @@ class TestFullEnrollmentFlow(unittest.TestCase):
             .decode().rstrip("=") for verifier in verifiers])
         self.assertEqual(len(set(verifiers)), 2)
 
+    def test_02t_the_code_exchange_outlasts_the_wait_of_the_device_management(self):
+        """Le Device Management laisse 30 s à Keycloak pour répondre à son relais."""
+        self._sign_in_pages()
+        [exchange] = self.router.calls_for("POST", "/protocol/openid-connect/token")
+        self.assertEqual(exchange["timeout"], 35)
+
     def _assert_sign_in_failure_shown(self, shown, reason):
         shown.assert_called_once()
         self.assertEqual(shown.call_args.args, (

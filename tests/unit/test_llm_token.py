@@ -2,6 +2,8 @@
 quand il expire, comment la session se renouvelle et ce que fait une requête
 refusée (401)."""
 
+import logging
+import threading
 import time
 import urllib.error
 from unittest.mock import MagicMock, patch
@@ -462,9 +464,10 @@ def test_the_lifetime_given_with_a_renewed_token_is_not_kept(
 
 
 @pytest.mark.parametrize("answer", [
-    REFUSED_RENEWAL, {"body": {"token_type": "Bearer"}},
+    {"status": 400, "body": {"error": "invalid_client"}}, {"status": 503},
+    {"body": {"token_type": "Bearer"}}, {"body": ["invalid_grant"]},
     {"error": urllib.error.URLError("hors ligne")}],
-    ids=["refused", "without-access-token", "unreachable"])
+    ids=["other-refusal", "server-error", "without-access-token", "not-an-object", "unreachable"])
 def test_a_failed_renewal_erases_nothing(tmp_path, network, answer):
     """La session expirée n'est plus présentée, mais elle et son jeton de
     renouvellement restent."""
@@ -473,6 +476,94 @@ def test_a_failed_renewal_erases_nothing(tmp_path, network, answer):
     assert _presented(_build(job)) is None
     assert job.get_config("access_token", "") == expired
     assert job.get_config("refresh_token", "") == "renouvellement-1"
+
+
+def test_a_refresh_token_refused_for_good_is_erased_and_never_sent_again(
+        tmp_path, network, caplog):
+    """Seule une nouvelle connexion rétablit la session ; le journal le dit."""
+    job = _renewing(tmp_path, network, REFUSED_RENEWAL)
+    with caplog.at_level(logging.INFO):
+        assert _presented(_build(job)) is None
+    assert credentials.store().get("refresh_token") is None
+    assert job.get_config("refresh_token", "") == ""
+    assert [line for line in caplog.messages if "refresh token erased" in line]
+    assert _presented(_build(job)) is None
+    assert len(network.requests("POST", TOKEN)) == 1
+
+
+def _chat(job):
+    """Le jeton que présente la requête de chat d'une action."""
+    return _presented(_build(job))
+
+
+def _models_refresh(job):
+    MainJobShell(job).refresh_models()
+
+
+def _enrollment(job):
+    """La reprise d'un poste sans paire relais : elle l'enrôle."""
+    MainJobShell(job).recover_llm_auth()
+
+
+def _action_during_a_renewal(tmp_path, network, first, answer, **settings):
+    """`first` renouvelle la session ; pendant que Keycloak prépare sa réponse,
+    `answer`, l'utilisateur lance une autre action. Rend ce que rend `first`, puis
+    le jeton que l'autre action présente. Keycloak refuse le jeton de renouvellement
+    à son second usage."""
+    held = threading.Event()
+    job = _renewing(tmp_path, network, {**answer, "hold": held}, **settings)
+    network.on("POST", TOKEN, **REFUSED_RENEWAL)
+    network.on("POST", "/enroll", ENROLLED)
+    given = {}
+    threading.Thread(target=lambda: given.update(first=first(job)), daemon=True).start()
+    deadline = time.monotonic() + 2
+    while not network.requests("POST", TOKEN) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    action = threading.Thread(target=lambda: given.update(
+        action=_chat(make_job(config_dir=str(tmp_path)))), daemon=True)
+    action.start()
+    action.join(0.2)
+    held.set()
+    action.join(2)
+    network.settle()
+    return given["first"], given["action"]
+
+
+@pytest.mark.parametrize("first, request_of_first, settings", [
+    (_models_refresh, ("GET", "/models"), {}), (_enrollment, ("POST", "/enroll"), {"paired": False})],
+    ids=["list-of-models", "enrollment"])
+def test_an_action_during_a_background_renewal_waits_for_it_and_both_carry_the_new_token(
+        tmp_path, network, first, request_of_first, settings):
+    session = _session()
+    _, presented = _action_during_a_renewal(tmp_path, network, first, {
+        "body": {"access_token": session, "refresh_token": "renouvellement-2"}}, **settings)
+    assert presented == "Bearer " + session
+    assert [sent.header("Authorization") for sent in network.requests(*request_of_first)] == [
+        "Bearer " + session]
+    assert len(network.requests("POST", TOKEN)) == 1
+
+
+def test_two_actions_share_one_renewal_and_both_carry_the_new_token(tmp_path, network):
+    assert _action_during_a_renewal(tmp_path, network, _chat, RENEWED) == (
+        "Bearer acces-2", "Bearer acces-2")
+    assert len(network.requests("POST", TOKEN)) == 1
+
+
+@pytest.mark.parametrize("answer", [
+    REFUSED_RENEWAL, {"error": urllib.error.URLError("hors ligne")}],
+    ids=["refused", "unreachable"])
+def test_an_action_that_waited_for_a_failed_renewal_does_not_ask_another(
+        tmp_path, network, answer):
+    _, presented = _action_during_a_renewal(tmp_path, network, _models_refresh, answer)
+    assert presented is None
+    assert len(network.requests("POST", TOKEN)) == 1
+
+
+def test_the_action_after_a_failed_renewal_asks_again(tmp_path, network):
+    job = _renewing(tmp_path, network, {"error": urllib.error.URLError("hors ligne")})
+    network.on("POST", TOKEN, **RENEWED)
+    assert _presented(_build(job)) is None
+    assert _presented(_build(job)) == "Bearer acces-2"
 
 
 def test_a_failed_renewal_neither_asks_the_user_nor_opens_the_browser(tmp_path, network):
