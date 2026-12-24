@@ -1999,10 +1999,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
           le registre garde l'ancienne version jusqu'au redémarrage : on ne
           conclut rien ;
         - état illisible ou périmé (> 14 jours) → purge silencieuse ;
-        - sinon (mise à jour encore en attente) → no-op, l'état est conservé.
+        - mise à jour encore en attente, ou version développeur → état conservé.
         """
         path = self._update_state_path()
-        if not path or not os.path.isfile(path):
+        if not path or not os.path.isfile(path) or self._local_config().developer_build():
             return
         try:
             with open(path, encoding="utf-8") as fh:
