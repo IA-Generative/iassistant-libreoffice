@@ -4407,9 +4407,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
 
         # Version
         version = self._get_extension_version() or "0.1.0"
+        developer = self._local_config().developer_build()
         add("about_version", "FixedText",
             HORI_MARGIN, y, WIDTH - HORI_MARGIN * 2, 16,
-            {"Label": _t("about.version", version=version),
+            {"Label": _t("about.version_developer" if developer else "about.version", version=version),
              "FontHeight": _UI["font_label"],
              "TextColor": _UI["text_secondary"], "Align": 1})
         y += 22
@@ -4476,8 +4477,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             btn_update_props["ImagePosition"] = 0
             btn_update_props["ImageAlign"] = 0
 
-        btn_update = add("about_btn_update", "Button",
-            HORI_MARGIN, btn_y, BTN_WIDTH, BTN_HEIGHT, btn_update_props)
+        # Une version qui ne se met jamais à jour n'a rien à vérifier.
+        btn_update = None
+        if self._device_management_enabled() and not developer:
+            btn_update = add("about_btn_update", "Button",
+                HORI_MARGIN, btn_y, BTN_WIDTH, BTN_HEIGHT, btn_update_props)
 
         # Close button
         btn_close = add("about_btn_close", "Button",

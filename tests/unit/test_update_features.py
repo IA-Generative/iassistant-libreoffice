@@ -7,7 +7,9 @@ Run with:
     pytest tests/unit/test_update_features.py -v --tb=short
 """
 import hashlib
+import json
 import os
+import sys
 import threading
 import urllib.error
 from unittest.mock import MagicMock
@@ -16,6 +18,7 @@ import pytest
 
 # ── Stubs must be installed before importing entrypoint ──────────────
 from tests.stubs.dm_responses import dm_response
+from tests.stubs.fake_palette_dialog import FakeDialog
 from tests.stubs.helpers import enriched_v2, http_response, make_update_directive, spans_sent
 from tests.stubs.uno_stubs import age_dm_snapshot, install, make_job, seed_user_config
 
@@ -550,3 +553,51 @@ def test_lo13_get_extension_version_returns_empty_on_error():
     version = job._get_extension_version()
 
     assert version == ""
+
+
+# ── À propos : version affichée et bouton « Mises à jour » ───────────
+
+def _about(tmp_path, monkeypatch, language="fr", **embedded):
+    """Ce que montre À propos d'un OXT qui embarque la configuration `embedded` :
+    le texte de la version et les noms des contrôles."""
+    package = tmp_path / "config.default.json"
+    package.write_text(json.dumps({"enabled": True, "bootstrap_urls": [DM], **embedded}),
+                       encoding="utf-8")
+    monkeypatch.setattr(
+        local_config, "package_config_candidates", lambda module_dir: [str(package)])
+    dialog = FakeDialog()
+    made = {"com.sun.star.awt.UnoControlDialog": dialog,
+            "com.sun.star.awt.UnoControlDialogModel": dialog.model}
+    ctx = MagicMock()
+    ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = (
+        lambda name, _ctx: made.get(name) or MagicMock())
+    monkeypatch.setattr(entrypoint, "uno", MagicMock(getComponentContext=lambda: ctx))
+    monkeypatch.setitem(sys.modules, "com.sun.star.awt.PosSize", MagicMock())
+    make_job(config_dir=str(tmp_path), ui_locale=language,
+             extension_version="0.4.0").trigger("AboutDialog")
+    assert dialog.visible
+    return dialog.getControl("about_version").model.Label, dialog.model.names
+
+
+def test_about_shows_the_version_and_the_updates_button(tmp_path, monkeypatch):
+    version, controls = _about(tmp_path, monkeypatch)
+    assert version == "Version 0.4.0"
+    assert "about_btn_update" in controls
+
+
+@pytest.mark.parametrize("language, version", [
+    ("fr", "Version 0.4.0 (développeur)"), ("en-US", "Version 0.4.0 (developer)"),
+    ("es", "Versión 0.4.0 (desarrollador)"), ("pt-BR", "Versão 0.4.0 (desenvolvedor)"),
+    ("zh-CN", "版本 0.4.0（开发者）")])
+def test_about_names_a_developer_version(tmp_path, monkeypatch, language, version):
+    shown, controls = _about(tmp_path, monkeypatch, language, developer=True)
+    assert shown == version
+    assert "about_btn_update" not in controls
+
+
+def test_about_offers_no_update_without_a_device_management(tmp_path, monkeypatch):
+    """La version ne change pas : seul le bouton manque."""
+    version, controls = _about(tmp_path, monkeypatch, enabled=False, bootstrap_urls=[])
+    assert version == "Version 0.4.0"
+    assert "about_btn_update" not in controls
+    assert {"about_btn_close", "about_btn_open_folder"} <= set(controls)
