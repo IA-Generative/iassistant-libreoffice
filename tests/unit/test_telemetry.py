@@ -2,6 +2,7 @@
 et les spans que la coquille émet d'elle-même."""
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -19,6 +20,8 @@ from tests.stubs.uno_stubs import make_job, read_user_config, seed_user_config
 COLLECTOR = "https://collecteur.example/v1/traces"
 DM = "https://dm.example"
 LLM = "https://ia.example/v1"
+LOCAL_LLM_PROFILE = os.path.join(os.path.dirname(__file__), "..", "..", "config", "profiles",
+                                 "config.default.local-llm.json")
 
 
 def _job(tmp_path, **settings):
@@ -128,6 +131,22 @@ def test_a_key_packaged_with_the_extension_is_presented(tmp_path, network, monke
     monkeypatch.setattr(
         local_config, "package_config_candidates", lambda module_dir: [str(package)])
     assert _emit(tmp_path, network).header("Authorization") == "Basic cle-du-paquet"
+
+
+@pytest.mark.parametrize("changes, sent", [({}, 0), ({"telemetryEnabled": True}, 1)])
+def test_the_profile_without_device_management_sends_nothing_unless_it_says_so(
+        tmp_path, network, monkeypatch, changes, sent):
+    """Sans Device Management, personne n'a choisi de collecteur : le profil livré
+    coupe la télémétrie, un profil qui en dérive peut la rallumer."""
+    with open(LOCAL_LLM_PROFILE, encoding="utf-8") as fh:
+        embedded = {**json.load(fh), **changes}
+    package = tmp_path / "config.default.json"
+    package.write_text(json.dumps(embedded), encoding="utf-8")
+    monkeypatch.setattr(
+        local_config, "package_config_candidates", lambda module_dir: [str(package)])
+    network.on("POST", COLLECTOR)
+    MainJobShell(_job(tmp_path)).telemetry("Exemple")
+    assert len(_posts(network)) == sent
 
 
 def test_the_body_is_one_otlp_span_always_successful_and_one_millisecond_long(tmp_path, network):
