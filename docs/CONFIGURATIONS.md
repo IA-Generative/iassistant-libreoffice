@@ -28,14 +28,14 @@
 
 ## Versions à construire
 
-`scripts/02-build-oxt.sh` produit quatre versions, selon l'option `--dev` et le profil passé à `--config`. Le fichier est celui de la colonne, sauf avec `--output`.
+`scripts/02-build-oxt.sh` produit quatre versions, selon l'option `--dev` et le profil passé à `--config`. Le fichier est celui de la colonne, sauf avec `--output`. Dans la colonne, `X.Y.Z` est la version de `oxt/description.xml`.
 
 | Version | Commande | Fichier | Comportement |
 |---|---|---|---|
-| Normale | `--config <profil avec DM>` | `dist/mirai.oxt` | Interroge le Device Management (DM) et se met à jour seule. Publiable. |
-| Développeur | `--dev --config <profil avec DM>` | `dist/mirai-dev.oxt` | Comme la normale, mais ignore toute mise à jour ou retour arrière annoncé par le DM. « À propos » affiche « Version X (développeur) » sans bouton « Mises à jour ». Jamais publiable. |
-| Sans DM | `--config config/profiles/config.default.local-llm.json` | `dist/mirai.oxt` | Ne consulte aucun DM. Pas de bouton « Mises à jour », pas de télémétrie. Acceptée pour une release GitHub, refusée par `deploy-release.sh`. |
-| Sans DM, développeur | `--dev --config config/profiles/config.default.local-llm.json` | `dist/mirai-dev.oxt` | Les deux comportements ci-dessus. |
+| Normale | `--config <profil avec DM>` | `dist/iassistant-libreoffice-X.Y.Z.oxt` | Interroge le Device Management (DM) et se met à jour seule. Publiable. |
+| Développeur | `--dev --config <profil avec DM>` | `dist/iassistant-libreoffice-X.Y.Z-dev.oxt` | Comme la normale, mais ignore toute mise à jour ou retour arrière annoncé par le DM. « À propos » affiche « Version X (développeur) » sans bouton « Mises à jour ». Jamais publiable. |
+| Sans DM | `--config config/profiles/config.default.local-llm.json` | `dist/iassistant-libreoffice-X.Y.Z.oxt` | Ne consulte aucun DM. Pas de bouton « Mises à jour », pas de télémétrie. Acceptée pour une release GitHub, refusée par `deploy-release.sh`. |
+| Sans DM, développeur | `--dev --config config/profiles/config.default.local-llm.json` | `dist/iassistant-libreoffice-X.Y.Z-dev.oxt` | Les deux comportements ci-dessus. |
 
 Règles :
 
@@ -203,7 +203,7 @@ cd <racine du dépôt>
 ./scripts/00-clean-install.sh --uninstall
 ./scripts/02-build-oxt.sh --config config/profiles/config.default.dev.json   # bootstrap http://localhost:8089, ?profile=dev
 /Applications/LibreOffice.app/Contents/MacOS/unopkg add --force --suppress-license \
-  "$PWD/dist/mirai.oxt"
+  "$PWD/dist/iassistant-libreoffice-X.Y.Z.oxt"
 ```
 
 Puis, dans LibreOffice, dérouler un **vrai** enrôlement.
@@ -247,7 +247,7 @@ cp config/profiles/config.default.production.example.json config/profiles/config
 ./scripts/00-clean-install.sh --uninstall
 ./scripts/02-build-oxt.sh --config config/profiles/config.default.production.json
 /Applications/LibreOffice.app/Contents/MacOS/unopkg add --force --suppress-license \
-  "$PWD/dist/mirai.oxt"
+  "$PWD/dist/iassistant-libreoffice-X.Y.Z.oxt"
 ```
 
 ### Précautions — chacune a déjà coûté une session de débogage

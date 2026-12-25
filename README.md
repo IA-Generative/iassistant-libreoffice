@@ -100,10 +100,12 @@ Chaque action génère une trace OpenTelemetry avec :
 ./scripts/02-build-oxt.sh --dev --config config/profiles/config.default.integration.json
 
 # Installer
-/Applications/LibreOffice.app/Contents/MacOS/unopkg add --force --suppress-license dist/mirai.oxt
+/Applications/LibreOffice.app/Contents/MacOS/unopkg add --force --suppress-license dist/iassistant-libreoffice-X.Y.Z.oxt
 ```
 
-Ou via l'interface : **Outils → Gestionnaire d'extensions → Ajouter** → sélectionner `dist/mirai.oxt`.
+Dans ces commandes, `X.Y.Z` est la version de `oxt/description.xml`.
+
+Ou via l'interface : **Outils → Gestionnaire d'extensions → Ajouter** → sélectionner `dist/iassistant-libreoffice-X.Y.Z.oxt`.
 
 ### Cycle de développement
 
@@ -175,7 +177,7 @@ Le pourcentage est calculé par un hash du `client_uuid` — c'est déterministe
 **Protection anti-boucle** : `target_version` comparée à la version courante (directives identiques ignorées) ; un target dont l'install a été bloquée n'est plus reproposé.
 
 **Diagnostic / test** :
-- `MIRAI_SELFTEST_UPDATE_BLOCKED=1` force la boîte « mise à jour bloquée » via *À propos ▸ Vérifier les mises à jour*, sans déployer de MAJ _(#7)_.
+- `MIRAI_SELFTEST_UPDATE_BLOCKED=1` force la boîte « mise à jour bloquée » via *À propos ▸ Vérifier les mises à jour*, sans déployer de MAJ _(#7)_. Le bouton « Mises à jour » n'existe que dans une version normale avec Device Management : ni une version `--dev`, ni une version sans DM.
 - Le dialogue *À propos* expose aussi un bouton **« Ouvrir dossier »** (même ouverture native que ci-dessus) pour tester localement, Mac inclus.
 
 > **Suivi du mécanisme de MAJ** : issue-parapluie **#9** · install in-process **#4** (singleton `.get` **#15**) · download failover **#16** · bouton « Ouvrir le dossier » **#7**/**#12** · cache binaire DM : IA-Generative/device-management#24.
@@ -245,9 +247,12 @@ config/profiles/               # Profils de configuration
 
 scripts/
 ├── 00-clean-install.sh        # Efface données locales, entrées Keychain, journaux LO, cache extension (--uninstall : retire aussi l'extension)
-├── 02-build-oxt.sh            # Produit dist/mirai.oxt
+├── 02-build-oxt.sh            # Produit dist/iassistant-libreoffice-X.Y.Z.oxt (-dev avec --dev)
+├── attach-release-package.sh  # Attache le paquet à une release GitHub, après contrôle
+├── check_release_package.py   # Refuse un paquet qui ne doit pas être publié
 ├── dev-launch.sh              # Build + install + launch LibreOffice
-└── deploy-release.sh          # Déploiement unifié via DM
+├── deploy-release.sh          # Déploiement unifié via DM
+└── oxt-path.sh                # Chemin du paquet de la version courante, sourcé par les autres scripts
 
 docs/
 ├── DEPLOY.md                  # Guide de déploiement complet
