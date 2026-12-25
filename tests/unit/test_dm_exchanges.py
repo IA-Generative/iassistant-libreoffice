@@ -3,6 +3,8 @@ fil : récupération de la configuration, enrôlement du poste et compte rendu d
 mise à jour, et acquittement des communications."""
 
 import hashlib
+import json
+import logging
 import os
 import threading
 import time
@@ -11,6 +13,7 @@ import webbrowser
 
 import pytest
 
+from src.mirai import local_config
 from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.shell import runtime as shell_runtime
 from tests.stubs.dm_responses import dm_response
@@ -480,6 +483,81 @@ def test_no_download_starts_for_the_installed_version_or_another_schema(
     _recover(_job(tmp_path, extension_version=installed))
     network.settle()
     assert network.requests("GET", PACKAGE) == []
+
+
+def _packaged(tmp_path, monkeypatch, **embedded):
+    """L'OXT installé embarque la configuration `embedded`."""
+    package = tmp_path / "oxt" / "config.default.json"
+    package.parent.mkdir()
+    package.write_text(json.dumps({"enabled": True, "bootstrap_urls": [DM_A], **embedded}),
+                       encoding="utf-8")
+    monkeypatch.setattr(
+        local_config, "package_config_candidates", lambda module_dir: [str(package)])
+
+
+@pytest.mark.parametrize("action", ["update", "rollback"])
+@pytest.mark.parametrize("urgency", ["normal", "deferred", "critical"])
+def test_a_developer_version_leaves_every_directive_aside(
+        tmp_path, network, monkeypatch, caplog, action, urgency):
+    """Ni téléchargement ni compte rendu ; le journal le dit, et le reste de la
+    réponse s'applique."""
+    _packaged(tmp_path, monkeypatch, developer=True)
+    served = _directed(action)
+    served["update"]["urgency"] = urgency
+    network.on("GET", CONFIG, served)
+    job = _job(tmp_path, extension_version="1.4.0")
+    with caplog.at_level(logging.INFO):
+        _recover(job)
+    network.settle()
+    assert [sent.url for sent in network.sent] == [DM_A + CONFIG]
+    assert len([line for line in caplog.messages if "1.5.0" in line]) == 1
+    assert job.get_config("llm_default_models", "") == "modele-du-dm"
+
+
+def test_only_the_package_makes_a_developer_version(
+        tmp_path, network, fast_clock, monkeypatch):
+    """La marque posée dans les réglages ou servie par le Device Management est ignorée."""
+    _packaged(tmp_path, monkeypatch)
+    served = _directed(developer=True)
+    served["config"]["developer"] = True
+    _update(tmp_path, network, served, developer=True)
+    assert network.requests("GET", PACKAGE)
+
+
+def test_nothing_but_the_package_ends_a_developer_version(tmp_path, network, monkeypatch):
+    _packaged(tmp_path, monkeypatch, developer=True)
+    served = _directed(developer=False)
+    served["config"]["developer"] = False
+    network.on("GET", CONFIG, served)
+    _recover(_job(tmp_path, extension_version="1.4.0", developer=False))
+    network.settle()
+    assert [sent.url for sent in network.sent] == [DM_A + CONFIG]
+
+
+@pytest.mark.parametrize("packaged, marked, downloads", [
+    ({}, True, [DM_A + PACKAGE] * 2),
+    ({"developer": True}, False, [])], ids=["normal", "developer"])
+def test_a_stored_answer_does_not_change_the_kind_of_version(
+        tmp_path, network, fast_clock, monkeypatch, packaged, marked, downloads):
+    """La réponse du Device Management relue au démarrage suivant ne fait pas une
+    version développeur, et n'y met pas fin."""
+    _packaged(tmp_path, monkeypatch, **packaged)
+    first = dm_response("v2")
+    first["config"].update({"developer": marked, "llm_default_models": "modele-premiere"})
+    network.on("GET", CONFIG, first)
+    network.on("GET", CONFIG, _directed())
+    network.on("GET", PACKAGE, status=404)
+    network.on("POST", STATUS)
+    _recover(_job(tmp_path, extension_version="1.4.0"))
+
+    shell_runtime.reset_for_tests()
+    restarted = make_job(config_dir=str(tmp_path), extension_version="1.4.0")
+    assert restarted.get_config("llm_default_models", "") == "modele-premiere"
+    assert _recover(restarted) is True
+    network.settle()
+
+    assert _asked(network) == [DM_A, DM_A]
+    assert [sent.url for sent in network.requests("GET", PACKAGE)] == downloads
 
 
 @pytest.mark.parametrize("package, status", [

@@ -60,6 +60,7 @@ _PLACEHOLDER_CASES = (
     ("settings.token_error_proxy", {"detail": "boom", "url": "http://p"}),
     ("settings.token_error_unreachable", {"detail": "boom", "url": "http://p"}),
     ("about.version", {"version": "1.2.3"}),
+    ("about.version_developer", {"version": "1.2.3"}),
     ("about.update_available", {"target": "0.0.2"}),
     ("about.downloading", {"target": "0.0.2"}),
     ("about.installed_restart", {"target": "0.0.2"}),

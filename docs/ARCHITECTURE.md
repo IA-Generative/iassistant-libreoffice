@@ -354,6 +354,19 @@ par base et le parcours des candidats vivent dans `shell/config_fetch.py`, qui r
 (`ShellRuntime.enrollment_lock`, `enrollment_generation`) parce que le DM fait tourner la paire à
 chaque `POST /enroll`.
 
+## Directive de mise à jour : `shell/update_directive.py`
+
+Une fonction, sans UNO : `to_apply(response, installed_version, developer_build)` rend la
+directive `update` ou `rollback` d'une réponse `/config` de schéma 2, ou `None`. `_fetch_config`
+l'appelle sur la réponse retenue, et `_schedule_update` ne reçoit que ce qu'elle rend. Chaque refus
+laisse une ligne dans le journal : pas de directive, version cible déjà installée, ou version
+développeur.
+
+La marque développeur est lue par `LocalConfig.developer_build()` (`local_config.py`) : elle vit
+dans le `config.default.json` embarqué dans l'OXT, écrit par `02-build-oxt.sh --dev` seul. Ni
+`settings.json` ni le DM ne la posent ni ne l'effacent. `entrypoint._show_about_dialog` s'en sert
+pour le libellé « Version X (développeur) » et pour masquer le bouton « Mises à jour ».
+
 ## Fonctions coupées par le DM : `feature_flags.py`
 
 Module commun, bibliothèque standard seulement. Le bloc `features` de la réponse `/config`

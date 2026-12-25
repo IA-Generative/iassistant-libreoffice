@@ -178,6 +178,11 @@ class LocalConfig:
                 return data
         return {}
 
+    def developer_build(self):
+        """Vrai pour un OXT construit avec --dev. La marque n'est lue que dans
+        l'OXT : ni les réglages ni le DM ne changent la nature d'une version."""
+        return self.package().get("developer") is True
+
     def settings(self):
         path = self._path(SETTINGS_FILE)
         return read_json(path) if path else {}

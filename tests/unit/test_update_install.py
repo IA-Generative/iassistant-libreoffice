@@ -7,11 +7,13 @@ import tempfile
 import time
 from unittest.mock import MagicMock
 
+import pytest
+
 from tests.stubs.uno_stubs import install, make_job
 
 install()
 
-from src.mirai import entrypoint
+from src.mirai import entrypoint, local_config
 from src.mirai.shell import runtime as shell_runtime
 
 # La voie du Gestionnaire des extensions remplace atomiquement une extension
@@ -132,6 +134,28 @@ def test_reconcile_keeps_fresh_pending_state(tmp_path):
     job._report_update_status.assert_not_called()
     assert os.path.isfile(os.path.join(pend, "update_state.json"))
     assert os.path.isfile(os.path.join(pend, "mirai_update.oxt"))
+
+
+@pytest.mark.parametrize("stage, active", [
+    ("postponed", "0.0.1.0.32"), ("installed_inprocess", "0.0.1.0.31")])
+def test_a_developer_version_leaves_the_pending_update_to_the_normal_one(
+        monkeypatch, tmp_path, stage, active):
+    """Installée par-dessus une version normale, elle ne rend pas compte de la mise à
+    jour restée en attente : la version normale la clora à son retour."""
+    monkeypatch.setattr(entrypoint, "_RECONCILE_RECHECK_SECONDS", 0.01)
+    package = tmp_path / "config.default.json"
+    package.write_text('{"developer": true}', encoding="utf-8")
+    monkeypatch.setattr(
+        local_config, "package_config_candidates", lambda module_dir: [str(package)])
+    job, pend = _job_with_state(tmp_path, {
+        "campaign_id": 7, "target_version": "0.0.1.0.32",
+        "version_before": "0.0.1.0.31", "stage": stage, "ts": time.time(),
+    }, current_version=active)
+
+    job._reconcile_update_state(at_startup=True)
+
+    job._report_update_status.assert_not_called()
+    assert os.path.isfile(os.path.join(pend, "update_state.json"))
 
 
 def test_reconcile_reports_failed_at_startup_when_target_never_became_active(monkeypatch, tmp_path):

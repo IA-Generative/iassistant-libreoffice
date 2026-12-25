@@ -43,6 +43,7 @@
   "about.title": "Sobre o IA'ssistant MIrAI",
   "about.window_title": "MIrAI — IA'ssistant LibreOffice",
   "about.version": "Versão {version}",
+  "about.version_developer": "Versão {version} (desenvolvedor)",
   "about.desc": "Extensão do LibreOffice que integra um assistente de IA no Writer e no Calc. Selecione texto e use o menu MIrAI para gerar, editar, resumir, reformular ou ajustar o comprimento dos seus documentos.",
   "about.program": "Programa MIrAI — Ministério do Interior",
   "about.changelog_title": "Últimas novidades",

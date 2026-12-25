@@ -154,7 +154,7 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, sso_session, token_refresh
+from .shell import config_fetch, dm_bases, sso_session, token_refresh, update_directive
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
@@ -1006,16 +1006,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 meta = config_data.get("meta") if isinstance(config_data.get("meta"), dict) else {}
                 self.runtime.config_answered(self, base_url, config_data)
                 if meta.get("schema_version") == 2:
-                    update_directive = config_data.get("update")
-                    if isinstance(update_directive, dict) and update_directive.get("action") in ("update", "rollback"):
-                        target_ver = str(update_directive.get("target_version", "")).strip()
-                        current_ver = str(self._get_extension_version() or "").strip()
-                        if target_ver and current_ver and target_ver == current_ver:
-                            log_to_file(f"Update skipped: already at target version {target_ver}")
-                        else:
-                            self._schedule_update(update_directive)
-                    else:
-                        log_to_file("No update directive in EnrichedConfigResponse")
+                    directive = update_directive.to_apply(
+                        config_data, self._get_extension_version(),
+                        self._local_config().developer_build())
+                    if directive:
+                        self._schedule_update(directive)
                 self.config_cache = config_data
                 self.config_loaded_at = now
                 self._config_last_failure_at = 0
@@ -2004,10 +1999,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
           le registre garde l'ancienne version jusqu'au redémarrage : on ne
           conclut rien ;
         - état illisible ou périmé (> 14 jours) → purge silencieuse ;
-        - sinon (mise à jour encore en attente) → no-op, l'état est conservé.
+        - mise à jour encore en attente, ou version développeur → état conservé.
         """
         path = self._update_state_path()
-        if not path or not os.path.isfile(path):
+        if not path or not os.path.isfile(path) or self._local_config().developer_build():
             return
         try:
             with open(path, encoding="utf-8") as fh:
@@ -4412,9 +4407,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
 
         # Version
         version = self._get_extension_version() or "0.1.0"
+        developer = self._local_config().developer_build()
         add("about_version", "FixedText",
             HORI_MARGIN, y, WIDTH - HORI_MARGIN * 2, 16,
-            {"Label": _t("about.version", version=version),
+            {"Label": _t("about.version_developer" if developer else "about.version", version=version),
              "FontHeight": _UI["font_label"],
              "TextColor": _UI["text_secondary"], "Align": 1})
         y += 22
@@ -4481,8 +4477,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             btn_update_props["ImagePosition"] = 0
             btn_update_props["ImageAlign"] = 0
 
-        btn_update = add("about_btn_update", "Button",
-            HORI_MARGIN, btn_y, BTN_WIDTH, BTN_HEIGHT, btn_update_props)
+        # Une version qui ne se met jamais à jour n'a rien à vérifier.
+        btn_update = None
+        if self._device_management_enabled() and not developer:
+            btn_update = add("about_btn_update", "Button",
+                HORI_MARGIN, btn_y, BTN_WIDTH, BTN_HEIGHT, btn_update_props)
 
         # Close button
         btn_close = add("about_btn_close", "Button",

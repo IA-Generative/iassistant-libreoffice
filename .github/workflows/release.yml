@@ -62,4 +62,4 @@ jobs:
       - name: Attach the OXT to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$TAG" "dist/mirai-$VERSION.oxt"
+        run: ./scripts/attach-release-package.sh "$TAG" "dist/mirai-$VERSION.oxt"
