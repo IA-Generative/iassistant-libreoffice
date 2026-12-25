@@ -11,6 +11,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT_DIR/scripts/oxt-path.sh"
 cd "$ROOT_DIR"
 
 DO_INSTALL=true
@@ -36,7 +37,7 @@ scripts/02-build-oxt.sh
 
 echo ""
 echo "==> [4/5] Vérification de l'archive"
-OXT="$ROOT_DIR/dist/mirai.oxt"
+OXT="$(default_oxt_path "$ROOT_DIR")"
 [ -f "$OXT" ] || { echo "KO: .oxt manquant"; exit 1; }
 if unzip -l "$OXT" | rg -q "META-INF/manifest.xml|main.py|src/mirai/entrypoint.py|config.default.json"; then
   echo "    OK archive cohérente ($OXT)"

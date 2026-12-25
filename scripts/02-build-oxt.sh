@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-EXTENSION_NAME="mirai"
+source "$ROOT_DIR/scripts/oxt-path.sh"
 
 INSTALL_AFTER_BUILD=false
 RESTART_LIBREOFFICE=false
@@ -20,8 +20,10 @@ Options:
   --install                 Install extension after build (unopkg)
   --restart                 Restart LibreOffice after install
   --config <path>           Config file to embed as config.default.json
-  --output <path>           Output OXT file path (default: ./dist/mirai.oxt,
-                            ./dist/mirai-dev.oxt with --dev)
+  --output <path>           Output OXT file path (default:
+                            ./dist/iassistant-libreoffice-<version>.oxt,
+                            ./dist/iassistant-libreoffice-<version>-dev.oxt
+                            with --dev)
   --dev                     Developer version: never updates itself, refused at
                             release (docs/CONFIGURATIONS.md)
   -h, --help                Show this help
@@ -136,9 +138,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$OUTPUT_PATH" ]; then
-  # Un nom à part : `dist/mirai.oxt` est le fichier que l'on envoie au DM.
-  [ "$DEV_BUILD" = true ] && EXTENSION_NAME="${EXTENSION_NAME}-dev"
-  OUTPUT_PATH="$ROOT_DIR/dist/${EXTENSION_NAME}.oxt"
+  # Un nom à part : le fichier sans suffixe est celui que l'on envoie au DM.
+  SUFFIX=""
+  [ "$DEV_BUILD" = true ] && SUFFIX="-dev"
+  OUTPUT_PATH="$(default_oxt_path "$ROOT_DIR" "$SUFFIX")"
 fi
 
 require_cmd zip
