@@ -127,3 +127,20 @@ def test_the_build_refuses_a_profile_that_lies_about_the_version(
     assert done.returncode != 0
     assert built == []
     assert said in done.stderr
+
+
+def test_the_release_attaches_the_package_named_after_its_version(tree, tmp_path):
+    """Rejoue les deux dernières étapes de `release.yml`, avec un faux `gh`."""
+    workflow = (tree / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    build, attach = re.findall(r"^ +run: (\./scripts/.+)$", workflow, re.MULTILINE)
+    shutil.copy2(tree / DEV_PROFILE, tmp_path / "config.production.json")
+    gh = tmp_path / "gh"
+    gh.write_text('#!/usr/bin/env bash\n[ -f "${@: -1}" ] && echo "gh $*"\n', encoding="utf-8")
+    gh.chmod(0o755)
+    shutil.rmtree(tree / "dist", ignore_errors=True)
+    done = subprocess.run(["bash", "-ec", f"{build}\n{attach}"], cwd=tree,
+                          env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                               "RUNNER_TEMP": str(tmp_path), "TAG": "v9.8.7", "VERSION": "9.8.7"},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert f"gh release upload v9.8.7 dist/{PACKAGE}" in done.stdout.splitlines()
