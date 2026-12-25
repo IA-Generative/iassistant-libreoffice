@@ -6,15 +6,16 @@
 #
 # Options:
 #   --doc <path>     Document to open (default: tests/fixtures/sample.odt)
-#   --no-build       Skip OXT build (use existing dist/mirai.oxt)
+#   --no-build       Skip OXT build (use the package of the current version)
 #   --config <path>  Config file passed to 02-build-oxt.sh
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT_DIR/scripts/oxt-path.sh"
 SOFFICE="/Applications/LibreOffice.app/Contents/MacOS/soffice"
 UNOPKG="/Applications/LibreOffice.app/Contents/MacOS/unopkg"
-OXT_PATH="$ROOT_DIR/dist/mirai.oxt"
+OXT_PATH="$(default_oxt_path "$ROOT_DIR")"
 TEST_DOC="$ROOT_DIR/tests/fixtures/sample.odt"
 DO_BUILD=true
 BUILD_EXTRA_ARGS=()
