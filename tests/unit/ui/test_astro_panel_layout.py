@@ -2,6 +2,7 @@
 lignes, rien ne se chevauche, rien ne dépasse du volet."""
 
 import math
+from datetime import datetime
 from types import SimpleNamespace
 
 from tests.stubs import uno_stubs
@@ -64,7 +65,10 @@ def test_the_longest_reports_fit_in_the_result_zone():
 
 def test_the_states_of_step_one_fit_under_its_buttons():
     height = _drawn()["s1_state"][4]
-    for text in (astro.READ_ONLY, astro.NO_ACCESS, astro.explain_check("ok", 3)[0],
+    named = {"name": "Préfecture de la Seine-Maritime et de la région Normandie", "known": True,
+             "last": datetime(2026, 1, 1).astimezone()}
+    for text in (astro.READ_ONLY, astro.NO_ACCESS, astro.explain_check("ok", 1234, named)[0],
+                 astro.explain_check("ok", 0, named)[0],
                  astro.explain_check("INJOIGNABLE", 0)[0]):
         assert height >= _lines(text) * astro.LINE, text
 

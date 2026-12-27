@@ -15,6 +15,7 @@ dont elle a relevé le rang, un tri de l'agent au milieu les décalerait.
 
 import re
 import threading
+from datetime import datetime, timedelta
 
 import uno
 import unohelper
@@ -35,6 +36,8 @@ except ImportError:  # hors LibreOffice
 TITLE = "Astro · tableau de suivi"
 DANGER = 0xB10000         # rouge sombre du bouton « Arrêter »
 DANGER_HOVER = 0x8A0000
+# Au-delà, la dernière synchro d'Astro avec Télérecours est signalée comme ancienne.
+STALE = timedelta(hours=36)
 LINE = 18               # hauteur d'une ligne de texte du parcours
 RESULT_LINES = 7        # le plus long des comptes rendus, à la largeur du parcours
 PREVIEW = "Astro · simulation"
@@ -120,14 +123,36 @@ def explain(outcome):
     return " ".join([text] + extras), "success"
 
 
-def explain_check(status, waiting):
+def explain_source(source, now=None):
+    """D'où viennent les données et de quand elles datent : (phrase, vrai si la
+    date est ancienne). ("", faux) quand Astro n'en dit rien."""
+    if not source or not (source["name"] or source["known"]):
+        return "", False
+    name = source["name"] or "Astro"
+    if not source["known"]:
+        return f"Données de : {name}.", False
+    last = source["last"]
+    if last is None:
+        return f"{name} : Astro n'a encore fini aucune synchro avec Télérecours.", True
+    now = now or datetime.now().astimezone()
+    old = now - last > STALE
+    return (f"{name} : dernière synchro avec Télérecours le {last:%d/%m/%Y} à "
+            f"{last:%H} h {last:%M}." + (" C'est ancien." if old else "")), old
+
+
+def explain_check(status, waiting, source=None, now=None):
     """Le résultat de « Vérifier Astro » : (texte, ton)."""
     if status != "ok":
         return REASONS.get(status, REASONS["REPONSE"]), "error"
+    where, old = explain_source(source, now)
     if waiting:
         return (f"Astro répond, mais calcule encore {plural(waiting, 'ligne', 'lignes')}. "
-                "Attendez quelques minutes, puis vérifiez à nouveau."), "warning"
-    return "✓ Astro répond et a fini ses calculs. Vous pouvez continuer.", "success"
+                "Attendez quelques minutes, puis vérifiez à nouveau. " + where).strip(), "warning"
+    if old:
+        return (f"Astro répond. {where} Lancez d'abord la synchro dans Astro "
+                "(bouton « Ouvrir Astro »)."), "warning"
+    return f"✓ Astro répond et a fini ses calculs. {where}".strip() + (
+        "" if where else " Vous pouvez continuer."), "success"
 
 
 def _bases(*interfaces):
@@ -257,7 +282,7 @@ def windows_beside(parent, panel):
 
 class Panel:
     WIDTH = 364
-    HEIGHT = 820
+    HEIGHT = 840
 
     def __init__(self, session, doc, form=None):
         """`form` : les contrôles de l'onglet du volet latéral ; sans lui, le
@@ -314,7 +339,7 @@ class Panel:
         f.button("check", "Vérifier Astro", 16, y, half, 26, self.check_astro)
         f.button("access", "Enregistrer mon accès", 16, y, half, 26, self.ask_access)
         f.button("open", "Ouvrir Astro", 24 + half, y, half, 26, self.open_astro)
-        text("s1_state", "", 4)
+        text("s1_state", "", 5)
         heading("s2", "2 · Voir ce qui va changer")
         text("s2_text", STEP_2, 3)
         f.button("simulate", "Faire un essai (rien n'est écrit)", 16, row(26, 8), w, 26,
@@ -466,8 +491,8 @@ class Panel:
         self.form.set_label("s1_state", "Vérification en cours…", "primary")
 
         def done(result, error):
-            status, waiting = result if error is None else ("REPONSE", None)
-            self.check = explain_check(status, waiting)
+            status, waiting, source = result if error is None else ("REPONSE", None, None)
+            self.check = explain_check(status, waiting, source)
             self.session.shell.telemetry("AstroCheck", {"astro.status": status})
             self.session.log(f"[astro] vérification : {status}")
             self.render()

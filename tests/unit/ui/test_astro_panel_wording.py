@@ -1,5 +1,7 @@
 """Volet « Astro » : ce que l'agent lit après un essai, une mise à jour, un arrêt."""
 
+from datetime import datetime, timedelta
+
 from tests.stubs.uno_stubs import install
 
 install()
@@ -78,3 +80,31 @@ def test_astro_still_computing_asks_to_wait_before_updating():
 def test_astro_unreachable_says_what_to_check():
     text, tone = panel.explain_check("INJOIGNABLE", None)
     assert tone == "error" and "réseau du ministère" in text
+
+
+NOW = datetime(2026, 12, 27, 10, 0).astimezone()
+
+
+def _source(hours_ago, name="Préfecture fictive"):
+    return {"name": name, "known": True, "last": NOW - timedelta(hours=hours_ago)}
+
+
+def test_a_recent_sync_is_dated_under_the_name_of_the_organisation_read():
+    text, tone = panel.explain_check("ok", 0, _source(2), NOW)
+    assert tone == "success"
+    assert "Préfecture fictive : dernière synchro avec Télérecours le 27/12/2026 à 08 h 00." in text
+
+
+def test_an_old_sync_sends_the_agent_to_astro_before_updating():
+    text, tone = panel.explain_check("ok", 0, _source(72), NOW)
+    assert tone == "warning" and "C'est ancien." in text and "Ouvrir Astro" in text
+
+
+def test_an_astro_that_never_finished_a_sync_is_a_warning():
+    text, tone = panel.explain_check("ok", 0, {"name": "", "known": True, "last": None}, NOW)
+    assert tone == "warning" and "aucune synchro" in text
+
+
+def test_an_astro_that_does_not_date_its_sync_still_lets_the_agent_go_on():
+    assert panel.explain_check("ok", 0, {"name": "", "known": False, "last": None}, NOW) == (
+        "✓ Astro répond et a fini ses calculs. Vous pouvez continuer.", "success")

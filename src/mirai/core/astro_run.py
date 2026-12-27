@@ -15,6 +15,7 @@ import gc
 import secrets
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from ..vendor import astro_synchro as vendor
 
@@ -205,13 +206,30 @@ def save_access(workbook, token, address):
 
 
 def check_access(address, token, *, create_client=vendor.ClientAstro):
-    """Une seule lecture d'Astro, sa tête : rend ("ok", lignes en attente) ou
-    (motif, None). Réseau : thread de travail."""
+    """Une seule lecture d'Astro, sa tête : rend ("ok", lignes en attente, source)
+    ou (motif, None, None). `source` : voir `source_of`. Réseau : thread de travail."""
     try:
         head = create_client(address, token).tete()
     except vendor.ErreurAstro as error:
-        return error.code, None
-    return "ok", head.get("en_attente")
+        return error.code, None, None
+    return "ok", head.get("en_attente"), source_of(head)
+
+
+def source_of(head):
+    """D'où viennent les données, d'après la tête d'Astro : le nom de
+    l'organisation lue ("" si Astro ne le dit pas), et la fin de sa dernière
+    synchro avec Télérecours. `known` est faux quand Astro ne rend pas cette
+    date (version d'avant) ; `last` vaut None quand aucune synchro n'a abouti."""
+    organisation = head.get("organisation")
+    organisation = organisation if isinstance(organisation, dict) else {}
+    code = str(organisation.get("code") or "")
+    name = str(organisation.get("nom") or "") or (f"Organisation {code}" if code else "")
+    last = None
+    try:
+        last = datetime.fromisoformat(str(head.get("derniere_synchro"))).astimezone()
+    except ValueError:
+        pass
+    return {"name": name, "known": "derniere_synchro" in head, "last": last}
 
 
 def run(workbook, mode, *, code, call, stop, progress,

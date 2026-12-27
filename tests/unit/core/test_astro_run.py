@@ -4,6 +4,7 @@ geste sur le classeur repasse par le thread principal, et ce qui en sort
 
 import re
 import threading
+from datetime import UTC, datetime
 
 import pytest
 
@@ -303,7 +304,8 @@ def test_saving_a_new_token_keeps_the_address_in_place(workbook):
 
 
 def test_checking_the_access_reads_the_head_of_astro_once():
-    assert run.check_access("https://astro.invalid", "j", create_client=ScriptedAstro) == ("ok", 0)
+    assert run.check_access("https://astro.invalid", "j", create_client=ScriptedAstro)[:2] == (
+        "ok", 0)
 
 
 def test_checking_the_access_names_the_refusal():
@@ -311,4 +313,20 @@ def test_checking_the_access_names_the_refusal():
         return ScriptedAstro(error=vendor.ErreurAstro("JETON_REFUSE"))
 
     assert run.check_access("https://astro.invalid", "j", create_client=refused) == (
-        "JETON_REFUSE", None)
+        "JETON_REFUSE", None, None)
+
+
+def test_the_head_of_astro_names_the_organisation_read_and_dates_its_last_sync():
+    source = run.source_of({"organisation": {"code": "93", "nom": "Préfecture fictive"},
+                            "derniere_synchro": "2026-12-17T08:00:00+00:00"})
+    assert source["name"] == "Préfecture fictive" and source["known"]
+    assert source["last"].astimezone(UTC) == datetime(2026, 12, 17, 8, tzinfo=UTC)
+
+
+def test_an_organisation_without_a_name_is_called_by_its_code():
+    assert run.source_of({"organisation": {"code": "93", "nom": None}})["name"] == "Organisation 93"
+
+
+def test_no_sync_finished_yet_is_told_apart_from_an_astro_that_does_not_say():
+    assert run.source_of({"derniere_synchro": None}) == {"name": "", "known": True, "last": None}
+    assert run.source_of({}) == {"name": "", "known": False, "last": None}
