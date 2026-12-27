@@ -310,7 +310,7 @@ def _conclude(outcome, summary, workbook):
     outcome.remarks = tuple(getattr(workbook, "remarques", ()))
 
 
-def diagnostic(outcome, state, versions, *, relay=False):
+def diagnostic(outcome, state, versions, *, session=False):
     """Le texte que l'agent copie pour l'assistance : rien du tableau, rien d'un
     secret. `state` vient de `workbook_state`, `versions` de la coquille."""
     lines = [
@@ -318,7 +318,7 @@ def diagnostic(outcome, state, versions, *, relay=False):
         f"Code d'assistance : {outcome.code if outcome else 'aucune mise à jour lancée'}",
         f"MIrAI {versions.get('plugin') or '?'} · LibreOffice {versions.get('office') or '?'}"
         f" · macro {vendor_revision()}",
-        f"Accès à Astro : {'relais du DM' if relay else 'jeton du classeur'}"
+        f"Accès à Astro : {'connexion MIrAI de l’agent' if session else 'jeton du classeur'}"
         f" · onglet Astro {_yes(state.get('settings'))}"
         f" · jeton {_yes(state.get('token'))} · adresse {_yes(state.get('address'))}",
         f"Classeur : lecture seule {_yes(state.get('read_only'))}"

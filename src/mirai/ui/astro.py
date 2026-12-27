@@ -20,8 +20,9 @@ from datetime import datetime, timedelta
 import uno
 import unohelper
 
-from ..core import astro_run, astro_synchro
+from ..core import astro_agent, astro_run, astro_synchro
 from ..core.burst import Burst
+from ..core.shell_facade import SESSION_SIGNED_OUT
 from ..core.ui_thread import MainThreadDispatcher
 from . import astro_deck as deck
 from . import dsfr
@@ -74,11 +75,21 @@ BUSY = ("Ne touchez pas au tableau pendant la mise à jour : il est verrouillé 
 READ_ONLY = ("Ce classeur est ouvert en lecture seule (un collègue l'a peut-être ouvert). "
              "Ouvrez-le en écriture pour le mettre à jour.")
 NO_ACCESS = "Il manque l'accès à Astro pour ce classeur : cliquez sur « Enregistrer mon accès »."
+SIGN_IN = ("Votre connexion MIrAI est fermée : cliquez sur « Me connecter à MIrAI ». "
+           "Elle sert aussi à lire Astro, vous n'avez rien d'autre à saisir.")
+CHOOSE = ("Dites de quelle préfecture ce tableau suit les dossiers : cliquez sur "
+          "« Vérifier Astro » et choisissez-la.")
 UNEXPECTED = "Une erreur inattendue s'est produite. Donnez le code d'assistance à votre support."
 
 # Ce que chaque arrêt veut dire pour l'agent, et quoi faire. Les arrêts absents
 # d'ici gardent le message de la macro, écrit pour lui.
 REASONS = {
+    astro_agent.SIGNED_OUT: ("Astro n'a pas reconnu votre connexion MIrAI. Cliquez sur "
+                             "« Me connecter à MIrAI », puis réessayez."),
+    astro_agent.FORBIDDEN: ("Votre compte ne donne pas accès, dans Astro, à la préfecture de ce "
+                            "tableau. Donnez le code d'assistance à votre support."),
+    astro_agent.NONE: ("Votre compte n'est rattaché à aucune préfecture dans Astro. Demandez "
+                       "ce rattachement à votre référent Astro."),
     "JETON_REFUSE": ("Astro refuse le jeton d'accès de ce classeur. Demandez-en un nouveau à "
                      "votre référent Astro, puis cliquez sur « Enregistrer mon accès »."),
     "INJOIGNABLE": ("Astro ne répond pas. Vérifiez que le poste est bien sur le réseau du "
@@ -304,6 +315,29 @@ def reset_for_tests():
     _session[0] = None
 
 
+class OrganisationDialog(Form):
+    """Un agent de plusieurs préfectures dit laquelle ce tableau suit. Rend son code."""
+
+    def __init__(self, session, choices):
+        super().__init__(session, "Quelle préfecture pour ce tableau ?", 440, 300)
+        self.codes = [code for code, _name in choices]
+        self.label("intro", "Vous avez accès à plusieurs préfectures dans Astro. Choisissez "
+                   "celle dont ce tableau suit les dossiers : il ne lira plus qu'elle.",
+                   16, 12, 408, 34, multiline=True)
+        self.listbox("list", 16, 52, 408, 170)
+        self.set_items("list", [f"{name} ({code})" for code, name in choices])
+        self.label("error", "", 16, 228, 408, 18, tone="error")
+        self.button("save", "Choisir", 16, 252, 150, 28, self.validate, primary=True)
+        self.button("cancel", "Annuler", 176, 252, 100, 28, self.close)
+
+    def validate(self):
+        picked = self.selected("list")
+        if not picked:
+            self.set_label("error", "Cliquez sur une préfecture de la liste.")
+            return
+        self.close(self.codes[picked[0]])
+
+
 class AccessDialog(Form):
     """Premier usage : le jeton d'accès, et l'adresse d'Astro si le DM ne la donne pas."""
 
@@ -465,6 +499,7 @@ class Panel:
         y = row(26)
         f.button("check", "Vérifier Astro", 16, y, half, 26, self.check_astro)
         f.button("access", "Enregistrer mon accès", 16, y, half, 26, self.ask_access)
+        f.button("signin", "Me connecter à MIrAI", 16, y, half, 26, self.sign_in)
         f.button("open", "Ouvrir Astro", 24 + half, y, half, 26, self.open_astro)
         text("s1_state", "", 5)
         heading("s2", "2 · Voir ce qui va changer")
@@ -524,12 +559,16 @@ class Panel:
 
     def render(self):
         f, state = self.form, self.state()
-        ready = state["token"] and state["address"] and not state["read_only"]
+        agent = self.agent()
+        signed_out = agent and self.signed_out()
+        ready = ((agent and not signed_out) or (state["token"] and state["address"])) \
+            and not state["read_only"]
         idle = not self.running
         # Pendant une mise à jour les boutons restent à leur place, grisés : un
         # écran dont les boutons disparaissent laisse croire à une panne. Seul le
         # bouton de l'étape 3 cède sa place au lien « Arrêter ».
-        self._offer("access", not ready and not state["read_only"], idle)
+        self._offer("access", not ready and not agent and not state["read_only"], idle)
+        self._offer("signin", signed_out and not state["read_only"], idle)
         self._offer("check", ready, idle)
         self._offer("open", bool(self.address()), idle)
         self._offer("simulate", ready, idle)
@@ -538,6 +577,8 @@ class Panel:
         f.show("stop", self.running)
         if state["read_only"]:
             f.set_label("s1_state", READ_ONLY, "error")
+        elif signed_out:
+            f.set_label("s1_state", SIGN_IN, "warning")
         elif not ready:
             f.set_label("s1_state", NO_ACCESS, "warning")
         elif self.check is not None:
@@ -581,6 +622,70 @@ class Panel:
             written = ""
         return written or astro_synchro.default_address(self.session.shell)
 
+    def agent(self):
+        """Vrai si ce classeur se lit avec la connexion MIrAI de l'agent : il n'a
+        alors ni jeton ni adresse à saisir."""
+        try:
+            token = astro_run.access(self.workbook)[1]
+        except Exception:
+            token = ""
+        return astro_agent.offered(self.session.shell, token)
+
+    def signed_out(self):
+        try:
+            return self.session.shell.session_state() == SESSION_SIGNED_OUT
+        except Exception:
+            return False        # sans information, ne pas crier à la déconnexion
+
+    def sign_in(self):
+        if self.running:
+            return
+        self.session.shell.sign_in()
+        self.check = None
+        self.render()
+
+    def _connection(self):
+        return astro_agent.Connection(self.session.shell,
+                                      astro_agent.stored_organisation(self.doc))
+
+    def _adopt(self, code):
+        """Attache la préfecture lue à ce classeur. Vrai si elle y est."""
+        try:
+            if code and astro_agent.stored_organisation(self.doc) != code:
+                astro_agent.store_organisation(self.doc, code)
+                self.session.log("[astro] préfecture attachée au classeur")
+        except Exception as exc:
+            self.session.log(f"[astro] préfecture non attachée : {type(exc).__name__}")
+        return bool(code) and astro_agent.stored_organisation(self.doc) == code
+
+    def _check_with_session(self, then=None):
+        """« Vérifier Astro » avec la connexion de l'agent ; `then` suit une
+        vérification réussie."""
+        connection = self._connection()
+        self.form.set_label("s1_state", "Vérification en cours…", "primary")
+
+        def done(result, error):
+            status, waiting, head, choices = (
+                result if error is None else ("REPONSE", None, None, []))
+            self.session.shell.telemetry("AstroCheck", {"astro.status": status})
+            self.session.log(f"[astro] vérification : {status}")
+            if status == astro_agent.CHOOSE:
+                picked = OrganisationDialog(self.session, choices).run()
+                if picked and self._adopt(picked):
+                    self._check_with_session(then)
+                    return
+                self.check = (CHOOSE, "warning")
+                self.render()
+                return
+            attached = status == "ok" and self._adopt(connection.organisation)
+            source = astro_run.source_of(head) if head else None
+            self.check = explain_check(status, waiting, source)
+            self.render()
+            if attached and then is not None:
+                then()
+
+        background(self.session, lambda: astro_agent.check(connection), done)
+
     def open_astro(self):
         if self.running:
             return
@@ -608,6 +713,9 @@ class Panel:
 
     def check_astro(self):
         if self.running:
+            return
+        if self.agent():
+            self._check_with_session()
             return
         address, token = astro_run.access(self.workbook)
         if not _ADDRESS.match(address):
@@ -643,6 +751,15 @@ class Panel:
     def start(self, mode):
         if self.running:
             return
+        agent = self.agent()
+        if agent and not astro_agent.stored_organisation(self.doc):
+            # Le classeur ne sait pas encore quelle préfecture il lit : la
+            # vérification le lui apprend, puis la mise à jour part.
+            self._check_with_session(then=lambda: self.start(mode))
+            return
+        connection = self._connection() if agent else None
+        if agent and not self._mark_session():
+            return
         self.running = True
         self.stop.clear()
         self.note = ""
@@ -658,6 +775,7 @@ class Panel:
         def work():
             return astro_run.run(
                 self.workbook, mode, code=code, stop=self.stop, call=on_main_thread,
+                create_client=connection.client if agent else astro_run.vendor.ClientAstro,
                 progress=lambda text: dispatcher.post(lambda: self.progress(text)))
 
         def done(outcome, error):
@@ -666,6 +784,8 @@ class Panel:
             if outcome is None:
                 outcome = astro_run.Outcome(code=code, mode=mode,
                                             motif=type(error).__name__, message=UNEXPECTED)
+            if agent and outcome.motif == "JETON_REFUSE":
+                outcome.motif = astro_agent.SIGNED_OUT
             self.outcome = outcome
             self.session.shell.telemetry("AstroSynchro", outcome.telemetry())
             self.session.log(
@@ -675,6 +795,22 @@ class Panel:
             self.bring_to_front()
 
         background(self.session, work, done)
+
+    def _mark_session(self):
+        """Écrit dans l'onglet « Astro » que ce classeur se lit avec la connexion
+        de l'agent : la macro refuse de partir sans rien en B3. Vrai si c'est fait."""
+        try:
+            address, token = astro_run.access(self.workbook)
+            default = astro_synchro.default_address(self.session.shell)
+            if not token or not address:
+                astro_run.save_access(self.workbook, "" if token else astro_agent.MARK,
+                                      "" if address else default)
+            return True
+        except Exception as exc:
+            self.session.log(f"[astro] connexion non notée dans le classeur : {type(exc).__name__}")
+            self.note = "Ce classeur n'a pas pu être préparé pour Astro."
+            self.render()
+            return False
 
     def ask_stop(self):
         if self.running:
@@ -754,7 +890,8 @@ class Panel:
 
     # -- assistance -------------------------------------------------------------
     def diagnostic(self):
-        return astro_run.diagnostic(self.outcome, self.state(), self.session.shell.versions())
+        return astro_run.diagnostic(self.outcome, self.state(), self.session.shell.versions(),
+                                    session=self.agent())
 
     def copy_diagnostic(self):
         if self.running:

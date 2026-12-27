@@ -76,7 +76,8 @@ def test_the_states_of_step_one_fit_under_its_buttons():
 def test_nothing_overlaps_and_nothing_leaves_the_panel():
     boxes = _drawn()
     # Zones qui se remplacent au même endroit : une seule est montrée à la fois.
-    swapped = [{"check", "access"}, {"write", "stop"}]
+    swapped = [{"check", "access"}, {"check", "signin"}, {"access", "signin"},
+               {"write", "stop"}]
     names = sorted(boxes)
     for name in names:
         _text, x, y, w, h = boxes[name]
