@@ -529,6 +529,13 @@ class Panel:
 
         f.label("title", "Mettre à jour mon tableau avec Astro", 16, row(22, 2), w, 22,
                 bold=True, size=10)
+        # Le code d'assistance en tête : la place que LibreOffice laisse à l'onglet
+        # dépend de la fenêtre et des barres d'outils de chacun, et c'est le bas qui
+        # sort de l'écran. Au téléphone, l'agent doit le lire sans faire défiler.
+        heading("assist", "Besoin d'aide ? Au téléphone, donnez ce code :", tone="text_body")
+        y = row(26)
+        f.label("code", "", 16, y + 2, half, 20, bold=True, size=11, tone="primary")
+        f.button("copy", "Copier le diagnostic", 24 + half, y, half, 26, self.copy_diagnostic)
         text("intro", "Astro recopie ses dossiers dans votre tableau de suivi. "
              "Suivez les trois étapes, de haut en bas.", 2)
         heading("s1", "1 · D'abord : Astro est-il à jour ?")
@@ -549,12 +556,6 @@ class Panel:
         f.button("write", "Mettre à jour mon tableau", 16, y, w, 30, self.write, primary=True)
         danger_button(f, "stop", "Arrêter la mise à jour", 16, y, w, 30, self.ask_stop)
         text("result", "", RESULT_LINES)
-        # Le code d'assistance avant ce qui protège le tableau : sur un petit écran,
-        # c'est lui qui doit rester visible sans faire défiler l'onglet.
-        heading("assist", "Besoin d'aide ? Au téléphone, donnez ce code :", tone="text_body")
-        y = row(26)
-        f.label("code", "", 16, y + 2, half, 20, bold=True, size=11, tone="primary")
-        f.button("copy", "Copier le diagnostic", 24 + half, y, half, 26, self.copy_diagnostic)
         text("note", "", 2, tone="text_mention")
         at[0] += 4
         heading("trust", "Ce qui protège votre tableau", tone="text_body")
