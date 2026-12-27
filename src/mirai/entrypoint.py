@@ -6267,13 +6267,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             from .core.entry import open_palette
             open_palette(self, model)
             return
-        if action.startswith("Eloignement"):
-            from .core.entry import open_eloignement
-            open_eloignement(self, model, action)
-            return
-        if action == "AstroSynchro":
-            from .core.entry import synchronize_astro
-            synchronize_astro(self, model)
+        if action.startswith("Eloignement") or action == "AstroSynchro":
+            from .core.entry import run_command
+            run_command(self, action, model)
             return
 
         if self._handle_shell_action(action):

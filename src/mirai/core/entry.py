@@ -175,8 +175,9 @@ def synchronize_astro(job, model):
 
 def run_command(job, action, model):
     """Commandes du moteur que la coquille route par leur nom."""
-    commands = {"Eloignement": open_eloignement, "AstroSynchro": synchronize_astro}
-    return commands[action](job, model)
+    if action == "AstroSynchro":
+        return synchronize_astro(job, model)
+    return open_eloignement(job, model, action)
 
 
 def on_document_event(job, args):
