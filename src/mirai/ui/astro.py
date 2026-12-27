@@ -1,0 +1,485 @@
+"""Volet « Astro » de Calc : mettre à jour le tableau de suivi, pas à pas.
+
+Une fenêtre non modale posée sur le classeur, comme le volet Éloignement. Elle
+s'adresse à un agent peu à l'aise avec l'outil : trois étapes numérotées, dans
+l'ordre où les faire, ce qui protège son tableau toujours sous les yeux, et un
+code d'assistance qu'il peut dicter au téléphone.
+
+Le réseau et la macro tournent dans un thread de travail (`core/astro_run.py`) ;
+ce qui touche UNO revient par le dispatcher. Pendant une mise à jour, la fenêtre
+du classeur ne reçoit plus la souris ni le clavier : la macro écrit des lignes
+dont elle a relevé le rang, un tri de l'agent au milieu les décalerait.
+"""
+
+import re
+import threading
+
+import uno
+import unohelper
+
+from ..core import astro_run, astro_synchro
+from ..core.burst import Burst
+from ..core.ui_thread import MainThreadDispatcher
+from . import dsfr
+from .eloignement import Form, _Closer, ask, background
+
+try:
+    from com.sun.star.datatransfer import DataFlavor
+    from com.sun.star.datatransfer import XTransferable as _XTransferable
+except ImportError:  # hors LibreOffice
+    DataFlavor = _XTransferable = None
+
+TITLE = "Astro · tableau de suivi"
+PREVIEW = "Astro · simulation"
+_ADDRESS = re.compile(r"https?://\S+$")
+
+STEP_1 = ("Dans Astro, en haut de la page, la synchro avec Télérecours doit être récente. "
+          "Sinon votre tableau recevrait des données anciennes.")
+STEP_2 = (f"Un essai : rien n'est écrit dans votre tableau. Le détail s'affiche dans "
+          f"l'onglet « {PREVIEW} ».")
+STEP_3 = ("Astro ajoute les dossiers nouveaux et reporte les changements. "
+          "Ce que vous avez saisi vous-même est gardé.")
+TRUST = (
+    "✓ Vos saisies ne sont jamais remplacées.",
+    "✓ Une copie du classeur est faite avant d'écrire.",
+    "✓ Édition > Annuler défait toute la mise à jour.",
+    "✓ Astro est seulement lu : rien ne lui est envoyé.",
+)
+LEGEND = ("Jaune : mis à jour par Astro. Orange : à arbitrer, votre saisie est gardée et la "
+          "valeur d'Astro est notée dans la colonne « Astro · changement ».")
+BUSY = ("Ne touchez pas au tableau pendant la mise à jour : il est verrouillé le temps "
+        "qu'elle finisse.")
+READ_ONLY = ("Ce classeur est ouvert en lecture seule (un collègue l'a peut-être ouvert). "
+             "Ouvrez-le en écriture pour le mettre à jour.")
+NO_ACCESS = "Il manque l'accès à Astro pour ce classeur : cliquez sur « Enregistrer mon accès »."
+UNEXPECTED = "Une erreur inattendue s'est produite. Donnez le code d'assistance à votre support."
+
+# Ce que chaque arrêt veut dire pour l'agent, et quoi faire. Les arrêts absents
+# d'ici gardent le message de la macro, écrit pour lui.
+REASONS = {
+    "JETON_REFUSE": ("Astro refuse le jeton d'accès de ce classeur. Demandez-en un nouveau à "
+                     "votre référent Astro, puis cliquez sur « Enregistrer mon accès »."),
+    "INJOIGNABLE": ("Astro ne répond pas. Vérifiez que le poste est bien sur le réseau du "
+                    "ministère, puis réessayez. Rien n'est perdu : la mise à jour reprendra "
+                    "où elle s'est arrêtée."),
+    "CERTIFICAT": ("Ce poste ne reconnaît pas le certificat d'Astro. C'est un réglage du "
+                   "poste : donnez le code d'assistance à votre support."),
+    "TROP_DE_LECTURES": ("Astro demande d'attendre avant de le relire. "
+                         "Réessayez dans quelques minutes."),
+    "REPONSE": ("Astro a répondu autre chose que prévu. Réessayez plus tard ; si cela dure, "
+                "donnez le code d'assistance à votre support."),
+    "CORRESPONDANCE": ("Votre tableau n'a pas les mêmes colonnes qu'Astro. Astro propose de "
+                       "relier vos colonnes aux siennes dans l'onglet « Astro », à partir de "
+                       "la ligne 16. Vérifiez cette liste, corrigez-la au besoin, puis "
+                       "refaites un essai (étape 2). Rien n'a été écrit dans votre tableau."),
+}
+# Un arrêt qui demande un geste de l'agent, sans que rien n'ait échoué.
+EXPECTED = {"CORRESPONDANCE", astro_run.STOPPED, astro_run.NOT_STARTED}
+
+
+def plural(count, singular, plural_form):
+    return f"{count} {singular if count < 2 else plural_form}"
+
+
+def counts_line(counts):
+    """« 4 lignes nouvelles, 2 modifiées, 1 à arbitrer, 0 retirée »."""
+    return ", ".join((
+        plural(counts.get("nouvelles", 0), "ligne nouvelle", "lignes nouvelles"),
+        plural(counts.get("modifiees", 0), "modifiée", "modifiées"),
+        f"{counts.get('a_arbitrer', 0)} à arbitrer",
+        plural(counts.get("retirees", 0), "retirée d'Astro", "retirées d'Astro"),
+    ))
+
+
+def explain(outcome):
+    """Le résultat d'une mise à jour, en mots simples : (texte, ton)."""
+    if not outcome.done:
+        text = REASONS.get(outcome.motif) or outcome.message or UNEXPECTED
+        return text, ("warning" if outcome.motif in EXPECTED else "error")
+    counts = outcome.counts
+    extras = []
+    if counts.get("en_double"):
+        extras.append(plural(counts["en_double"], "dossier en double n'a pas été touché",
+                             "dossiers en double n'ont pas été touchés")
+                      + " : voyez la note « Doublon ».")
+    if outcome.counters.waiting:
+        extras.append("Astro calculait encore des lignes : refaites une mise à jour plus tard.")
+    if outcome.mode == astro_run.SIMULATION:
+        text = (f"Essai terminé, rien n'a été écrit. Astro apporterait : {counts_line(counts)}. "
+                f"Le détail est dans l'onglet « {PREVIEW} ». "
+                "Si cela vous convient, passez à l'étape 3.")
+    else:
+        text = f"Tableau mis à jour : {counts_line(counts)}. {LEGEND}"
+    return " ".join([text] + extras), "success"
+
+
+def explain_check(status, waiting):
+    """Le résultat de « Vérifier Astro » : (texte, ton)."""
+    if status != "ok":
+        return REASONS.get(status, REASONS["REPONSE"]), "error"
+    if waiting:
+        return (f"Astro répond, mais calcule encore {plural(waiting, 'ligne', 'lignes')}. "
+                "Attendez quelques minutes, puis vérifiez à nouveau."), "warning"
+    return "✓ Astro répond et a fini ses calculs. Vous pouvez continuer.", "success"
+
+
+def _bases(*interfaces):
+    return (unohelper.Base,) + tuple(i for i in interfaces if isinstance(i, type))
+
+
+class _Text(*_bases(_XTransferable)):
+    """Un texte à poser dans le presse-papiers."""
+
+    MIME = "text/plain;charset=utf-16"
+
+    def __init__(self, text):
+        self._text = text
+
+    def getTransferData(self, _flavor):
+        return self._text
+
+    def getTransferDataFlavors(self):
+        return (DataFlavor(self.MIME, "Unicode-Text", uno.getTypeByName("string")),)
+
+    def isDataFlavorSupported(self, flavor):
+        return flavor.MimeType == self.MIME
+
+
+def copy_text(shell, text):
+    ctx = shell.uno_ctx
+    clipboard = ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.datatransfer.clipboard.SystemClipboard", ctx)
+    clipboard.setContents(_Text(text), None)
+
+
+class AstroSession:
+    """Ce que les volets Astro du processus partagent : la coquille et le dispatcher."""
+
+    def __init__(self, shell):
+        self.shell = shell
+        self.dispatcher = MainThreadDispatcher(shell.uno_ctx, log=shell.log)
+        self.panels = {}
+
+    def log(self, message):
+        self.shell.log(message)
+
+
+_session = [None]
+
+
+def get_session(shell):
+    if _session[0] is None:
+        _session[0] = AstroSession(shell)
+    return _session[0]
+
+
+def reset_for_tests():
+    _session[0] = None
+
+
+class AccessDialog(Form):
+    """Premier usage : le jeton d'accès, et l'adresse d'Astro si le DM ne la donne pas."""
+
+    def __init__(self, session, address, need_address):
+        super().__init__(session, "Mon accès à Astro", 440, 250 if need_address else 190)
+        self.need_address = need_address
+        self.label("intro", "Collez ici le jeton d'accès que votre référent Astro vous a remis. "
+                   "Il est gardé dans ce classeur, et ne sert qu'à lire Astro.",
+                   16, 12, 408, 34, multiline=True)
+        self.label("token_label", "Jeton d'accès", 16, 52, 408, 16, bold=True)
+        self.edit("token", 16, 70, 408, 24, on_enter=self.validate)
+        y = 102
+        if need_address:
+            self.label("address_label", "Adresse d'Astro (elle commence par https://)",
+                       16, y, 408, 16, bold=True)
+            self.edit("address", 16, y + 18, 408, 24, on_enter=self.validate)
+            if address:
+                self.models["address"].Text = address
+            y += 54
+        self.label("error", "", 16, y, 408, 18, tone="error")
+        self.button("save", "Enregistrer", 16, y + 24, 150, 28, self.validate, primary=True)
+        self.button("cancel", "Annuler", 176, y + 24, 100, 28, self.close)
+
+    def validate(self):
+        token = self.text("token").strip()
+        address = self.text("address").strip().rstrip("/") if self.need_address else ""
+        if not token:
+            self.set_label("error", "Collez le jeton d'accès avant d'enregistrer.")
+            return
+        if self.need_address and not _ADDRESS.match(address):
+            self.set_label("error", "L'adresse d'Astro doit commencer par https://")
+            return
+        self.close((token, address))
+
+
+class Panel:
+    WIDTH = 364
+    HEIGHT = 576
+
+    def __init__(self, session, doc):
+        self.session = session
+        self.doc = doc
+        self.workbook = astro_run.workbook_of(doc)
+        self.running = False
+        self.stop = threading.Event()
+        self.outcome = None
+        self.check = None          # (texte, ton) de la dernière vérification
+        self.note = ""
+        self.form = Form(session, TITLE, self.WIDTH, self.HEIGHT)
+        self._build()
+        self._place()
+        try:
+            astro_synchro.prefill_address(self.workbook,
+                                          astro_synchro.default_address(session.shell))
+        except Exception as exc:
+            session.log(f"[astro] adresse par défaut : {type(exc).__name__}")
+        self.render()
+        self.form.dialog.setVisible(True)
+
+    # -- construction -----------------------------------------------------------
+    def _build(self):
+        f, w = self.form, self.WIDTH - 32
+        half = (w - 8) // 2
+        f.label("title", "Mettre à jour mon tableau avec Astro", 16, 12, w, 20, bold=True, size=10)
+        f.label("intro", "Astro recopie ses dossiers dans votre tableau de suivi. "
+                "Suivez les trois étapes, de haut en bas.", 16, 34, w, 28, multiline=True)
+        f.label("s1", "1 · D'abord : Astro est-il à jour ?", 16, 66, w, 16, bold=True,
+                tone="primary")
+        f.label("s1_text", STEP_1, 16, 84, w, 28, multiline=True)
+        f.button("check", "Vérifier Astro", 16, 114, half, 26, self.check_astro)
+        f.button("access", "Enregistrer mon accès", 16, 114, half, 26, self.ask_access)
+        f.button("open", "Ouvrir Astro", 24 + half, 114, half, 26, self.open_astro)
+        f.label("s1_state", "", 16, 144, w, 28, multiline=True)
+        f.label("s2", "2 · Voir ce qui va changer", 16, 176, w, 16, bold=True, tone="primary")
+        f.label("s2_text", STEP_2, 16, 194, w, 28, multiline=True)
+        f.button("simulate", "Faire un essai (rien n'est écrit)", 16, 224, w, 26, self.simulate)
+        f.label("s3", "3 · Mettre à jour mon tableau", 16, 256, w, 16, bold=True, tone="primary")
+        f.label("s3_text", STEP_3, 16, 274, w, 28, multiline=True)
+        f.button("write", "Mettre à jour mon tableau", 16, 304, w, 30, self.write, primary=True)
+        f.label("result", "", 16, 340, w, 66, multiline=True)
+        f.link("stop", "Arrêter la mise à jour", 16, 310, w, 16, self.ask_stop)
+        f.label("trust", "Ce qui protège votre tableau", 16, 410, w, 16, bold=True)
+        for index, line in enumerate(TRUST):
+            f.label(f"trust_{index}", line, 16, 428 + 15 * index, w, 15, tone="success")
+        f.label("assist", "Besoin d'aide ? Au téléphone, donnez ce code :", 16, 492, w, 16,
+                bold=True)
+        f.label("code", "", 16, 510, half, 20, bold=True, size=11, tone="primary")
+        f.button("copy", "Copier le diagnostic", 24 + half, 508, half, 26, self.copy_diagnostic)
+        f.label("note", "", 16, 540, w, 28, tone="text_mention", multiline=True)
+
+    def _place(self):
+        f = self.form
+        closer = _Closer(self.close)
+        f.handlers.append(closer)
+        parent = self.doc.getCurrentController().getFrame().getContainerWindow()
+        f.dialog.createPeer(self.session.shell.toolkit(), parent)
+        try:
+            f.dialog.addTopWindowListener(closer)
+            ps = parent.getPosSize()
+            if ps.Width > 0 and ps.Height > 0:
+                f.dialog.setPosSize(ps.X + max(0, ps.Width - self.WIDTH - 24), ps.Y + 60, 0, 0,
+                                    dsfr.POS)
+        except Exception:
+            pass
+
+    def bring_to_front(self):
+        try:
+            self.form.dialog.setVisible(True)
+            self.form.dialog.getPeer().toFront()
+        except Exception:
+            pass
+
+    # -- affichage --------------------------------------------------------------
+    def state(self):
+        try:
+            return astro_run.workbook_state(self.workbook)
+        except Exception as exc:
+            self.session.log(f"[astro] état du classeur illisible : {type(exc).__name__}")
+            return {"read_only": False, "settings": False, "token": False, "address": False,
+                    "synced": False, "last": "", "result": ""}
+
+    def render(self):
+        f, state = self.form, self.state()
+        ready = state["token"] and state["address"] and not state["read_only"]
+        idle = not self.running
+        f.show("access", idle and not ready and not state["read_only"])
+        f.show("check", idle and ready)
+        f.show("open", idle and bool(self.address()))
+        f.show("simulate", idle and ready)
+        f.show("write", idle and ready)
+        f.show("copy", idle)
+        f.show("stop", self.running)
+        if state["read_only"]:
+            f.set_label("s1_state", READ_ONLY, "error")
+        elif not ready:
+            f.set_label("s1_state", NO_ACCESS, "warning")
+        elif self.check is not None:
+            f.set_label("s1_state", self.check[0], self.check[1])
+        elif state["synced"]:
+            f.set_label("s1_state", "Ce tableau a déjà été mis à jour depuis Astro.",
+                        "text_mention")
+        else:
+            f.set_label("s1_state", "Ce tableau n'a pas encore été mis à jour depuis Astro.",
+                        "text_mention")
+        if idle and self.outcome is not None:
+            text, tone = explain(self.outcome)
+            f.set_label("result", text, tone)
+        elif idle:
+            f.set_label("result", "")
+        f.set_label("code", self.outcome.code if self.outcome else "—")
+        f.set_label("note", self.note)
+
+    def progress(self, text):
+        if self.running:
+            self.form.set_label("result", f"{text.lstrip('⏳ ')}\n{BUSY}", "primary")
+
+    # -- accès à Astro ----------------------------------------------------------
+    def address(self):
+        """L'adresse d'Astro de ce classeur, sinon celle que le DM fournit."""
+        try:
+            written = astro_run.access(self.workbook)[0]
+        except Exception:
+            written = ""
+        return written or astro_synchro.default_address(self.session.shell)
+
+    def open_astro(self):
+        address = self.address()
+        if address:
+            self.session.shell.open_link(address)
+
+    def ask_access(self):
+        default = astro_synchro.default_address(self.session.shell)
+        picked = AccessDialog(self.session, default, need_address=not default).run()
+        if not picked:
+            return
+        token, address = picked
+        try:
+            astro_run.save_access(self.workbook, token, address or default)
+        except Exception as exc:
+            self.session.log(f"[astro] accès non enregistré : {type(exc).__name__}")
+            self.note = "L'accès n'a pas pu être enregistré dans ce classeur."
+        else:
+            self.note = "Accès à Astro enregistré dans ce classeur."
+        self.check = None
+        self.render()
+
+    def check_astro(self):
+        if self.running:
+            return
+        address, token = astro_run.access(self.workbook)
+        if not _ADDRESS.match(address):
+            self.check = ("L'adresse d'Astro de ce classeur (onglet « Astro », cellule B4) "
+                          "doit commencer par https://", "error")
+            self.render()
+            return
+        self.form.set_label("s1_state", "Vérification en cours…", "primary")
+
+        def done(result, error):
+            status, waiting = result if error is None else ("REPONSE", None)
+            self.check = explain_check(status, waiting)
+            self.session.shell.telemetry("AstroCheck", {"astro.status": status})
+            self.session.log(f"[astro] vérification : {status}")
+            self.render()
+
+        background(self.session, lambda: astro_run.check_access(address, token), done)
+
+    # -- mise à jour ------------------------------------------------------------
+    def simulate(self):
+        self.start(astro_run.SIMULATION)
+
+    def write(self):
+        tried = self.outcome is not None and self.outcome.done
+        question = ("Astro va écrire dans votre tableau. Une copie du classeur est faite avant, "
+                    "et Édition > Annuler défait toute la mise à jour.")
+        if not tried and not self.state()["synced"]:
+            question += ("\n\nVous n'avez pas encore fait d'essai (étape 2) : il montre ce qui "
+                         "va changer sans rien écrire.")
+        if ask(self.session, "Mettre à jour mon tableau", question + "\n\nContinuer ?"):
+            self.start(astro_run.WRITE)
+
+    def start(self, mode):
+        if self.running:
+            return
+        self.running = True
+        self.stop.clear()
+        self.note = ""
+        code = astro_run.assist_code()
+        self.form.set_label("code", code)
+        self.render()
+        self.progress("Préparation…")
+        self._lock(True)
+        dispatcher = self.session.dispatcher
+        on_main_thread = Burst(dispatcher.post, timeout=astro_run.CALL_TIMEOUT_S)
+
+        def work():
+            return astro_run.run(
+                self.workbook, mode, code=code, stop=self.stop, call=on_main_thread,
+                progress=lambda text: dispatcher.post(lambda: self.progress(text)))
+
+        def done(outcome, error):
+            self._lock(False)
+            self.running = False
+            if outcome is None:
+                outcome = astro_run.Outcome(code=code, mode=mode,
+                                            motif=type(error).__name__, message=UNEXPECTED)
+            self.outcome = outcome
+            self.session.shell.telemetry("AstroSynchro", outcome.telemetry())
+            self.session.log(
+                f"[astro] {code} {mode} : {'faite' if outcome.done else outcome.motif}"
+                f" en {outcome.duration_ms} ms")
+            self.render()
+            self.bring_to_front()
+
+        background(self.session, work, done)
+
+    def ask_stop(self):
+        if self.running:
+            self.stop.set()
+            self.progress("Arrêt demandé : la mise à jour finit ce qu'elle écrit…")
+
+    def _lock(self, locked):
+        """Coupe la souris et le clavier de la fenêtre du classeur pendant la mise à jour."""
+        try:
+            window = self.doc.getCurrentController().getFrame().getContainerWindow()
+            window.setEnable(not locked)
+        except Exception as exc:
+            self.session.log(f"[astro] verrou de la fenêtre : {type(exc).__name__}")
+
+    # -- assistance -------------------------------------------------------------
+    def diagnostic(self):
+        return astro_run.diagnostic(self.outcome, self.state(), self.session.shell.versions())
+
+    def copy_diagnostic(self):
+        try:
+            copy_text(self.session.shell, self.diagnostic())
+            self.note = ("Diagnostic copié : collez-le (Ctrl+V) dans un courriel à votre "
+                         "support. Il ne contient rien de votre tableau.")
+        except Exception as exc:
+            self.session.log(f"[astro] presse-papiers : {type(exc).__name__}")
+            self.note = "Le diagnostic n'a pas pu être copié : dictez le code au téléphone."
+        self.render()
+
+    def close(self):
+        if self.running:
+            # Fermer maintenant laisserait la fenêtre du classeur verrouillée.
+            self.progress("La mise à jour est en cours : attendez sa fin pour fermer ce volet.")
+            return
+        self.session.panels.pop(id(self.doc), None)
+        try:
+            self.form.dialog.setVisible(False)
+            self.form.dialog.dispose()
+        except Exception:
+            pass
+
+
+def open_panel(shell, doc):
+    """Commande « Synchroniser avec Astro » : ouvre le volet du classeur, ou le ramène devant."""
+    session = get_session(shell)
+    panel = session.panels.get(id(doc))
+    if panel is None:
+        panel = Panel(session, doc)
+        session.panels[id(doc)] = panel
+    else:
+        panel.render()
+        panel.bring_to_front()
+    return panel

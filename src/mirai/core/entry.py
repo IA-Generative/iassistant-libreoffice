@@ -157,11 +157,19 @@ def open_eloignement(job, model, action="Eloignement"):
 
 
 def synchronize_astro(job, model):
-    """Commande « Synchroniser avec Astro » (menu MIrAI de Calc)."""
+    """Commande « Synchroniser avec Astro » (menu MIrAI de Calc) : ouvre le volet."""
     from . import astro_synchro
-    message = astro_synchro.run(MainJobShell(job), model)
-    if message:
-        job._show_message(_t("astro.title"), message)
+    shell = MainJobShell(job)
+    refusal = astro_synchro.refusal(shell, model)
+    if refusal is None:
+        try:
+            from ..ui.astro import open_panel
+            open_panel(shell, model)
+        except Exception as exc:
+            shell.log(f"[astro] volet non ouvert : {type(exc).__name__}")
+            job._show_message(_t("astro.title"), _t("astro.panel_failed"))
+    elif refusal:
+        job._show_message(_t("astro.title"), refusal)
     return None
 
 

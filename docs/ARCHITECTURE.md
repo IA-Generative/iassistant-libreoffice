@@ -282,15 +282,38 @@ essai de bout en bout : [eloignement-recette.md](eloignement-recette.md).
   `options.py` les pose à leur `champ`, l'écran E2b les demande. Libellés et
   valeurs viennent d'Éloignement, jamais du plugin.
 
-## Synchro Astro (expérimental) — `core/astro_synchro.py`, `vendor/astro_synchro.py`
+## Synchro Astro (expérimental) — `ui/astro.py`, `core/astro_run.py`, `core/astro_synchro.py`
 
-« Synchroniser avec Astro » met à jour le tableau de suivi d'un service dans
-Calc. La synchro est une macro **vendue** : `vendor/astro_synchro.py` est la
-copie, octet pour octet, d'un fichier d'un autre dépôt, dont l'en-tête nomme le
-commit et l'empreinte (`tests/unit/core/test_astro_synchro_vendor.py`). On ne
-le corrige jamais ici. `core/astro_synchro.py`, seul à l'appeler, le branche au
-plug-in :
+« Synchroniser avec Astro » ouvre dans Calc un volet qui met à jour le tableau
+de suivi d'un service, pas à pas. La synchro est une macro **vendue** :
+`vendor/astro_synchro.py` est la copie, octet pour octet, d'un fichier d'un autre
+dépôt, dont l'en-tête nomme le commit et l'empreinte
+(`tests/unit/core/test_astro_synchro_vendor.py`). On ne le corrige jamais ici ;
+seuls `core/astro_synchro.py` et `core/astro_run.py` l'appellent.
 
+- **Le volet** (`ui/astro.py`) : une fenêtre non modale posée sur le classeur,
+  comme le volet Éloignement. Trois étapes numérotées (Astro est-il à jour, un
+  essai qui n'écrit rien, la mise à jour), ce qui protège le tableau toujours
+  affiché, et un code d'assistance à dicter au téléphone. Il s'adresse à un
+  agent peu à l'aise avec l'outil : ses phrases disent quoi faire, jamais un
+  code d'erreur seul.
+- **Le moteur** (`core/astro_run.py`) : la macro tourne dans un thread de
+  travail, le réseau n'y fige pas Calc. Chaque geste sur le classeur repasse
+  par le thread principal (`OnMainThread`), en rafales (`core/burst.py`) : un
+  réveil de la boucle d'événements par rafale et non par geste, sans quoi une
+  synchro de quelques milliers de lignes durerait des heures. Pendant la mise à
+  jour, la fenêtre du classeur ne reçoit ni souris ni clavier : la macro écrit
+  des lignes dont elle a relevé le rang, un tri au milieu les décalerait.
+- **Essai ou écriture** : le volet écrit « oui » ou « non » en E3 de l'onglet
+  « Astro », le réglage que la macro lit ; il ne passe par aucune fonction
+  privée de la macro.
+- **Diagnostic à distance** : chaque mise à jour reçoit un code d'assistance
+  (`K7M-2QX`, sans caractère qui se confonde à l'oral), affiché dans le volet,
+  écrit au journal et envoyé en télémétrie (`AstroSynchro`, attribut
+  `astro.code`) avec le mode, le motif d'arrêt, les durées et les nombres de
+  lignes et de gestes. « Copier le diagnostic » pose le même relevé dans le
+  presse-papiers. Rien de tout cela ne porte une valeur de cellule, un intitulé
+  de colonne, le jeton ni l'adresse d'Astro.
 - **Interrupteur** `featureToggles.astro_synchro` (éteint dans `dm-config.json` ;
   poste isolé : `"astro_synchro_enabled": true`). Éteint, la commande ne fait
   rien et le menu n'a pas d'entrée.
@@ -299,17 +322,19 @@ plug-in :
   document, et retirée quand l'interrupteur s'éteint : déclarée dans
   `oxt/Addons.xcu`, elle serait visible de tous. Elle peut n'apparaître qu'à
   la fenêtre suivante ou au redémarrage.
-- **Adresse par défaut** : `astro_url`, servie par le DM, écrite en B4 de
-  l'onglet « Astro » si l'agent n'y a rien saisi (`https://astro.invalid` dans
-  les tests). Le jeton reste saisi en B3 par l'agent.
+- **Accès à Astro** : le jeton est en B3 de l'onglet « Astro » et l'adresse en
+  B4 ; le volet les demande au premier usage (« Enregistrer mon accès »).
+  `astro_url`, servie par le DM, remplit B4 si l'agent n'y a rien saisi
+  (`https://astro.invalid` dans les tests).
 - **Extension autonome** (`fr.astree.synchro-suivi`) installée en même temps :
-  la commande le dit et ne synchronise pas.
+  la commande le dit et n'ouvre pas le volet.
 
-Limite connue : la macro lit le réseau et écrit le tableau dans le thread
-principal, Calc ne répond pas pendant la synchro. Elle n'emploie ni le proxy ni
-le magasin de certificats du plug-in (`urllib` seul, redirections refusées), et
-ses écritures ne passent pas par `safe_set_string` / `formula_refusal` : ce
-n'est pas un contenu produit par l'assistant, mais la règle sur les cellules Calc ne la couvre pas.
+Limites connues : la macro n'emploie ni le proxy ni le magasin de certificats du
+plug-in (`urllib` seul, redirections refusées), et ses écritures ne passent pas
+par `safe_set_string` / `formula_refusal` : ce n'est pas un contenu produit par
+l'assistant, mais la règle sur les cellules Calc ne la couvre pas. Le volet ne
+suit pas la fermeture du classeur, et ses écrans ne sont pas couverts par des
+tests unitaires (comme ceux d'Éloignement) : ses textes et son moteur le sont.
 
 ## Presets (les chips de la palette) — `core/presets.py`
 

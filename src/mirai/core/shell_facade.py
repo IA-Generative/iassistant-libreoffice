@@ -235,6 +235,14 @@ class MainJobShell:
         except Exception:
             pass
 
+    def versions(self):
+        """Versions du plug-in et de LibreOffice, pour un diagnostic."""
+        try:
+            return {"plugin": str(self._job._get_extension_version() or ""),
+                    "office": str(self._job._get_lo_version() or "")}
+        except Exception:
+            return {"plugin": "", "office": ""}
+
     def log(self, message):
         try:
             self._job._log(message)

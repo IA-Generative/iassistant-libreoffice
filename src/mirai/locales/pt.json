@@ -41,7 +41,7 @@
   "astro.title": "Sincronização com o Astro",
   "astro.need_spreadsheet": "Abra a tabela de acompanhamento no Calc para a sincronizar com o Astro.",
   "astro.standalone_installed": "A extensão «Astro» (sincronização da tabela de acompanhamento) está instalada além do MIrAI: dois menus geririam a mesma tabela. Remova-a (Ferramentas > Gestor de extensões), reinicie o LibreOffice e tente novamente. Nada foi escrito.",
-  "astro.failed": "A sincronização não pôde ser feita ({error}). Este comando não alterou a tabela de acompanhamento.",
+  "astro.panel_failed": "O painel Astro não pôde ser aberto. Feche e volte a abrir a folha de cálculo; se voltar a acontecer, avise o suporte.",
   "common.ok": "OK",
   "common.close": "Fechar",
   "common.error": "Erro: {detail}",

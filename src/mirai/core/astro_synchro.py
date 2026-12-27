@@ -1,19 +1,14 @@
-"""Synchro du tableau de suivi avec Astro, dans Calc.
+"""Synchro du tableau de suivi avec Astro, dans Calc : ce qui la branche au plug-in.
 
 La synchro elle-même est la macro vendue (`vendor/astro_synchro.py`, copiée
-telle quelle d'astree-tr-dn) : ce module ne fait que la brancher au plug-in.
-Il tient l'interrupteur du Device Management, l'entrée de menu qui n'existe
-que quand il est allumé, l'adresse par défaut que le DM fournit, et il refuse
-de tourner à côté de l'extension autonome de la même macro.
-
-La macro lit Astro et écrit le tableau dans le fil qui l'appelle : `run` ne
-s'appelle que sur le thread principal (ses accès UNO l'exigent), et Calc ne
-répond pas tant qu'elle n'a pas fini. Ni le jeton ni une valeur de cellule ne
-sont journalisés : une erreur ne laisse que son nom.
+telle quelle d'astree-tr-dn), jouée par `core/astro_run.py` et montrée par le
+volet `ui/astro.py`. Ce module tient l'interrupteur du Device Management,
+l'entrée de menu qui n'existe que quand il est allumé, l'adresse par défaut que
+le DM fournit, et il refuse d'ouvrir le volet à côté de l'extension autonome de
+la même macro.
 """
 
 import re
-import time
 
 from ..i18n import t as _t
 from ..vendor import astro_synchro as vendor
@@ -39,41 +34,19 @@ MENU_COMMAND = "service:fr.gouv.interieur.mirai.do?AstroSynchro&src=menu"
 _ADDRESS = re.compile(r"https?://")
 
 
-def run(shell, model):
-    """Commande « Synchroniser avec Astro ». Rend le message à montrer à
-    l'agent quand la synchro n'a pas pu partir, `None` sinon : la macro dit
-    elle-même son résultat (onglet « Astro », boîte de message)."""
+def refusal(shell, model):
+    """Ce qui empêche d'ouvrir le volet « Astro » sur ce document : la phrase à
+    montrer à l'agent, "" quand il n'y a rien à dire (interrupteur éteint), ou
+    `None` si rien ne s'y oppose."""
     if not shell.feature_enabled(FEATURE):
         shell.log("[astro] commande ignorée : interrupteur éteint")
-        return None
+        return ""
     if not _is_spreadsheet(model):
         return _t("astro.need_spreadsheet")
     if standalone_installed(shell):
-        shell.log("[astro] extension autonome installée : synchro refusée")
+        shell.log("[astro] extension autonome installée : volet refusé")
         return _t("astro.standalone_installed")
-    started = time.monotonic()
-    message, status = None, "done"
-    try:
-        _synchronize(shell, model)
-    except Exception as exc:
-        # Le texte d'une erreur peut citer une cellule : son nom seul.
-        status = type(exc).__name__
-        shell.log(f"[astro] ÉCHEC : {status}")
-        message = _t("astro.failed", error=status)
-    shell.telemetry("AstroSynchro", {
-        "astro.duration_ms": int((time.monotonic() - started) * 1000),
-        "astro.status": status,
-    })
-    return message
-
-
-def _synchronize(shell, model):
-    address = default_address(shell)
-    workbook = vendor.ClasseurUno(model)
-    # Avant : la macro lit B4. Après : elle vient peut-être de créer l'onglet.
-    prefill_address(workbook, address)
-    vendor.synchroniser(model)
-    prefill_address(workbook, address)
+    return None
 
 
 def _is_spreadsheet(model):
