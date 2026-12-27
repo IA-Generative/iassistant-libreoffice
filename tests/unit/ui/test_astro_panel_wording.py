@@ -146,3 +146,14 @@ def test_a_duplicate_is_told_once():
                          counts={"en_double": 1},
                          remarks=("1 dossier en double (2 lignes non tenues)",))
     assert panel.explain(result)[0].count("en double") == 1
+
+
+def test_a_long_report_drops_the_legend_of_colours_rather_than_being_cut():
+    result = run.Outcome(code="ABC-DEF", mode=run.WRITE, done=True, counts=dict(COUNTS),
+                         remarks=("1 dossier en double (2 lignes non tenues, dites dans "
+                                  "« Astro · changement »)",
+                                  "2 colonnes d'Astro sans colonne dans ce tableau",
+                                  "3 mémoires de ligne remises en ordre"))
+    text, _tone = panel.explain(result)
+    assert "en double" in text and "sans colonne" in text and "Jaune" not in text
+    assert len(text) <= panel.RESULT_LINES * panel.LINE_CHARS

@@ -29,9 +29,10 @@ from .eloignement import Form, _Closer, ask, background
 
 try:
     from com.sun.star.awt import XKeyHandler as _XKeyHandler
+    from com.sun.star.frame import XDispatch as _XDispatch
     from com.sun.star.frame import XDispatchProviderInterceptor as _XInterceptor
 except ImportError:  # hors LibreOffice
-    _XKeyHandler = _XInterceptor = None
+    _XKeyHandler = _XDispatch = _XInterceptor = None
 
 try:
     from com.sun.star.datatransfer import DataFlavor
@@ -49,7 +50,8 @@ STALE = timedelta(hours=36)
 # retard (week-end compris) sont normaux.
 BEHIND = timedelta(days=5)
 LINE = 18               # hauteur d'une ligne de texte du parcours
-RESULT_LINES = 10       # le plus long des comptes rendus, à la largeur du parcours
+LINE_CHARS = 52         # ce qu'une ligne du parcours contient de caractères
+RESULT_LINES = 7        # le plus long des comptes rendus, à la largeur du parcours
 PREVIEW = "Astro · simulation"
 _ADDRESS = re.compile(r"https?://\S+$")
 
@@ -130,9 +132,13 @@ def explain(outcome):
         text = (f"Essai terminé, rien n'a été écrit. Astro apporterait : {counts_line(counts)}. "
                 f"Le détail est dans l'onglet « {PREVIEW} ». "
                 "Si cela vous convient, passez à l'étape 3.")
-    else:
-        text = f"Tableau mis à jour : {counts_line(counts)}. {LEGEND}"
-    return " ".join([text] + extras), "success"
+        return " ".join([text] + extras), "success"
+    text = " ".join([f"Tableau mis à jour : {counts_line(counts)}."] + extras)
+    # La légende des couleurs passe après ce qui demande un geste, et seulement
+    # si elle tient : un compte rendu coupé ne se lit plus.
+    if len(text) + 1 + len(LEGEND) <= RESULT_LINES * LINE_CHARS:
+        text = f"{text} {LEGEND}"
+    return text, "success"
 
 
 def _dated(moment):
@@ -193,18 +199,47 @@ class _Deaf(*_bases(_XKeyHandler)):
         pass
 
 
+OWN = "service:fr.gouv.interieur.mirai."     # les commandes du menu MIrAI
+
+
+class _Held(*_bases(_XDispatch)):
+    """Une commande du menu MIrAI, sans effet tant que la mise à jour dure.
+    Le menu garde ainsi ses entrées actives : rendu sans commande, il reste
+    grisé une fois la mise à jour finie."""
+
+    def __init__(self, gate):
+        self.gate = gate
+
+    def dispatch(self, url, arguments):
+        real = self.gate.real(url)
+        if real is not None:
+            real.dispatch(url, arguments)
+
+    def addStatusListener(self, _listener, _url):
+        pass
+
+    def removeStatusListener(self, _listener, _url):
+        pass
+
+
 class _NoCommand(*_bases(_XInterceptor)):
     """Refuse toute commande de Calc (menus, barres d'outils, raccourcis) :
     une ligne supprimée en cours de route décale ce que la mise à jour écrit."""
 
-    def __init__(self):
+    def __init__(self, frame):
+        self.frame = frame
+        self.closed = True
         self.slave = self.master = None
 
-    def queryDispatch(self, _url, _target, _flags):
-        return None
+    def real(self, url):
+        """La vraie commande, une fois la mise à jour finie ; None avant."""
+        return None if self.closed else self.frame.queryDispatch(url, "_self", 0)
+
+    def queryDispatch(self, url, _target, _flags):
+        return _Held(self) if str(getattr(url, "Complete", "")).startswith(OWN) else None
 
     def queryDispatches(self, requests):
-        return tuple(None for _ in requests)
+        return tuple(self.queryDispatch(request.FeatureURL, "", 0) for request in requests)
 
     def getSlaveDispatchProvider(self):
         return self.slave
@@ -372,7 +407,7 @@ def _why_unknown(parent, panel):
 
 class Panel:
     WIDTH = 364
-    HEIGHT = 894
+    HEIGHT = 840
 
     def __init__(self, session, doc, form=None):
         """`form` : les contrôles de l'onglet du volet latéral ; sans lui, le
@@ -677,11 +712,12 @@ class Panel:
         classeur, ou agissent à nouveau."""
         frame = self.doc.getCurrentController().getFrame()
         if refused and self._no_command is None:
-            self._no_command = _NoCommand()
+            self._no_command = _NoCommand(frame)
             frame.registerDispatchProviderInterceptor(self._no_command)
         elif not refused and self._no_command is not None:
             gate, self._no_command = self._no_command, None
             frame.releaseDispatchProviderInterceptor(gate)
+            gate.closed = False
 
     def _hold_lock(self):
         """Recoupe ce que Calc a rallumé de lui-même (il rallume ses fenêtres en
@@ -692,6 +728,10 @@ class Panel:
             # profondes (la grille), que couper la fenêtre mère recoupe avec elle.
             for window in self._locked:
                 window.setEnable(False)
+            if self.embedded:
+                # Les autres onglets du volet (Styles, Propriétés) agissent sur
+                # le classeur sans passer par ses commandes.
+                deck.keep_front(self.doc)
         except Exception as exc:
             self.session.log(f"[astro] verrou à reposer : {type(exc).__name__}")
 

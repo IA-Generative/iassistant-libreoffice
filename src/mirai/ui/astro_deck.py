@@ -96,6 +96,13 @@ def show(model):
     return volet
 
 
+def keep_front(model):
+    """Ramène l'onglet devant si l'agent en a ouvert un autre. Thread principal."""
+    tab = model.getCurrentController().getSidebar().getDecks().getByName(DECK)
+    if not tab.isActive():
+        tab.activate(True)
+
+
 def rebuild_all():
     """Remet à jour chaque onglet ouvert. Thread principal."""
     for volet in list(volets):

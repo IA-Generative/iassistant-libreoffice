@@ -172,7 +172,7 @@ def test_every_locked_window_is_cut_again_before_the_screen_gets_its_turn():
     fenêtre qu'elles contiennent."""
     panel = astro.Panel.__new__(astro.Panel)
     still_cut, back_on = _Switch(False), _Switch(True)
-    panel._locked = (still_cut, back_on)
+    panel._locked, panel.embedded = (still_cut, back_on), False
     panel._hold_lock()
     assert (still_cut.enabled, back_on.enabled) == (False, False)
     assert (still_cut.cut, back_on.cut) == (1, 1)
@@ -223,9 +223,30 @@ def test_the_workbook_hears_the_keyboard_again_once_the_update_is_over():
     assert workbook.controller.handlers == []
 
 
+class _Url:
+    def __init__(self, complete):
+        self.Complete = complete
+
+
+class _Request:
+    def __init__(self, url):
+        self.FeatureURL = url
+
+
+class _Sent:
+    def __init__(self, sent):
+        self.sent = sent
+
+    def dispatch(self, url, _arguments):
+        self.sent.append(url)
+
+
 class _Frame:
     def __init__(self):
-        self.gates = []
+        self.gates, self.sent = [], []
+
+    def queryDispatch(self, _url, _target, _flags):
+        return _Sent(self.sent)
 
     def registerDispatchProviderInterceptor(self, gate):
         self.gates.append(gate)
@@ -250,8 +271,56 @@ def test_no_command_of_calc_reaches_the_workbook_while_it_is_being_updated():
     panel._refuse_commands(True)
     panel._refuse_commands(True)
     (gate,) = frame.gates
-    assert gate.queryDispatch(object(), "_self", 0) is None
-    assert gate.queryDispatches((object(), object())) == (None, None)
+    delete_rows = _Url(".uno:DeleteRows")
+    assert gate.queryDispatch(delete_rows, "_self", 0) is None
+    assert gate.queryDispatches((_Request(delete_rows), _Request(delete_rows))) == (None, None)
+
+
+def test_the_mirai_menu_keeps_its_entries_but_they_wait_for_the_end_of_the_update():
+    """Une entrée rendue sans commande resterait grisée après la mise à jour."""
+    frame = _Frame()
+    panel = _panel_in(frame)
+    panel._refuse_commands(True)
+    url = _Url("service:fr.gouv.interieur.mirai.do?AstroSynchro")
+    entry = frame.gates[0].queryDispatch(url, "_self", 0)
+    entry.dispatch(url, ())
+    assert frame.sent == []
+    panel._refuse_commands(False)
+    entry.dispatch(url, ())
+    assert frame.sent == [url]
+
+
+class _Tab:
+    def __init__(self, active):
+        self.active, self.activated = active, 0
+
+    def isActive(self):
+        return self.active
+
+    def activate(self, _focus):
+        self.active, self.activated = True, self.activated + 1
+
+
+def _workbook_with(tab):
+    workbook = _Workbook()
+    decks = type("Decks", (), {"getByName": lambda _self, _name: tab})()
+    sidebar = type("Sidebar", (), {"getDecks": lambda _self: decks})()
+    workbook.controller.getSidebar = lambda: sidebar
+    return workbook
+
+
+def test_the_astro_tab_comes_back_in_front_when_the_agent_opened_another_one():
+    """Styles et Propriétés agissent sur le classeur sans passer par ses commandes."""
+    tab = _Tab(active=False)
+    astro.deck.keep_front(_workbook_with(tab))
+    assert tab.active and tab.activated == 1
+
+
+def test_an_astro_tab_already_in_front_is_left_alone():
+    """L'activer une seconde fois le refermerait."""
+    tab = _Tab(active=True)
+    astro.deck.keep_front(_workbook_with(tab))
+    assert tab.activated == 0
 
 
 def test_the_commands_of_calc_work_again_once_the_update_is_over():
