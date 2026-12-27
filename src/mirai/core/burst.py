@@ -65,7 +65,7 @@ class Burst:
     """
 
     def __init__(self, post, *, timeout=120.0, idle=0.03, turn=0.15, breath=0.04, poll=0.01,
-                 clock=time.monotonic, sleep=time.sleep):
+                 clock=time.monotonic, sleep=time.sleep, before_yield=None):
         self._post = post
         self._timeout = timeout
         self._idle = idle          # attente du geste suivant avant de rendre la main
@@ -74,6 +74,10 @@ class Burst:
         self._poll = poll          # rythme auquel le worker regarde si un tour vient de finir
         self._clock = clock
         self._sleep = sleep
+        # Appelé sur le thread principal chaque fois que le serveur rend la main à
+        # la boucle : le moment de remettre l'écran dans l'état voulu avant qu'un
+        # clic ou une frappe soit entendu.
+        self._before_yield = before_yield or (lambda: None)
         self._gestures = queue.Queue()
         self._lock = threading.Lock()
         self._serving = False
@@ -121,6 +125,7 @@ class Burst:
                 with self._lock:
                     if self._gestures.empty():
                         self._serving = False
+                        self._before_yield()
                         return
                 continue
             if gesture.take():
@@ -133,4 +138,5 @@ class Burst:
                 # Rendre la main à la boucle d'événements : elle repeint et écoute
                 # les clics. Le worker repostera le serveur après un souffle.
                 self._paused = True
+                self._before_yield()
                 return

@@ -101,6 +101,16 @@ def test_the_main_thread_never_starts_a_thread(loop, monkeypatch):
     assert loop.posted > 3 and loop.thread not in starters
 
 
+def test_the_caller_has_its_say_on_the_main_thread_each_time_the_loop_gets_its_turn(loop):
+    ticks = iter(range(10_000))
+    said = []
+    burst = Burst(loop.post, turn=10, breath=0, idle=0.01, clock=lambda: next(ticks),
+                  before_yield=lambda: said.append(threading.current_thread()))
+    for _ in range(100):
+        burst(lambda: None)
+    assert len(said) >= loop.posted - 1 and set(said) == {loop.thread}
+
+
 def test_after_a_pause_the_next_gesture_wakes_the_loop_again(loop):
     burst = Burst(loop.post, idle=0.01)
     burst(lambda: None)

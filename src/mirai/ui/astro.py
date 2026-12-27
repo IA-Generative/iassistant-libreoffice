@@ -28,6 +28,11 @@ from . import dsfr
 from .eloignement import Form, _Closer, ask, background
 
 try:
+    from com.sun.star.awt import XKeyHandler as _XKeyHandler
+except ImportError:  # hors LibreOffice
+    _XKeyHandler = None
+
+try:
     from com.sun.star.datatransfer import DataFlavor
     from com.sun.star.datatransfer import XTransferable as _XTransferable
 except ImportError:  # hors LibreOffice
@@ -157,6 +162,20 @@ def explain_check(status, waiting, source=None, now=None):
 
 def _bases(*interfaces):
     return (unohelper.Base,) + tuple(i for i in interfaces if isinstance(i, type))
+
+
+class _Deaf(*_bases(_XKeyHandler)):
+    """Avale les frappes destinées au classeur. Couper ses fenêtres arrête la
+    souris, pas le clavier : Calc sert encore la frappe à la grille."""
+
+    def keyPressed(self, _event):
+        return True
+
+    def keyReleased(self, _event):
+        return True
+
+    def disposing(self, event):
+        pass
 
 
 class _Text(*_bases(_XTransferable)):
@@ -324,6 +343,7 @@ class Panel:
         self.running = False
         self.stop = threading.Event()
         self._locked = ()          # fenêtres coupées le temps d'une mise à jour
+        self._deaf = None          # ce qui avale la frappe pendant ce temps
         self.outcome = None
         self.check = None          # (texte, ton) de la dernière vérification
         self.note = ""
@@ -555,7 +575,8 @@ class Panel:
         self.progress("Préparation…")
         self._lock(True)
         dispatcher = self.session.dispatcher
-        on_main_thread = Burst(dispatcher.post, timeout=astro_run.CALL_TIMEOUT_S)
+        on_main_thread = Burst(dispatcher.post, timeout=astro_run.CALL_TIMEOUT_S,
+                               before_yield=self._hold_lock)
 
         def work():
             return astro_run.run(
@@ -589,18 +610,43 @@ class Panel:
         try:
             if locked:
                 self._locked = self._to_lock()
+                self.session.log(f"[astro] verrou posé sur {len(self._locked)} fenêtres")
             for window in self._locked:
                 window.setEnable(not locked)
             if not locked:
                 self._locked = ()
+            self._mute_keyboard(locked)
         except Exception as exc:
             self.session.log(f"[astro] verrou de la fenêtre : {type(exc).__name__}")
 
+    def _mute_keyboard(self, muted):
+        """Le classeur n'entend plus le clavier, ou l'entend à nouveau."""
+        controller = self.doc.getCurrentController()
+        if muted and self._deaf is None:
+            self._deaf = _Deaf()
+            controller.addKeyHandler(self._deaf)
+        elif not muted and self._deaf is not None:
+            deaf, self._deaf = self._deaf, None
+            controller.removeKeyHandler(deaf)
+
+    def _hold_lock(self):
+        """Recoupe ce que Calc a rallumé de lui-même (il rallume ses fenêtres en
+        enregistrant la copie de sauvegarde). Appelé chaque fois que la mise à
+        jour rend la main à l'écran : aucun clic ne passe entre les deux."""
+        try:
+            # Sans regarder leur état : Calc rallume aussi des fenêtres plus
+            # profondes (la grille), que couper la fenêtre mère recoupe avec elle.
+            for window in self._locked:
+                window.setEnable(False)
+        except Exception as exc:
+            self.session.log(f"[astro] verrou à reposer : {type(exc).__name__}")
+
     def _to_lock(self):
-        """Les fenêtres à couper. L'onglet vit dans la fenêtre du document : la
-        couper tout entière rendrait « Arrêter » sourd. Dans l'onglet, ce sont
-        donc ses voisines (grille, barre de formule) qui sont coupées ; les
-        menus de Calc restent actifs."""
+        """Les fenêtres à couper. La barre latérale vit dans la fenêtre du
+        document, et une fenêtre coupée rend sourdes toutes celles qu'elle
+        contient : couper le document entier rendrait « Arrêter » sourd. Dans
+        l'onglet, ce sont donc ses voisines (grille, barre de formule) qui sont
+        coupées ; les menus de Calc restent actifs."""
         frame = self.doc.getCurrentController().getFrame()
         if not self.embedded:
             return (frame.getContainerWindow(),)

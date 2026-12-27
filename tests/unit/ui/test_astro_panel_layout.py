@@ -154,3 +154,70 @@ def test_a_tab_that_cannot_be_told_apart_is_reported_as_such():
     assert astro.windows_beside(_document(GRID), _panel_in_sidebar()) is None
     assert astro.windows_beside(_document(GRID, SIDEBAR, size=(1, 1)), _panel_in_sidebar()) is None
     assert astro.windows_beside(SimpleNamespace(), _panel_in_sidebar()) is None
+
+
+class _Switch:
+    def __init__(self, enabled):
+        self.enabled, self.cut = enabled, 0
+
+    def isEnabled(self):
+        return self.enabled
+
+    def setEnable(self, enabled):
+        self.enabled, self.cut = enabled, self.cut + (not enabled)
+
+
+def test_every_locked_window_is_cut_again_before_the_screen_gets_its_turn():
+    """Y compris celles qui se disent encore coupées : Calc a pu rallumer une
+    fenêtre qu'elles contiennent."""
+    panel = astro.Panel.__new__(astro.Panel)
+    still_cut, back_on = _Switch(False), _Switch(True)
+    panel._locked = (still_cut, back_on)
+    panel._hold_lock()
+    assert (still_cut.enabled, back_on.enabled) == (False, False)
+    assert (still_cut.cut, back_on.cut) == (1, 1)
+
+
+class _Controller:
+    def __init__(self):
+        self.handlers = []
+
+    def addKeyHandler(self, handler):
+        self.handlers.append(handler)
+
+    def removeKeyHandler(self, handler):
+        self.handlers.remove(handler)
+
+
+class _Workbook:
+    def __init__(self):
+        self.controller = _Controller()
+
+    def getCurrentController(self):
+        return self.controller
+
+
+def _panel_on(workbook):
+    panel = astro.Panel.__new__(astro.Panel)
+    panel.doc, panel._deaf = workbook, None
+    return panel
+
+
+def test_the_workbook_swallows_every_keystroke_while_it_is_being_updated():
+    """Une frappe faite pendant la mise à jour n'atteint aucune cellule."""
+    workbook = _Workbook()
+    panel = _panel_on(workbook)
+    panel._mute_keyboard(True)
+    panel._mute_keyboard(True)
+    (handler,) = workbook.controller.handlers
+    assert handler.keyPressed(object()) is True
+    assert handler.keyReleased(object()) is True
+
+
+def test_the_workbook_hears_the_keyboard_again_once_the_update_is_over():
+    workbook = _Workbook()
+    panel = _panel_on(workbook)
+    panel._mute_keyboard(True)
+    panel._mute_keyboard(False)
+    panel._mute_keyboard(False)
+    assert workbook.controller.handlers == []
