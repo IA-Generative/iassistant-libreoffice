@@ -126,6 +126,14 @@ def test_an_unusable_default_address_is_ignored(value):
 
 # -- l'entrée de menu --
 
+@pytest.fixture(autouse=True)
+def _fresh_launch():
+    """Chaque test part d'un LibreOffice qui vient d'être lancé."""
+    astro._posed[0] = False
+    yield
+    astro._posed[0] = False
+
+
 def test_switch_on_adds_the_entry_to_the_mirai_menu_of_calc():
     shell = AstroShell(features=ON)
     assert astro.sync_menu(shell) is True
@@ -160,10 +168,19 @@ def test_the_menu_waits_for_the_device_management_answer():
     assert menu.opened == [] and astro.MENU_NODE in menu.entries
 
 
-def test_a_menu_already_in_step_is_not_written_again():
-    shell = AstroShell({"astro_synchro_menu": True}, features=ON)
+def test_a_menu_already_in_step_is_read_once_and_not_written():
+    menu = FakeMenuRegistry({astro.MENU_NODE: object()})
+    shell = AstroShell({"astro_synchro_menu": True}, features=ON, menu=menu)
     assert astro.sync_menu(shell) is False
-    assert shell.menu.opened == []
+    assert astro.sync_menu(shell) is False
+    assert menu.opened == [astro.MENU_PATH] and menu.commits == 0
+
+
+def test_an_entry_lost_when_the_extension_was_replaced_is_put_back():
+    """Le poste se souvient d'avoir posé l'entrée, mais le registre ne l'a plus."""
+    shell = AstroShell({"astro_synchro_menu": True}, features=ON)
+    assert astro.sync_menu(shell) is True
+    assert astro.MENU_NODE in shell.menu.entries and shell.menu.commits == 1
 
 
 def test_a_document_event_brings_the_menu_in_step_with_the_switch():

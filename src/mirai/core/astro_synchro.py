@@ -94,6 +94,9 @@ def standalone_installed(shell):
         return False
 
 
+_posed = [False]    # l'entrée a été vue ou posée dans le registre depuis le lancement
+
+
 def sync_menu(shell):
     """Met l'entrée « Synchroniser avec Astro » du menu MIrAI de Calc en accord
     avec l'interrupteur. Vrai si le registre a changé.
@@ -101,10 +104,16 @@ def sync_menu(shell):
     Déclarée dans Addons.xcu, l'entrée serait visible de tous, interrupteur
     éteint compris : elle est donc posée dans le registre de LibreOffice à
     l'exécution, et retirée quand l'interrupteur s'éteint. Tant que le DM n'a
-    pas répondu, rien ne bouge. Thread principal seulement."""
+    pas répondu, rien ne bouge. Thread principal seulement.
+
+    Interrupteur allumé, le registre est relu une fois par lancement : le
+    remplacement de l'extension par une mise à jour en retire l'entrée, et la
+    mémoire du poste dirait encore qu'elle y est."""
     state = shell.feature_state(FEATURE)
     shown = bool(shell.get_config(MENU_FLAG, False))
-    if state is None or state == shown or PropertyValue is None:
+    if state is None or PropertyValue is None:
+        return False
+    if (state and _posed[0]) or (not state and not shown):
         return False
     menu = _menu_registry(shell.uno_ctx)
     present = bool(menu.hasByName(MENU_NODE))
@@ -114,9 +123,10 @@ def sync_menu(shell):
         menu.removeByName(MENU_NODE)
     if state != present:
         menu.commitChanges()
-    shell.set_config(MENU_FLAG, state)
-    return True
-
+    _posed[0] = state
+    if state != shown:
+        shell.set_config(MENU_FLAG, state)
+    return state != present
 
 
 def _menu_registry(ctx):

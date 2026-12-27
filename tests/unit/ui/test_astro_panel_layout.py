@@ -92,12 +92,12 @@ def test_nothing_overlaps_and_nothing_leaves_the_panel():
             assert apart, (first, second)
 
 
-def test_the_assist_code_and_its_copy_button_come_before_the_first_step():
+def test_the_assist_code_its_copy_button_and_what_the_click_did_come_before_the_first_step():
     """Le bas de l'onglet sort de l'écran sur une fenêtre basse : ce que l'agent
     donne au téléphone se lit sans faire défiler."""
     boxes = _drawn()
     first_step = boxes["s1"][2]
-    for name in ("assist", "code", "copy"):
+    for name in ("assist", "code", "copy", "note"):
         _text, _x, y, _w, h = boxes[name]
         assert y + h <= first_step, name
 
