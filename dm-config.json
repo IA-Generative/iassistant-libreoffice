@@ -59,7 +59,11 @@
     "keycloakRealm": "${{KEYCLOAK_REALM}}",
     "keycloakClientId": "${{KEYCLOAK_CLIENT_ID}}",
     "keycloak_redirect_uri": "${{KEYCLOAK_REDIRECT_URI}}",
-    "keycloak_allowed_redirect_uri": "${{KEYCLOAK_ALLOWED_REDIRECT_URI}}"
+    "keycloak_allowed_redirect_uri": "${{KEYCLOAK_ALLOWED_REDIRECT_URI}}",
+    "astro_url": "https://astro.numerique-interieur.com",
+    "featureToggles": {
+      "astro_synchro": true
+    }
   },
   "prod": {
     "_description": "Production",
