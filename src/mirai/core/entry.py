@@ -185,10 +185,8 @@ def on_document_event(job, args):
     interrupteur fait à l'ouverture d'un document."""
     shell = MainJobShell(job)
     try:
-        from . import astro_synchro
-        astro_synchro.sync_menu(shell)
-        from ..ui import astro_deck
-        astro_deck.sync(shell, shell.feature_state(astro_synchro.FEATURE))
+        from ..ui.astro import sync_when_known
+        sync_when_known(shell)
     except Exception as exc:
         shell.log(f"[astro] menu : {type(exc).__name__}")
     return eloignement_on_load(job, args)

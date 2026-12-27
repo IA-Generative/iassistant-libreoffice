@@ -127,3 +127,47 @@ def test_a_window_without_the_tab_keeps_the_floating_window(config):
     assert deck.show(model) is None
     assert (shown, decks.activated) == ([], [])
     assert deck.show(SimpleNamespace()) is None       # ni contrôleur ni volet latéral
+
+
+class _LateShell:
+    """Un poste dont le DM répond après l'ouverture du premier document."""
+
+    def __init__(self, answers):
+        self.answers, self.lines = list(answers), []
+
+    def feature_state(self, _name):
+        return self.answers[0] if len(self.answers) == 1 else self.answers.pop(0)
+
+    def log(self, line):
+        self.lines.append(line)
+
+
+def _posed(monkeypatch):
+    from src.mirai.ui import astro
+    posed = []
+    astro.reset_for_tests()
+    monkeypatch.setattr(astro.astro_synchro, "sync_menu", lambda shell: posed.append("menu"))
+    monkeypatch.setattr(astro.deck, "sync", lambda shell, state: posed.append(("onglet", state)))
+    monkeypatch.setattr(astro, "get_session", lambda shell: shell)
+    monkeypatch.setattr(astro, "background", lambda _session, work, done: done(work(), None))
+    return astro, posed
+
+
+def test_a_switch_already_known_poses_the_menu_and_the_tab_at_once(monkeypatch):
+    astro, posed = _posed(monkeypatch)
+    astro.sync_when_known(_LateShell([True]))
+    assert posed == ["menu", ("onglet", True)]
+
+
+def test_the_menu_and_the_tab_come_once_the_device_management_has_answered(monkeypatch):
+    """Le premier document s'ouvre avant la réponse du DM : sans rattrapage,
+    l'agent ne verrait l'entrée de menu qu'au document suivant."""
+    astro, posed = _posed(monkeypatch)
+    astro.sync_when_known(_LateShell([None, None, None, True]), sleep=lambda _s: None)
+    assert posed == ["menu", ("onglet", True)]
+
+
+def test_a_device_management_that_never_answers_poses_nothing(monkeypatch):
+    astro, posed = _posed(monkeypatch)
+    astro.sync_when_known(_LateShell([None]), wait_s=0, sleep=lambda _s: None)
+    assert posed == []

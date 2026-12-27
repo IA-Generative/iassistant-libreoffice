@@ -44,6 +44,19 @@ def feature_from(features, name, config_value):
     return config_value is True or str(config_value).strip().lower() in ("1", "true", "yes", "on")
 
 
+_last_features = [None]     # les derniers interrupteurs que le DM a servis à ce processus
+
+
+def known_features(features):
+    """Les interrupteurs à lire pour cette action. LibreOffice crée un job par
+    commande de menu, dont la réponse du DM n'est pas encore arrivée : il lit
+    alors ceux que le processus a déjà reçus, au lieu de tout croire éteint."""
+    if features:
+        _last_features[0] = features
+        return features
+    return _last_features[0] if _last_features[0] is not None else features
+
+
 SESSION_CONNECTED = "connected"
 SESSION_RENEWABLE = "renewable"
 SESSION_SIGNED_OUT = "signed_out"
@@ -149,7 +162,7 @@ class MainJobShell:
     def feature_state(self, name):
         """Interrupteur de fonctionnalité : True, False, ou None tant que le DM
         n'a pas encore répondu (voir `feature_from`)."""
-        return feature_from(getattr(self._job, "_features_cache", None),
+        return feature_from(known_features(getattr(self._job, "_features_cache", None)),
                             name, self.get_config(f"{name}_enabled", None))
 
     def feature_enabled(self, name):

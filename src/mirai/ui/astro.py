@@ -15,6 +15,7 @@ dont elle a relevé le rang, un tri de l'agent au milieu les décalerait.
 
 import re
 import threading
+import time
 from datetime import datetime, timedelta
 
 import uno
@@ -305,6 +306,41 @@ class AstroSession:
 _session = [None]
 
 
+SWITCH_WAIT_S = 120
+_waiting = [False]      # une attente de la réponse du DM est déjà en cours
+
+
+def sync_when_known(shell, wait_s=SWITCH_WAIT_S, step=1.0, sleep=time.sleep):
+    """L'entrée de menu et l'onglet suivent l'interrupteur. À l'ouverture du
+    premier document, le DM n'a pas encore dit s'il est allumé : ils sont posés
+    quand il l'a dit (fil de travail pour attendre, thread principal pour poser)."""
+    def apply():
+        astro_synchro.sync_menu(shell)
+        deck.sync(shell, shell.feature_state(astro_synchro.FEATURE))
+
+    if shell.feature_state(astro_synchro.FEATURE) is not None:
+        apply()
+        return
+    if _waiting[0]:
+        return
+    _waiting[0] = True
+
+    def wait():
+        deadline = time.monotonic() + wait_s
+        while shell.feature_state(astro_synchro.FEATURE) is None \
+                and time.monotonic() < deadline:
+            sleep(step)
+        return shell.feature_state(astro_synchro.FEATURE)
+
+    def done(state, error):
+        _waiting[0] = False
+        if error is None and state is not None:
+            apply()
+            shell.log(f"[astro] interrupteur connu après l'ouverture : {state}")
+
+    background(get_session(shell), wait, done)
+
+
 def get_session(shell):
     if _session[0] is None:
         _session[0] = AstroSession(shell)
@@ -313,6 +349,7 @@ def get_session(shell):
 
 def reset_for_tests():
     _session[0] = None
+    _waiting[0] = False
 
 
 class OrganisationDialog(Form):

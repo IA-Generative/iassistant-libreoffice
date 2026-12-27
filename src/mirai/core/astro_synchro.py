@@ -118,6 +118,7 @@ def sync_menu(shell):
     return True
 
 
+
 def _menu_registry(ctx):
     provider = ctx.getServiceManager().createInstanceWithContext(
         "com.sun.star.configuration.ConfigurationProvider", ctx)
