@@ -133,6 +133,7 @@ class Outcome:
     motif: str = ""
     message: str = ""
     counts: dict = field(default_factory=dict)
+    remarks: tuple = ()     # ce que la macro a remarqué dans le tableau, en phrases
     counters: Counters = field(default_factory=Counters)
     duration_ms: int = 0
 
@@ -306,6 +307,7 @@ def _conclude(outcome, summary, workbook):
     outcome.motif = str(summary.get("motif") or "")
     outcome.message = str(summary.get("message") or "")
     outcome.counts = {name: int(summary[name]) for name in _COUNTS if name in summary}
+    outcome.remarks = tuple(getattr(workbook, "remarques", ()))
 
 
 def diagnostic(outcome, state, versions, *, relay=False):

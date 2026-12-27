@@ -49,7 +49,7 @@ STALE = timedelta(hours=36)
 # retard (week-end compris) sont normaux.
 BEHIND = timedelta(days=5)
 LINE = 18               # hauteur d'une ligne de texte du parcours
-RESULT_LINES = 7        # le plus long des comptes rendus, à la largeur du parcours
+RESULT_LINES = 10       # le plus long des comptes rendus, à la largeur du parcours
 PREVIEW = "Astro · simulation"
 _ADDRESS = re.compile(r"https?://\S+$")
 
@@ -117,8 +117,10 @@ def explain(outcome):
         text = REASONS.get(outcome.motif) or outcome.message or UNEXPECTED
         return text, ("warning" if outcome.motif in EXPECTED else "error")
     counts = outcome.counts
-    extras = []
-    if counts.get("en_double"):
+    # Ce que la macro a remarqué dans le tableau (un dossier sur deux lignes,
+    # une colonne d'Astro absente) : l'agent doit le lire ici aussi.
+    extras = [f"{remark[0].upper()}{remark[1:]}." for remark in outcome.remarks if remark]
+    if counts.get("en_double") and not any("en double" in remark for remark in outcome.remarks):
         extras.append(plural(counts["en_double"], "dossier en double n'a pas été touché",
                              "dossiers en double n'ont pas été touchés")
                       + " : voyez la note « Doublon ».")
@@ -370,7 +372,7 @@ def _why_unknown(parent, panel):
 
 class Panel:
     WIDTH = 364
-    HEIGHT = 840
+    HEIGHT = 894
 
     def __init__(self, session, doc, form=None):
         """`form` : les contrôles de l'onglet du volet latéral ; sans lui, le

@@ -128,3 +128,21 @@ def test_an_astro_far_behind_sends_the_agent_to_astro_even_after_a_sync_today():
 def test_an_astro_that_does_not_date_its_sync_still_lets_the_agent_go_on():
     assert panel.explain_check("ok", 0, {"name": "", "known": False, "last": None}, NOW) == (
         "✓ Astro répond et a fini ses calculs. Vous pouvez continuer.", "success")
+
+
+def test_the_agent_reads_in_the_panel_what_the_update_noticed_in_the_table():
+    """Un dossier resté sur deux lignes est dit dans le compte rendu, même
+    quand Astro n'apportait rien pour lui cette fois."""
+    result = run.Outcome(code="ABC-DEF", mode=run.WRITE, done=True,
+                         counts={"nouvelles": 0, "en_double": 0},
+                         remarks=("1 dossier en double (2 lignes non tenues)",))
+    text, tone = panel.explain(result)
+    assert tone == "success"
+    assert "1 dossier en double (2 lignes non tenues)." in text
+
+
+def test_a_duplicate_is_told_once():
+    result = run.Outcome(code="ABC-DEF", mode=run.WRITE, done=True,
+                         counts={"en_double": 1},
+                         remarks=("1 dossier en double (2 lignes non tenues)",))
+    assert panel.explain(result)[0].count("en double") == 1

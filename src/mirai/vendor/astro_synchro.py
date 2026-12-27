@@ -6,8 +6,8 @@
 # copie » est la source, octet pour octet : tests/unit/core/test_astro_synchro_vendor.py le
 # vérifie.
 #
-# Source : astree-tr-dn, commit 85ffc697bcc0348f0acaa75a684e63f5944674bd
-# sha256 de la source : 4c4ab7add2bf7c83185154beb3e8cd6d4eb0dbcd8bb3ea4cef9b2ebc30c2beae
+# Source : astree-tr-dn, commit 5ee0b2921e815f4983e47679905b1f4742971df5
+# sha256 de la source : 79073b087299a107165f7ffda25c004aca4ff0a0c91a193dbca01d65638727e8
 #
 # Le plug-in ne l'appelle que par core/astro_synchro.py et core/astro_run.py.
 # --- début de la copie ---
@@ -540,6 +540,36 @@ def pluriel(n: int, mot: str) -> str:
     return f"{n} {mot}{'s' if n > 1 else ''}"
 
 
+def _instant(iso) -> str:
+    """« 17/12/2026 à 09 h 05 », à l'heure du poste ; vide si Astro ne dit rien de lisible."""
+    try:
+        le = datetime.datetime.fromisoformat(iso).astimezone()
+    except (TypeError, ValueError):
+        return ""
+    return f"{le:%d/%m/%Y à %H h %M}"
+
+
+def source_de(tete: dict) -> str:
+    """« Préfecture X : Astro à jour jusqu'au 17/12/2026 à 09 h 05 » : de qui viennent les lignes,
+    et jusqu'où Astro a relu Télérecours, ce que dit aussi la barre du haut d'Astro.
+
+    La fin d'une synchro n'en dit rien (elle a pu relire une période passée) : elle ne sert que si
+    Astro ne dit pas mieux. Vide quand Astro ne dit pas l'organisation (un Astro d'avant ces
+    champs).
+    """
+    organisation = tete.get("organisation") or {}
+    if not organisation.get("code"):
+        return ""
+    nom = organisation.get("nom") or f"Organisation {organisation['code']}"
+    jusqu_au = _instant(tete.get("a_jour_jusqu_au"))
+    if jusqu_au:
+        return f"{nom} : Astro à jour jusqu'au {jusqu_au}"
+    derniere = _instant(tete.get("derniere_synchro"))
+    if not derniere:
+        return f"{nom} : Astro n'a encore fini aucune synchro"
+    return f"{nom} : dernière synchro d'Astro le {derniere}"
+
+
 def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None) -> dict:
     """Le déroulé d'une synchro (section 4 du contrat) : ``synchroniser`` de fusion.js.
 
@@ -696,6 +726,11 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
             tete = astro.tete()
             essais += 1
         encore = tete["en_attente"] > 0
+        # De qui viennent les lignes, et jusqu'à quand : dit avant toute écriture, puis avec le
+        # bilan.
+        source = source_de(tete)
+        if source:
+            tableur.avancer("⏳ 1/3 " + source)
 
         etat.update(tableur.lire_etat())
         if not etat["generation"]:
@@ -758,7 +793,8 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
             + (f", {pluriel(bilan['absentes'], 'absente')} du tableau" if bilan["absentes"] else "")
             + "".join(f". {remarque[0].upper()}{remarque[1:]}" for remarque in tableur.remarques)
             + (". Astro recalculait encore des lignes : relancer plus tard" if encore else "")
-            + ".",
+            + "."
+            + (f" {source}." if source else ""),
             True,
         )
     # Tout s'arrête en le disant dans l'onglet « Astro » : une macro qui lève n'apprend rien à
