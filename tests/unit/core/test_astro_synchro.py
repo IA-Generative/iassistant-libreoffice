@@ -91,7 +91,7 @@ def test_the_standalone_extension_installed_too_is_said_and_nothing_runs(launche
 
 def test_an_unreadable_extension_registry_does_not_block_the_synchro(launches):
     shell = AstroShell(features=ON)
-    shell.uno_ctx = SimpleNamespace(getServiceManager=lambda: 1 / 0)
+    shell.uno_ctx = SimpleNamespace(getValueByName=lambda _name: 1 / 0)
     astro.run(shell, FakeSpreadsheet())
     assert len(launches) == 1
 

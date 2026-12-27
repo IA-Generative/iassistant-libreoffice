@@ -27,6 +27,7 @@ FEATURE = "astro_synchro"
 # L'extension autonome de la même macro (postes sans MIrAI).
 STANDALONE_EXTENSION = "fr.astree.synchro-suivi"
 SPREADSHEET = "com.sun.star.sheet.SpreadsheetDocument"
+EXTENSION_REGISTRY = "/singletons/com.sun.star.deployment.PackageInformationProvider"
 # Mémoire du poste : l'entrée de menu a été posée dans le registre.
 MENU_FLAG = "astro_synchro_menu"
 MENU_PATH = ("/org.openoffice.Office.Addons/AddonUI/OfficeMenuBar/"
@@ -111,9 +112,8 @@ def standalone_installed(shell):
     """Vrai si l'extension autonome de la macro est installée sur le poste :
     deux menus tiendraient alors le même tableau, avec deux versions du code."""
     try:
-        ctx = shell.uno_ctx
-        provider = ctx.getServiceManager().createInstanceWithContext(
-            "com.sun.star.deployment.PackageInformationProvider", ctx)
+        # Un singleton, pas un service : le gestionnaire de services ne le crée pas.
+        provider = shell.uno_ctx.getValueByName(EXTENSION_REGISTRY)
         return any(str(pair[0]) == STANDALONE_EXTENSION
                    for pair in provider.getExtensionList() or ())
     except Exception as exc:

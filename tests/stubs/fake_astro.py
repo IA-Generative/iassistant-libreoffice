@@ -121,8 +121,6 @@ class _Services:
         self._extensions = extensions
 
     def createInstanceWithContext(self, name, _ctx):
-        if name == "com.sun.star.deployment.PackageInformationProvider":
-            return SimpleNamespace(getExtensionList=lambda: tuple(self._extensions))
         if name == "com.sun.star.configuration.ConfigurationProvider":
             return self
         raise RuntimeError(name)
@@ -138,3 +136,9 @@ class FakeContext:
 
     def getServiceManager(self):
         return self._services
+
+    def getValueByName(self, name):
+        # Le registre des extensions est un singleton : LibreOffice ne le rend que par ce nom.
+        if name == "/singletons/com.sun.star.deployment.PackageInformationProvider":
+            return SimpleNamespace(getExtensionList=lambda: tuple(self._services._extensions))
+        return None
