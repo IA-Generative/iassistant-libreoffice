@@ -257,27 +257,57 @@ def danger_button(form, name, text, x, y, w, h, on_click):
     form.handlers.append(control)
 
 
-def _on_screen(window):
-    spot = window.getAccessibleContext().getLocationOnScreen()
-    size = window.getPosSize()
-    return spot.X, spot.Y, size.Width, size.Height
+def place_in(parent, panel):
+    """La place de `panel` dans la fenêtre `parent` : (x, y), ou None.
+
+    Une fenêtre ne dit sa place que dans sa fenêtre mère, et ne nomme pas cette
+    mère. La chaîne d'accessibilité du panneau, elle, remonte : on y additionne
+    les décalages jusqu'à l'ancêtre qui a la taille de `parent`. Les fenêtres
+    enfants de `parent` ne sont pas interrogées : sous Windows elles n'ont pas
+    d'accessibilité."""
+    size = parent.getPosSize()
+    node = panel.getAccessibleContext()
+    x = y = 0
+    for _ in range(16):
+        spot = node.getLocation()
+        x, y = x + spot.X, y + spot.Y
+        node = node.getAccessibleParent().getAccessibleContext()
+        reached = node.getSize()
+        if (reached.Width, reached.Height) == (size.Width, size.Height):
+            return x, y
+    return None
 
 
 def windows_beside(parent, panel):
     """Les fenêtres enfants de `parent` autres que celle qui porte `panel`,
-    reconnue à sa place à l'écran. None si elle ne se reconnaît pas."""
+    reconnue à sa place. None si elle ne se reconnaît pas."""
     try:
-        x, y, _, _ = _on_screen(panel)
+        x, y = place_in(parent, panel)
         beside, holders = [], 0
         for child in parent.getWindows():
-            left, top, width, height = _on_screen(child)
-            if left <= x < left + width and top <= y < top + height:
+            box = child.getPosSize()
+            if box.X <= x < box.X + box.Width and box.Y <= y < box.Y + box.Height:
                 holders += 1
             else:
                 beside.append(child)
     except Exception:
         return None
     return beside if holders == 1 else None
+
+
+def _why_unknown(parent, panel):
+    """Des nombres pour l'assistance : rien du classeur."""
+    try:
+        place = place_in(parent, panel)
+    except Exception as exc:
+        place = type(exc).__name__
+    try:
+        size = parent.getPosSize()
+        boxes = [child.getPosSize() for child in parent.getWindows()]
+        shapes = " ".join(f"{b.X},{b.Y},{b.Width}x{b.Height}" for b in boxes)
+        return f"place {place} ; document {size.Width}x{size.Height} ; enfants {shapes}"
+    except Exception as exc:
+        return f"place {place} ; {type(exc).__name__}"
 
 
 class Panel:
@@ -577,7 +607,8 @@ class Panel:
         component = frame.getComponentWindow()
         beside = windows_beside(component, self.form.window)
         if beside is None:
-            self.session.log("[astro] verrou : onglet non reconnu, fenêtre entière coupée")
+            self.session.log("[astro] verrou : onglet non reconnu, fenêtre entière coupée ("
+                             + _why_unknown(component, self.form.window) + ")")
             return (component,)
         return tuple(beside)
 

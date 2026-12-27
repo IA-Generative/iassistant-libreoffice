@@ -93,30 +93,64 @@ def test_nothing_overlaps_and_nothing_leaves_the_panel():
 
 # -- le verrou du classeur épargne l'onglet -----------------------------------------------
 
+class _Node:
+    """Un maillon de la chaîne d'accessibilité : sa place dans son parent, sa taille."""
+
+    def __init__(self, x, y, width, height, parent=None):
+        self.box, self.parent = (x, y, width, height), parent
+
+    def getAccessibleContext(self):
+        return self
+
+    def getLocation(self):
+        return SimpleNamespace(X=self.box[0], Y=self.box[1])
+
+    def getSize(self):
+        return SimpleNamespace(Width=self.box[2], Height=self.box[3])
+
+    def getAccessibleParent(self):
+        return self.parent
+
+
 class _Window:
+    """Une fenêtre enfant du document : sa place seulement, pas d'accessibilité."""
+
     def __init__(self, x, y, width, height):
         self.box = (x, y, width, height)
 
-    def getAccessibleContext(self):
-        return SimpleNamespace(getLocationOnScreen=lambda: SimpleNamespace(
-            X=self.box[0], Y=self.box[1]))
-
     def getPosSize(self):
-        return SimpleNamespace(Width=self.box[2], Height=self.box[3])
+        return SimpleNamespace(X=self.box[0], Y=self.box[1], Width=self.box[2],
+                               Height=self.box[3])
 
 
-def _document(*children):
-    return SimpleNamespace(getWindows=lambda: children)
+def _document(*children, size=(2560, 1221)):
+    return SimpleNamespace(getWindows=lambda: children,
+                           getPosSize=lambda: SimpleNamespace(Width=size[0], Height=size[1]))
+
+
+def _panel_in_sidebar():
+    """Le panneau, deux niveaux sous la barre latérale posée à droite du document."""
+    document = _Node(0, 70, 2560, 1221)
+    sidebar = _Node(2129, 0, 431, 1221, document)
+    deck = _Node(0, 30, 395, 1191, sidebar)
+    return _Node(8, 10, 364, 840, deck)
+
+
+GRID, FORMULA, SIDEBAR = (_Window(0, 37, 2129, 1184), _Window(0, 0, 2129, 37),
+                          _Window(2129, 0, 431, 1221))
+
+
+def test_the_tab_is_placed_in_the_document_window_by_adding_up_its_ancestors():
+    assert astro.place_in(_document(), _panel_in_sidebar()) == (2137, 40)
 
 
 def test_the_lock_takes_every_window_of_the_document_but_the_one_holding_the_tab():
-    grid, formula, sidebar = _Window(0, 37, 2129, 1184), _Window(0, 0, 2129, 37), \
-        _Window(2129, 0, 431, 1221)
-    panel = _Window(2145, 40, 364, 820)
-    assert astro.windows_beside(_document(grid, sidebar, formula), panel) == [grid, formula]
+    document = _document(GRID, SIDEBAR, FORMULA, _Window(0, 0, 0, 0))
+    assert astro.windows_beside(document, _panel_in_sidebar()) == [GRID, FORMULA,
+                                                                   document.getWindows()[3]]
 
 
 def test_a_tab_that_cannot_be_told_apart_is_reported_as_such():
-    grid = _Window(0, 37, 2129, 1184)
-    assert astro.windows_beside(_document(grid), _Window(2145, 40, 364, 820)) is None
-    assert astro.windows_beside(SimpleNamespace(), _Window(0, 0, 1, 1)) is None
+    assert astro.windows_beside(_document(GRID), _panel_in_sidebar()) is None
+    assert astro.windows_beside(_document(GRID, SIDEBAR, size=(1, 1)), _panel_in_sidebar()) is None
+    assert astro.windows_beside(SimpleNamespace(), _panel_in_sidebar()) is None
