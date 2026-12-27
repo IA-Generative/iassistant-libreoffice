@@ -57,9 +57,9 @@ jobs:
           python3 -m json.tool "$RUNNER_TEMP/config.production.json" > /dev/null
 
       - name: Build the OXT
-        run: ./scripts/02-build-oxt.sh --config "$RUNNER_TEMP/config.production.json" --output "dist/mirai-$VERSION.oxt"
+        run: ./scripts/02-build-oxt.sh --config "$RUNNER_TEMP/config.production.json"
 
       - name: Attach the OXT to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/attach-release-package.sh "$TAG" "dist/mirai-$VERSION.oxt"
+        run: ./scripts/attach-release-package.sh "$TAG" "dist/iassistant-libreoffice-$VERSION.oxt"

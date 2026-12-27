@@ -83,13 +83,19 @@ def _fake_command(tmp_path, name, output=""):
 
 
 def _deploy(tmp_path, embedded, *options):
-    """Lance deploy-release.sh sur un paquet déjà construit ; rend le résultat et les
-    appels à `curl`."""
+    """Lance deploy-release.sh sur un paquet déjà construit, en version 9.8.7, à côté
+    de paquets plus anciens ; rend le résultat et les appels à `curl`."""
     tree = tmp_path / "depot"
     shutil.copytree(SCRIPTS, tree / "scripts")
+    (tree / "oxt").mkdir()
+    (tree / "oxt" / "description.xml").write_text(
+        '<description>\n  <version value="9.8.7"/>\n</description>\n', encoding="utf-8")
+    for older in ("mirai.oxt", "iassistant-libreoffice-9.8.6.oxt",
+                  "iassistant-libreoffice-9.8.7-dev.oxt"):
+        _package(tree / "dist" / older, NORMAL)
     built = _package(tmp_path / "construit.oxt", embedded)
     (tree / "scripts" / "02-build-oxt.sh").write_text(
-        f'mkdir -p "{tree}/dist" && cp "{built}" "{tree}/dist/mirai.oxt"\n', encoding="utf-8")
+        f'cp "{built}" "{tree}/dist/iassistant-libreoffice-9.8.7.oxt"\n', encoding="utf-8")
     path, calls = _fake_command(tmp_path, "curl", '{"ok": true}')
     done = subprocess.run(
         ["bash", str(tree / "scripts" / "deploy-release.sh"),
@@ -104,6 +110,7 @@ def test_the_normal_version_is_sent_to_the_device_management(tmp_path):
     assert done.returncode == 0, done.stderr
     [call] = calls
     assert "https://dm.example/api/plugins/mirai-libreoffice/deploy" in call
+    assert "/dist/iassistant-libreoffice-9.8.7.oxt " in call
 
 
 @pytest.mark.parametrize("options", [(), ("--dry-run",)], ids=["send", "dry-run"])

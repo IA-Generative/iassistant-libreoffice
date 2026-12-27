@@ -4,6 +4,7 @@ set -euo pipefail
 # Usage : PYTHON=<interpréteur> ./scripts/03-test-local.sh
 # Par défaut python3 ; pytest est requis, ruff optionnel (un venv suffit).
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT_DIR/scripts/oxt-path.sh"
 PYTHON="${PYTHON:-python3}"
 
 echo "[1/6] Shell syntax checks"
@@ -47,6 +48,6 @@ echo "[5/6] Build package"
 "$ROOT_DIR/scripts/02-build-oxt.sh" --config "$ROOT_DIR/config/profiles/config.default.dev.json"
 
 echo "[6/6] Verify archive content"
-unzip -l "$ROOT_DIR/dist/mirai.oxt" | grep -E "config\.default\.json|src/mirai/entrypoint\.py|main\.py|META-INF/manifest\.xml" >/dev/null
+unzip -l "$(default_oxt_path "$ROOT_DIR")" | grep -E "config\.default\.json|src/mirai/entrypoint\.py|main\.py|META-INF/manifest\.xml" >/dev/null
 
 echo "OK: local checks passed"

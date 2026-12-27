@@ -366,6 +366,8 @@ La marque développeur est lue par `LocalConfig.developer_build()` (`local_confi
 dans le `config.default.json` embarqué dans l'OXT, écrit par `02-build-oxt.sh --dev` seul. Ni
 `settings.json` ni le DM ne la posent ni ne l'effacent. `entrypoint._show_about_dialog` s'en sert
 pour le libellé « Version X (développeur) » et pour masquer le bouton « Mises à jour ».
+`entrypoint._reconcile_update_state` la lit aussi : une version développeur laisse telle quelle une
+mise à jour en attente, sans rien rapporter au DM ; c'est la version normale qui la clôt.
 
 ## Fonctions coupées par le DM : `feature_flags.py`
 

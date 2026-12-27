@@ -27,7 +27,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-OXT_PATH="$ROOT_DIR/dist/mirai.oxt"
+source "$ROOT_DIR/scripts/oxt-path.sh"
+OXT_PATH="$(default_oxt_path "$ROOT_DIR")"
 
 # Defaults
 BOOTSTRAP_URL=""

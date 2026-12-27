@@ -45,11 +45,11 @@ Toutes les modifications sont annulables d'un simple Ctrl+Z.
 
 > 🟢 **Novice** — Installation pas-à-pas via l'interface graphique :
 >
-> 1. Téléchargez le fichier `mirai.oxt` (fourni par votre administrateur ou depuis le dépôt)
+> 1. Téléchargez le fichier `iassistant-libreoffice-X.Y.Z.oxt`, où `X.Y.Z` est le numéro de version (fourni par votre administrateur ou depuis le dépôt)
 > 2. Ouvrez LibreOffice (Writer ou Calc)
 > 3. Allez dans **Outils → Gestionnaire d'extensions**
 > 4. Cliquez sur **Ajouter…**
-> 5. Sélectionnez le fichier `mirai.oxt`
+> 5. Sélectionnez le fichier `iassistant-libreoffice-X.Y.Z.oxt`
 > 6. Acceptez la licence et redémarrez LibreOffice
 > 7. Le menu **🤖 MIrAI 🤖** apparaît dans la barre de menus
 
@@ -60,7 +60,7 @@ Toutes les modifications sont annulables d'un simple Ctrl+Z.
 > ./scripts/dev-launch.sh
 >
 > # Ou étape par étape :
-> ./scripts/02-build-oxt.sh              # génère dist/mirai.oxt
+> ./scripts/02-build-oxt.sh              # génère dist/iassistant-libreoffice-X.Y.Z.oxt
 > ./scripts/02-build-oxt.sh --install    # build + install via unopkg
 >
 > # Avec un profil de configuration spécifique :

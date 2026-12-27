@@ -20,7 +20,7 @@ Les versions sont publiees par release-please (`.github/workflows/release.yml`) 
    `oxt/description.xml` et le `CHANGELOG.md`, deduits des messages de commit
    (Conventional Commits ; seuls `feat`, `fix`, `perf` et `revert` y figurent).
 2. Fusionner cette PR : le tag `vX.Y.Z` et la release GitHub sont crees, et
-   l'OXT de production `mirai-X.Y.Z.oxt` y est attache.
+   l'OXT de production `iassistant-libreoffice-X.Y.Z.oxt` y est attache.
 3. Fusionner `master` dans `develop`, pour y ramener la version et le
    `CHANGELOG.md`.
 
@@ -61,7 +61,7 @@ fait tout en une seule requete :
 ```bash
 curl -X POST https://bootstrap.fake-domain.name/api/plugins/mirai-libreoffice/deploy \
   -H "X-Admin-Token: $DM_ADMIN_TOKEN" \
-  -F "binary=@dist/mirai.oxt" \
+  -F "binary=@dist/iassistant-libreoffice-X.Y.Z.oxt" \
   -F "strategy=immediate"
 ```
 
@@ -85,7 +85,7 @@ Reponse :
 Limite : ni ce `curl` ni la console du DM n'appellent ce controle. Avant un envoi a la main, le lancer soi-meme :
 
 ```bash
-python3 scripts/check_release_package.py --deploy dist/mirai.oxt
+python3 scripts/check_release_package.py --deploy dist/iassistant-libreoffice-X.Y.Z.oxt
 ```
 
 ### 3. Suivre le deploiement
@@ -182,18 +182,18 @@ deduits.
 ./scripts/02-build-oxt.sh --config config/profiles/config.default.integration.json
 ```
 
-Resultat : `dist/mirai.oxt`
+Resultat : `dist/iassistant-libreoffice-X.Y.Z.oxt`, `X.Y.Z` etant la version de `oxt/description.xml`.
 
-Avec `--dev`, le resultat est `dist/mirai-dev.oxt`. Une version developpeur ne se publie pas (voir CONFIGURATIONS.md, section sur les versions a construire).
+Avec `--dev`, le resultat est `dist/iassistant-libreoffice-X.Y.Z-dev.oxt`. Une version developpeur ne se publie pas (voir CONFIGURATIONS.md, section sur les versions a construire).
 
 ### Etape 3 — Deployer via l'endpoint unifie
 
 ```bash
-python3 scripts/check_release_package.py --deploy dist/mirai.oxt &&
+python3 scripts/check_release_package.py --deploy dist/iassistant-libreoffice-X.Y.Z.oxt &&
 curl -X POST \
   https://bootstrap.fake-domain.name/api/plugins/mirai-libreoffice/deploy \
   -H "X-Admin-Token: $DM_ADMIN_TOKEN" \
-  -F "binary=@dist/mirai.oxt" \
+  -F "binary=@dist/iassistant-libreoffice-X.Y.Z.oxt" \
   -F "strategy=immediate" \
   -F "urgency=normal"
 ```

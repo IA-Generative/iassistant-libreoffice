@@ -21,7 +21,7 @@ publie la version.
 ### Ce qu'il vous faut
 
 - LibreOffice installé (version 25.8 ou plus récente).
-- L'extension `mirai.oxt` fournie.
+- L'extension `iassistant-libreoffice-X.Y.Z.oxt` fournie, où `X.Y.Z` est le numéro de version.
 - Votre identifiant MIrAI habituel.
 - Un document Writer de deux ou trois pages, avec des titres, quelques fautes d'orthographe
   et au moins une note de bas de page.
@@ -29,7 +29,7 @@ publie la version.
 ### Installer l'extension
 
 1. **Fermez complètement LibreOffice** (tous les documents).
-2. Double-cliquez sur le fichier `mirai.oxt`. LibreOffice s'ouvre et propose l'installation.
+2. Double-cliquez sur le fichier `iassistant-libreoffice-X.Y.Z.oxt`. LibreOffice s'ouvre et propose l'installation.
 3. Acceptez. Un message confirme que l'extension est installée.
 4. **Fermez LibreOffice, puis rouvrez-le.** L'extension ne devient active qu'au lancement
    suivant.

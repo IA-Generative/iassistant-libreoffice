@@ -163,8 +163,10 @@ Options disponibles :
 
 ```bash
 /Applications/LibreOffice.app/Contents/MacOS/unopkg remove fr.gouv.interieur.mirai
-/Applications/LibreOffice.app/Contents/MacOS/unopkg add dist/mirai.oxt
+/Applications/LibreOffice.app/Contents/MacOS/unopkg add dist/iassistant-libreoffice-X.Y.Z.oxt
 ```
+
+Dans cette commande, `X.Y.Z` est la version de `oxt/description.xml`.
 
 Puis redémarrez LibreOffice.
 
