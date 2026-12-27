@@ -24,8 +24,10 @@
     "api_type": "chat",
     "is_openwebui": true,
     "openai_compatibility": false,
+    "astro_url": "",
     "featureToggles": {
-      "eloignement": false
+      "eloignement": false,
+      "astro_synchro": false
     }
   },
   "local": {

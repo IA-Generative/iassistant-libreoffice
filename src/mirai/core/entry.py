@@ -156,6 +156,33 @@ def open_eloignement(job, model, action="Eloignement"):
         return None
 
 
+def synchronize_astro(job, model):
+    """Commande « Synchroniser avec Astro » (menu MIrAI de Calc)."""
+    from . import astro_synchro
+    message = astro_synchro.run(MainJobShell(job), model)
+    if message:
+        job._show_message(_t("astro.title"), message)
+    return None
+
+
+def run_command(job, action, model):
+    """Commandes du moteur que la coquille route par leur nom."""
+    commands = {"Eloignement": open_eloignement, "AstroSynchro": synchronize_astro}
+    return commands[action](job, model)
+
+
+def on_document_event(job, args):
+    """Événements de document (onLoad, onNew…) : ce que chaque fonction à
+    interrupteur fait à l'ouverture d'un document."""
+    shell = MainJobShell(job)
+    try:
+        from . import astro_synchro
+        astro_synchro.sync_menu(shell)
+    except Exception as exc:
+        shell.log(f"[astro] menu : {type(exc).__name__}")
+    return eloignement_on_load(job, args)
+
+
 def _job_model(args):
     """Le document d'un événement de job (`Environment` → `Model`), ou None."""
     for item in args or ():

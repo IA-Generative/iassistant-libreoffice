@@ -282,6 +282,35 @@ essai de bout en bout : [eloignement-recette.md](eloignement-recette.md).
   `options.py` les pose à leur `champ`, l'écran E2b les demande. Libellés et
   valeurs viennent d'Éloignement, jamais du plugin.
 
+## Synchro Astro (expérimental) — `core/astro_synchro.py`, `vendor/astro_synchro.py`
+
+« Synchroniser avec Astro » met à jour le tableau de suivi d'un service dans
+Calc. La synchro est une macro **vendue** : `vendor/astro_synchro.py` est la
+copie, octet pour octet, d'un fichier d'un autre dépôt, dont l'en-tête nomme le
+commit et l'empreinte (`tests/unit/core/test_astro_synchro_vendor.py`). On ne
+le corrige jamais ici. `core/astro_synchro.py`, seul à l'appeler, le branche au
+plug-in :
+
+- **Interrupteur** `featureToggles.astro_synchro` (éteint dans `dm-config.json` ;
+  poste isolé : `"astro_synchro_enabled": true`). Éteint, la commande ne fait
+  rien et le menu n'a pas d'entrée.
+- **Entrée de menu** posée à l'exécution dans le registre de LibreOffice
+  (`sync_menu`, nœud `M36` du menu MIrAI, contexte Calc), à chaque événement de
+  document, et retirée quand l'interrupteur s'éteint : déclarée dans
+  `oxt/Addons.xcu`, elle serait visible de tous. Elle peut n'apparaître qu'à
+  la fenêtre suivante ou au redémarrage.
+- **Adresse par défaut** : `astro_url`, servie par le DM, écrite en B4 de
+  l'onglet « Astro » si l'agent n'y a rien saisi (`https://astro.invalid` dans
+  les tests). Le jeton reste saisi en B3 par l'agent.
+- **Extension autonome** (`fr.astree.synchro-suivi`) installée en même temps :
+  la commande le dit et ne synchronise pas.
+
+Limite connue : la macro lit le réseau et écrit le tableau dans le thread
+principal, Calc ne répond pas pendant la synchro. Elle n'emploie ni le proxy ni
+le magasin de certificats du plug-in (`urllib` seul, redirections refusées), et
+ses écritures ne passent pas par `safe_set_string` / `formula_refusal` : ce
+n'est pas un contenu produit par l'assistant, mais la règle sur les cellules Calc ne la couvre pas.
+
 ## Presets (les chips de la palette) — `core/presets.py`
 
 - **pipeline** (Python pilote, iso-fonctionnalité stricte avec l'historique,
