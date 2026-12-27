@@ -2,6 +2,7 @@
 lignes, rien ne se chevauche, rien ne dépasse du volet."""
 
 import math
+from types import SimpleNamespace
 
 from tests.stubs import uno_stubs
 
@@ -31,7 +32,12 @@ class _Form:
 def _drawn():
     panel = astro.Panel.__new__(astro.Panel)
     panel.form = _Form()
-    panel._build()
+    real = astro.danger_button
+    astro.danger_button = lambda form, *args: form.button(*args)
+    try:
+        panel._build()
+    finally:
+        astro.danger_button = real
     return panel.form.boxes
 
 
@@ -79,3 +85,34 @@ def test_nothing_overlaps_and_nothing_leaves_the_panel():
             _, x2, y2, w2, h2 = boxes[second]
             apart = x1 + w1 <= x2 or x2 + w2 <= x1 or y1 + h1 <= y2 or y2 + h2 <= y1
             assert apart, (first, second)
+
+
+# -- le verrou du classeur épargne l'onglet -----------------------------------------------
+
+class _Window:
+    def __init__(self, x, y, width, height):
+        self.box = (x, y, width, height)
+
+    def getAccessibleContext(self):
+        return SimpleNamespace(getLocationOnScreen=lambda: SimpleNamespace(
+            X=self.box[0], Y=self.box[1]))
+
+    def getPosSize(self):
+        return SimpleNamespace(Width=self.box[2], Height=self.box[3])
+
+
+def _document(*children):
+    return SimpleNamespace(getWindows=lambda: children)
+
+
+def test_the_lock_takes_every_window_of_the_document_but_the_one_holding_the_tab():
+    grid, formula, sidebar = _Window(0, 37, 2129, 1184), _Window(0, 0, 2129, 37), \
+        _Window(2129, 0, 431, 1221)
+    panel = _Window(2145, 40, 364, 820)
+    assert astro.windows_beside(_document(grid, sidebar, formula), panel) == [grid, formula]
+
+
+def test_a_tab_that_cannot_be_told_apart_is_reported_as_such():
+    grid = _Window(0, 37, 2129, 1184)
+    assert astro.windows_beside(_document(grid), _Window(2145, 40, 364, 820)) is None
+    assert astro.windows_beside(SimpleNamespace(), _Window(0, 0, 1, 1)) is None

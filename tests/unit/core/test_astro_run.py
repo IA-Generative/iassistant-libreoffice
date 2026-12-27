@@ -86,9 +86,26 @@ def test_every_gesture_on_the_workbook_goes_through_the_main_thread(monkeypatch,
     main = MainThread()
     outcome = play(workbook, main=main)
     # Chaque geste compté par le moteur est passé par le thread principal, plus
-    # l'entrée et la sortie du bloc d'annulation.
-    assert main.calls == outcome.counters.gestures + 2
+    # l'entrée et la sortie du bloc d'annulation, et le ramassage final.
+    assert main.calls == outcome.counters.gestures + 3
     assert outcome.counters.gestures >= 5
+
+
+def test_python_frees_nothing_on_its_own_during_the_update_and_does_so_again_after(
+        monkeypatch, workbook):
+    """Un objet UNO libéré dans le worker attendrait le verrou de LibreOffice
+    que le thread principal tient."""
+    seen = []
+    macro = a_macro()
+
+    def watched(*args, **options):
+        seen.append(run.gc.isenabled())
+        return macro(*args, **options)
+
+    monkeypatch.setattr(vendor, "lancer", watched)
+    assert run.gc.isenabled()
+    play(workbook)
+    assert seen == [False] and run.gc.isenabled()
 
 
 def test_a_sheet_the_macro_obtains_is_reached_through_the_main_thread_too():

@@ -11,6 +11,7 @@ valeur de cellule, un intitulé de colonne, le jeton ni l'adresse d'Astro :
 des nombres, des durées, des motifs.
 """
 
+import gc
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -233,6 +234,12 @@ def run(workbook, mode, *, code, call, stop, progress,
         return _WatchedAstro(create_client(address, token), counters, stop, progress, clock)
 
     marshalled = OnMainThread(workbook, call, seen)
+    collecting = gc.isenabled()
+    # Le ramasse-miettes de Python se déclenche dans n'importe quel thread. Dans
+    # ce worker, il libérerait des objets UNO pendant que le thread principal
+    # tient le verrou de LibreOffice : le temps de la mise à jour il est donc
+    # suspendu, et c'est le thread principal qui ramasse à la fin.
+    gc.disable()
     try:
         sheet = marshalled.feuille(vendor.REGLAGES)
         wanted = "oui" if mode == SIMULATION else "non"
@@ -246,8 +253,19 @@ def run(workbook, mode, *, code, call, stop, progress,
         outcome.motif = type(error).__name__
         outcome.message = ("La mise à jour s'est arrêtée sur une erreur inattendue. "
                            "Donnez le code d'assistance à votre support.")
+    finally:
+        _collect_on_main_thread(call, collecting)
     outcome.duration_ms = int((clock() - started) * 1000)
     return outcome
+
+
+def _collect_on_main_thread(call, enable):
+    try:
+        call(gc.collect)
+    except Exception:
+        pass        # thread principal retenu ou fermé : le prochain ramassage s'en charge
+    if enable:
+        gc.enable()
 
 
 def _conclude(outcome, summary, workbook):

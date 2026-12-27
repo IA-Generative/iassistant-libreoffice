@@ -33,6 +33,8 @@ except ImportError:  # hors LibreOffice
     DataFlavor = _XTransferable = None
 
 TITLE = "Astro · tableau de suivi"
+DANGER = 0xB10000         # rouge sombre du bouton « Arrêter »
+DANGER_HOVER = 0x8A0000
 LINE = 18               # hauteur d'une ligne de texte du parcours
 RESULT_LINES = 7        # le plus long des comptes rendus, à la largeur du parcours
 PREVIEW = "Astro · simulation"
@@ -217,6 +219,42 @@ class AccessDialog(Form):
         self.close((token, address))
 
 
+def danger_button(form, name, text, x, y, w, h, on_click):
+    """Un bouton plein, rouge sombre à texte blanc : le geste qui interrompt."""
+    control, model = dsfr.add_control(form.dialog, form.model, name, "FixedText", x, y, w, h, {
+        "Label": text, "BackgroundColor": DANGER, "TextColor": dsfr.TOKENS["text_inverted"],
+        "FontName": form.font, "FontHeight": 9, "FontWeight": 150.0,
+        "Align": 1, "VerticalAlign": 1,
+    })
+    handler = dsfr.ClickHandler(model, on_click=on_click, bg=DANGER, bg_hover=DANGER_HOVER)
+    control.addMouseListener(handler)
+    form.models[name] = model
+    form.handlers.append(control)
+
+
+def _on_screen(window):
+    spot = window.getAccessibleContext().getLocationOnScreen()
+    size = window.getPosSize()
+    return spot.X, spot.Y, size.Width, size.Height
+
+
+def windows_beside(parent, panel):
+    """Les fenêtres enfants de `parent` autres que celle qui porte `panel`,
+    reconnue à sa place à l'écran. None si elle ne se reconnaît pas."""
+    try:
+        x, y, _, _ = _on_screen(panel)
+        beside, holders = [], 0
+        for child in parent.getWindows():
+            left, top, width, height = _on_screen(child)
+            if left <= x < left + width and top <= y < top + height:
+                holders += 1
+            else:
+                beside.append(child)
+    except Exception:
+        return None
+    return beside if holders == 1 else None
+
+
 class Panel:
     WIDTH = 364
     HEIGHT = 820
@@ -230,6 +268,7 @@ class Panel:
         self.workbook = astro_run.workbook_of(doc)
         self.running = False
         self.stop = threading.Event()
+        self._locked = ()          # fenêtres coupées le temps d'une mise à jour
         self.outcome = None
         self.check = None          # (texte, ton) de la dernière vérification
         self.note = ""
@@ -284,17 +323,19 @@ class Panel:
         text("s3_text", STEP_3, 3)
         y = row(30)
         f.button("write", "Mettre à jour mon tableau", 16, y, w, 30, self.write, primary=True)
-        f.link("stop", "Arrêter la mise à jour", 16, y + 6, w, LINE, self.ask_stop)
+        danger_button(f, "stop", "Arrêter la mise à jour", 16, y, w, 30, self.ask_stop)
         text("result", "", RESULT_LINES)
-        heading("trust", "Ce qui protège votre tableau", tone="text_body")
-        for index, line in enumerate(TRUST):
-            f.label(f"trust_{index}", line, 16, row(LINE, 0), w, LINE, tone="success")
-        at[0] += 8
+        # Le code d'assistance avant ce qui protège le tableau : sur un petit écran,
+        # c'est lui qui doit rester visible sans faire défiler l'onglet.
         heading("assist", "Besoin d'aide ? Au téléphone, donnez ce code :", tone="text_body")
         y = row(26)
         f.label("code", "", 16, y + 2, half, 20, bold=True, size=11, tone="primary")
         f.button("copy", "Copier le diagnostic", 24 + half, y, half, 26, self.copy_diagnostic)
         text("note", "", 2, tone="text_mention")
+        at[0] += 4
+        heading("trust", "Ce qui protège votre tableau", tone="text_body")
+        for index, line in enumerate(TRUST):
+            f.label(f"trust_{index}", line, 16, row(LINE, 0), w, LINE, tone="success")
 
     def _place(self):
         f = self.form
@@ -333,12 +374,15 @@ class Panel:
         f, state = self.form, self.state()
         ready = state["token"] and state["address"] and not state["read_only"]
         idle = not self.running
-        f.show("access", idle and not ready and not state["read_only"])
-        f.show("check", idle and ready)
-        f.show("open", idle and bool(self.address()))
-        f.show("simulate", idle and ready)
+        # Pendant une mise à jour les boutons restent à leur place, grisés : un
+        # écran dont les boutons disparaissent laisse croire à une panne. Seul le
+        # bouton de l'étape 3 cède sa place au lien « Arrêter ».
+        self._offer("access", not ready and not state["read_only"], idle)
+        self._offer("check", ready, idle)
+        self._offer("open", bool(self.address()), idle)
+        self._offer("simulate", ready, idle)
+        self._offer("copy", True, idle)
         f.show("write", idle and ready)
-        f.show("copy", idle)
         f.show("stop", self.running)
         if state["read_only"]:
             f.set_label("s1_state", READ_ONLY, "error")
@@ -360,6 +404,18 @@ class Panel:
         f.set_label("code", self.outcome.code if self.outcome else "—")
         f.set_label("note", self.note)
 
+    def _offer(self, name, shown, usable):
+        """Montre un bouton, et le grise quand il ne peut pas servir."""
+        self.form.show(name, shown)
+        try:
+            model = self.form.models[name]
+            model.Enabled = bool(usable)
+            # Un texte cliquable ne se grise pas seul : ses couleurs le disent.
+            model.TextColor = dsfr.TOKENS["primary" if usable else "text_mention"]
+            model.BackgroundColor = dsfr.TOKENS["chip_bg" if usable else "bg_alt"]
+        except Exception:
+            pass
+
     def progress(self, text):
         if self.running:
             self.form.set_label("result", f"{text.lstrip('⏳ ')}\n{BUSY}", "primary")
@@ -374,11 +430,15 @@ class Panel:
         return written or astro_synchro.default_address(self.session.shell)
 
     def open_astro(self):
+        if self.running:
+            return
         address = self.address()
         if address:
             self.session.shell.open_link(address)
 
     def ask_access(self):
+        if self.running:
+            return
         default = astro_synchro.default_address(self.session.shell)
         picked = AccessDialog(self.session, default, need_address=not default).run()
         if not picked:
@@ -466,24 +526,43 @@ class Panel:
     def ask_stop(self):
         if self.running:
             self.stop.set()
+            self.session.log("[astro] arrêt demandé")
             self.progress("Arrêt demandé : la mise à jour finit ce qu'elle écrit…")
 
     def _lock(self, locked):
-        """Coupe la souris et le clavier de la fenêtre du classeur pendant la mise à jour."""
+        """Coupe la souris et le clavier du classeur pendant la mise à jour."""
         try:
-            frame = self.doc.getCurrentController().getFrame()
-            # Dans l'onglet, seule la grille est coupée : le volet latéral vit
-            # dans la même fenêtre, et « Arrêter » doit rester cliquable.
-            window = frame.getComponentWindow() if self.embedded else frame.getContainerWindow()
-            window.setEnable(not locked)
+            if locked:
+                self._locked = self._to_lock()
+            for window in self._locked:
+                window.setEnable(not locked)
+            if not locked:
+                self._locked = ()
         except Exception as exc:
             self.session.log(f"[astro] verrou de la fenêtre : {type(exc).__name__}")
+
+    def _to_lock(self):
+        """Les fenêtres à couper. L'onglet vit dans la fenêtre du document : la
+        couper tout entière rendrait « Arrêter » sourd. Dans l'onglet, ce sont
+        donc ses voisines (grille, barre de formule) qui sont coupées ; les
+        menus de Calc restent actifs."""
+        frame = self.doc.getCurrentController().getFrame()
+        if not self.embedded:
+            return (frame.getContainerWindow(),)
+        component = frame.getComponentWindow()
+        beside = windows_beside(component, self.form.window)
+        if beside is None:
+            self.session.log("[astro] verrou : onglet non reconnu, fenêtre entière coupée")
+            return (component,)
+        return tuple(beside)
 
     # -- assistance -------------------------------------------------------------
     def diagnostic(self):
         return astro_run.diagnostic(self.outcome, self.state(), self.session.shell.versions())
 
     def copy_diagnostic(self):
+        if self.running:
+            return
         try:
             copy_text(self.session.shell, self.diagnostic())
             self.note = ("Diagnostic copié : collez-le (Ctrl+V) dans un courriel à votre "

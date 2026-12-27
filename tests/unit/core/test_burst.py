@@ -74,6 +74,33 @@ def test_a_long_burst_gives_the_loop_a_turn_at_regular_intervals(loop):
     assert 5 <= loop.posted <= 40
 
 
+def test_between_two_turns_the_loop_is_left_alone_for_a_breath(loop):
+    """Sans ce souffle, les tours postés à la suite passeraient avant la souris
+    et le clavier jusqu'à la fin de la rafale."""
+    ticks = iter(range(10_000))
+    breaths = []
+    burst = Burst(loop.post, turn=10, breath=0.04, clock=lambda: next(ticks),
+                  sleep=breaths.append)
+    for _ in range(100):
+        burst(lambda: None)
+    assert breaths and set(breaths) == {0.04}
+    assert len(breaths) >= loop.posted - 1
+
+
+def test_the_main_thread_never_starts_a_thread(loop, monkeypatch):
+    """`Thread.start()` attend le démarrage du nouveau thread ; sur le thread
+    principal de LibreOffice, cette attente peut ne jamais finir."""
+    starters = []
+    start = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start",
+                        lambda thread: starters.append(threading.current_thread()) or start(thread))
+    ticks = iter(range(10_000))
+    burst = Burst(loop.post, turn=10, breath=0, clock=lambda: next(ticks))
+    for _ in range(100):
+        burst(lambda: None)
+    assert loop.posted > 3 and loop.thread not in starters
+
+
 def test_after_a_pause_the_next_gesture_wakes_the_loop_again(loop):
     burst = Burst(loop.post, idle=0.01)
     burst(lambda: None)

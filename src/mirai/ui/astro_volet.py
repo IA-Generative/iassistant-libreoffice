@@ -12,6 +12,9 @@ from . import astro_deck as deck
 from . import eloignement_volet as base
 
 FACTORY = "fr.gouv.interieur.mirai.AstroPanelFactory"
+# Sur un écran bas, le volet latéral ajoute une barre de défilement : elle ne doit
+# pas mordre sur le bord droit des boutons.
+SCROLLBAR = 20
 
 
 class Volet:
@@ -85,7 +88,7 @@ class SidebarPanel(base.SidebarPanel):
         self.Window = self.volet.window
 
     def getMinimalWidth(self):
-        return astro.Panel.WIDTH
+        return astro.Panel.WIDTH + SCROLLBAR
 
 
 class PanelFactory(base.PanelFactory):
