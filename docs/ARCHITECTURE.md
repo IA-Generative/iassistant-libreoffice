@@ -291,7 +291,14 @@ dépôt, dont l'en-tête nomme le commit et l'empreinte
 (`tests/unit/core/test_astro_synchro_vendor.py`). On ne le corrige jamais ici ;
 seuls `core/astro_synchro.py` et `core/astro_run.py` l'appellent.
 
-- **Le volet** (`ui/astro.py`) : une fenêtre non modale posée sur le classeur,
+- **L'onglet du volet latéral** (`ui/astro_volet.py`, `ui/astro_deck.py`) : le
+  parcours vit dans un onglet « Astro » du volet latéral de Calc, déclaré sans
+  contexte dans `oxt/Sidebar.xcu` et rendu visible quand l'interrupteur
+  s'allume. Une fenêtre de classeur ouverte avant cela n'a pas l'onglet : le
+  menu y ouvre le même parcours en fenêtre flottante. Pendant une mise à jour,
+  l'onglet ne coupe que la grille du classeur, pour que « Arrêter » reste
+  cliquable.
+- **Le parcours** (`ui/astro.py`) : dans l'onglet, ou à défaut une fenêtre non modale posée sur le classeur,
   comme le volet Éloignement. Trois étapes numérotées (Astro est-il à jour, un
   essai qui n'écrit rien, la mise à jour), ce qui protège le tableau toujours
   affiché, et un code d'assistance à dicter au téléphone. Il s'adresse à un

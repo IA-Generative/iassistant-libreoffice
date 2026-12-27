@@ -1,7 +1,9 @@
 """Volet « Astro » de Calc : mettre à jour le tableau de suivi, pas à pas.
 
-Une fenêtre non modale posée sur le classeur, comme le volet Éloignement. Elle
-s'adresse à un agent peu à l'aise avec l'outil : trois étapes numérotées, dans
+Le parcours s'affiche dans l'onglet « Astro » du volet latéral de Calc
+(ui/astro_volet.py), ou, dans une fenêtre de classeur ouverte avant que
+l'onglet soit autorisé, dans une fenêtre non modale posée dessus. Il s'adresse
+à un agent peu à l'aise avec l'outil : trois étapes numérotées, dans
 l'ordre où les faire, ce qui protège son tableau toujours sous les yeux, et un
 code d'assistance qu'il peut dicter au téléphone.
 
@@ -20,6 +22,7 @@ import unohelper
 from ..core import astro_run, astro_synchro
 from ..core.burst import Burst
 from ..core.ui_thread import MainThreadDispatcher
+from . import astro_deck as deck
 from . import dsfr
 from .eloignement import Form, _Closer, ask, background
 
@@ -30,6 +33,8 @@ except ImportError:  # hors LibreOffice
     DataFlavor = _XTransferable = None
 
 TITLE = "Astro · tableau de suivi"
+LINE = 18               # hauteur d'une ligne de texte du parcours
+RESULT_LINES = 7        # le plus long des comptes rendus, à la largeur du parcours
 PREVIEW = "Astro · simulation"
 _ADDRESS = re.compile(r"https?://\S+$")
 
@@ -214,58 +219,82 @@ class AccessDialog(Form):
 
 class Panel:
     WIDTH = 364
-    HEIGHT = 576
+    HEIGHT = 820
 
-    def __init__(self, session, doc):
+    def __init__(self, session, doc, form=None):
+        """`form` : les contrôles de l'onglet du volet latéral ; sans lui, le
+        parcours ouvre sa propre fenêtre."""
         self.session = session
         self.doc = doc
+        self.embedded = form is not None
         self.workbook = astro_run.workbook_of(doc)
         self.running = False
         self.stop = threading.Event()
         self.outcome = None
         self.check = None          # (texte, ton) de la dernière vérification
         self.note = ""
-        self.form = Form(session, TITLE, self.WIDTH, self.HEIGHT)
+        self.form = form or Form(session, TITLE, self.WIDTH, self.HEIGHT)
         self._build()
-        self._place()
+        if not self.embedded:
+            self._place()
+        session.panels[id(doc)] = self
         try:
             astro_synchro.prefill_address(self.workbook,
                                           astro_synchro.default_address(session.shell))
         except Exception as exc:
             session.log(f"[astro] adresse par défaut : {type(exc).__name__}")
         self.render()
-        self.form.dialog.setVisible(True)
+        if not self.embedded:
+            self.form.dialog.setVisible(True)
 
     # -- construction -----------------------------------------------------------
     def _build(self):
         f, w = self.form, self.WIDTH - 32
         half = (w - 8) // 2
-        f.label("title", "Mettre à jour mon tableau avec Astro", 16, 12, w, 20, bold=True, size=10)
-        f.label("intro", "Astro recopie ses dossiers dans votre tableau de suivi. "
-                "Suivez les trois étapes, de haut en bas.", 16, 34, w, 28, multiline=True)
-        f.label("s1", "1 · D'abord : Astro est-il à jour ?", 16, 66, w, 16, bold=True,
-                tone="primary")
-        f.label("s1_text", STEP_1, 16, 84, w, 28, multiline=True)
-        f.button("check", "Vérifier Astro", 16, 114, half, 26, self.check_astro)
-        f.button("access", "Enregistrer mon accès", 16, 114, half, 26, self.ask_access)
-        f.button("open", "Ouvrir Astro", 24 + half, 114, half, 26, self.open_astro)
-        f.label("s1_state", "", 16, 144, w, 28, multiline=True)
-        f.label("s2", "2 · Voir ce qui va changer", 16, 176, w, 16, bold=True, tone="primary")
-        f.label("s2_text", STEP_2, 16, 194, w, 28, multiline=True)
-        f.button("simulate", "Faire un essai (rien n'est écrit)", 16, 224, w, 26, self.simulate)
-        f.label("s3", "3 · Mettre à jour mon tableau", 16, 256, w, 16, bold=True, tone="primary")
-        f.label("s3_text", STEP_3, 16, 274, w, 28, multiline=True)
-        f.button("write", "Mettre à jour mon tableau", 16, 304, w, 30, self.write, primary=True)
-        f.label("result", "", 16, 340, w, 66, multiline=True)
-        f.link("stop", "Arrêter la mise à jour", 16, 310, w, 16, self.ask_stop)
-        f.label("trust", "Ce qui protège votre tableau", 16, 410, w, 16, bold=True)
+        at = [12]           # ordonnée de la prochaine zone
+
+        def row(height, gap=4):
+            y = at[0]
+            at[0] += height + gap
+            return y
+
+        def text(name, content, lines, **style):
+            f.label(name, content, 16, row(lines * LINE + 2), w, lines * LINE + 2,
+                    multiline=True, **style)
+
+        def heading(name, content, tone="primary"):
+            f.label(name, content, 16, row(18, 2), w, 18, bold=True, tone=tone)
+
+        f.label("title", "Mettre à jour mon tableau avec Astro", 16, row(22, 2), w, 22,
+                bold=True, size=10)
+        text("intro", "Astro recopie ses dossiers dans votre tableau de suivi. "
+             "Suivez les trois étapes, de haut en bas.", 2)
+        heading("s1", "1 · D'abord : Astro est-il à jour ?")
+        text("s1_text", STEP_1, 3)
+        y = row(26)
+        f.button("check", "Vérifier Astro", 16, y, half, 26, self.check_astro)
+        f.button("access", "Enregistrer mon accès", 16, y, half, 26, self.ask_access)
+        f.button("open", "Ouvrir Astro", 24 + half, y, half, 26, self.open_astro)
+        text("s1_state", "", 4)
+        heading("s2", "2 · Voir ce qui va changer")
+        text("s2_text", STEP_2, 3)
+        f.button("simulate", "Faire un essai (rien n'est écrit)", 16, row(26, 8), w, 26,
+                 self.simulate)
+        heading("s3", "3 · Mettre à jour mon tableau")
+        text("s3_text", STEP_3, 3)
+        y = row(30)
+        f.button("write", "Mettre à jour mon tableau", 16, y, w, 30, self.write, primary=True)
+        f.link("stop", "Arrêter la mise à jour", 16, y + 6, w, LINE, self.ask_stop)
+        text("result", "", RESULT_LINES)
+        heading("trust", "Ce qui protège votre tableau", tone="text_body")
         for index, line in enumerate(TRUST):
-            f.label(f"trust_{index}", line, 16, 428 + 15 * index, w, 15, tone="success")
-        f.label("assist", "Besoin d'aide ? Au téléphone, donnez ce code :", 16, 492, w, 16,
-                bold=True)
-        f.label("code", "", 16, 510, half, 20, bold=True, size=11, tone="primary")
-        f.button("copy", "Copier le diagnostic", 24 + half, 508, half, 26, self.copy_diagnostic)
-        f.label("note", "", 16, 540, w, 28, tone="text_mention", multiline=True)
+            f.label(f"trust_{index}", line, 16, row(LINE, 0), w, LINE, tone="success")
+        at[0] += 8
+        heading("assist", "Besoin d'aide ? Au téléphone, donnez ce code :", tone="text_body")
+        y = row(26)
+        f.label("code", "", 16, y + 2, half, 20, bold=True, size=11, tone="primary")
+        f.button("copy", "Copier le diagnostic", 24 + half, y, half, 26, self.copy_diagnostic)
+        text("note", "", 2, tone="text_mention")
 
     def _place(self):
         f = self.form
@@ -283,6 +312,8 @@ class Panel:
             pass
 
     def bring_to_front(self):
+        if self.embedded:
+            return
         try:
             self.form.dialog.setVisible(True)
             self.form.dialog.getPeer().toFront()
@@ -440,7 +471,10 @@ class Panel:
     def _lock(self, locked):
         """Coupe la souris et le clavier de la fenêtre du classeur pendant la mise à jour."""
         try:
-            window = self.doc.getCurrentController().getFrame().getContainerWindow()
+            frame = self.doc.getCurrentController().getFrame()
+            # Dans l'onglet, seule la grille est coupée : le volet latéral vit
+            # dans la même fenêtre, et « Arrêter » doit rester cliquable.
+            window = frame.getComponentWindow() if self.embedded else frame.getContainerWindow()
             window.setEnable(not locked)
         except Exception as exc:
             self.session.log(f"[astro] verrou de la fenêtre : {type(exc).__name__}")
@@ -464,21 +498,30 @@ class Panel:
             # Fermer maintenant laisserait la fenêtre du classeur verrouillée.
             self.progress("La mise à jour est en cours : attendez sa fin pour fermer ce volet.")
             return
-        self.session.panels.pop(id(self.doc), None)
+        self.forget()
         try:
             self.form.dialog.setVisible(False)
             self.form.dialog.dispose()
         except Exception:
             pass
 
+    def forget(self):
+        """Le parcours quitte l'écran : la session ne le rend plus."""
+        if self.session.panels.get(id(self.doc)) is self:
+            del self.session.panels[id(self.doc)]
+
 
 def open_panel(shell, doc):
-    """Commande « Synchroniser avec Astro » : ouvre le volet du classeur, ou le ramène devant."""
+    """Commande « Synchroniser avec Astro » : ouvre l'onglet du classeur dans le
+    volet latéral ; à défaut, la fenêtre du parcours, ou la ramène devant."""
     session = get_session(shell)
+    deck.sync(shell, True)
+    volet = deck.show(doc)
+    if volet is not None and volet.panel is not None:
+        return volet.panel
     panel = session.panels.get(id(doc))
     if panel is None:
         panel = Panel(session, doc)
-        session.panels[id(doc)] = panel
     else:
         panel.render()
         panel.bring_to_front()

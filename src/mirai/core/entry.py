@@ -187,6 +187,8 @@ def on_document_event(job, args):
     try:
         from . import astro_synchro
         astro_synchro.sync_menu(shell)
+        from ..ui import astro_deck
+        astro_deck.sync(shell, shell.feature_state(astro_synchro.FEATURE))
     except Exception as exc:
         shell.log(f"[astro] menu : {type(exc).__name__}")
     return eloignement_on_load(job, args)

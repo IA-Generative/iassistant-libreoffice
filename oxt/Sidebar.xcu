@@ -13,6 +13,15 @@
         <prop oor:name="ContextList"><value/></prop>
         <prop oor:name="OrderIndex" oor:type="xs:int"><value>900</value></prop>
       </node>
+      <!-- Onglet « Astro » de Calc, sans contexte lui aussi : src/mirai/ui/astro_deck.py
+           le rend visible quand l'interrupteur astro_synchro est allumé. -->
+      <node oor:name="MiraiAstroDeck" oor:op="replace">
+        <prop oor:name="Title" oor:type="xs:string"><value xml:lang="en-US">Astro</value></prop>
+        <prop oor:name="Id" oor:type="xs:string"><value>MiraiAstroDeck</value></prop>
+        <prop oor:name="IconURL" oor:type="xs:string"><value>vnd.sun.star.extension://fr.gouv.interieur.mirai/assets/eloignement26.png</value></prop>
+        <prop oor:name="ContextList"><value/></prop>
+        <prop oor:name="OrderIndex" oor:type="xs:int"><value>910</value></prop>
+      </node>
     </node>
     <node oor:name="PanelList">
       <node oor:name="MiraiEloignementPanel" oor:op="replace">
@@ -22,6 +31,16 @@
         <prop oor:name="DeckId" oor:type="xs:string"><value>MiraiEloignementDeck</value></prop>
         <prop oor:name="ContextList"><value/></prop>
         <prop oor:name="ImplementationURL" oor:type="xs:string"><value>private:resource/toolpanel/MiraiEloignement/Panel</value></prop>
+        <prop oor:name="OrderIndex" oor:type="xs:int"><value>100</value></prop>
+        <prop oor:name="WantsAWT" oor:type="xs:boolean"><value>true</value></prop>
+      </node>
+      <node oor:name="MiraiAstroPanel" oor:op="replace">
+        <prop oor:name="Title" oor:type="xs:string"><value xml:lang="en-US">Astro · tableau de suivi</value></prop>
+        <prop oor:name="TitleBarIsOptional" oor:type="xs:boolean"><value>true</value></prop>
+        <prop oor:name="Id" oor:type="xs:string"><value>MiraiAstroPanel</value></prop>
+        <prop oor:name="DeckId" oor:type="xs:string"><value>MiraiAstroDeck</value></prop>
+        <prop oor:name="ContextList"><value/></prop>
+        <prop oor:name="ImplementationURL" oor:type="xs:string"><value>private:resource/toolpanel/MiraiAstro/Panel</value></prop>
         <prop oor:name="OrderIndex" oor:type="xs:int"><value>100</value></prop>
         <prop oor:name="WantsAWT" oor:type="xs:boolean"><value>true</value></prop>
       </node>
