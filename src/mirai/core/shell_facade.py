@@ -161,6 +161,15 @@ class MainJobShell:
         return session_state(lambda key: self._job._get_config_from_file(key, ""),
                              self._job._token_is_expired)
 
+    def access_token(self):
+        """Le jeton d'accès de la session de l'agent, renouvelé sans rien
+        afficher s'il a expiré. Rend "" quand la session est perdue. Réseau
+        possible : thread de travail uniquement."""
+        token = str(self._job._get_config_from_file("access_token", "") or "").strip()
+        if token and not self._job._token_is_expired(token):
+            return token
+        return self.renew_session()
+
     def renew_session(self):
         """Échange le jeton de renouvellement contre une session neuve, sans
         boîte de dialogue ni navigateur. Rend le jeton d'accès, ou "". Réseau

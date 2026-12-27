@@ -21,7 +21,7 @@ SHELL = {"entrypoint", "shell"}
 ADDIN = "calc_prompt_function"
 VENDOR = "vendor"
 # Les seuls modules du plug-in qui appellent du code vendu.
-VENDOR_CALLERS = {"core.astro_synchro", "core.astro_run"}
+VENDOR_CALLERS = {"core.astro_synchro", "core.astro_run", "core.astro_agent"}
 # Ce que le moteur et la palette prennent dans les modules communs ; le reste
 # (configuration, coffres, feed) passe par la façade.
 COMMON_FOR_ENGINE = {"log_setup", "i18n"}

@@ -9,7 +9,8 @@
 # Source : astree-tr-dn, commit 5ee0b2921e815f4983e47679905b1f4742971df5
 # sha256 de la source : 79073b087299a107165f7ffda25c004aca4ff0a0c91a193dbca01d65638727e8
 #
-# Le plug-in ne l'appelle que par core/astro_synchro.py et core/astro_run.py.
+# Le plug-in ne l'appelle que par core/astro_synchro.py, core/astro_run.py et
+# core/astro_agent.py.
 # --- début de la copie ---
 """PROTOTYPE (17/12/2026) : synchroniser le tableau de suivi avec Astro, dans LibreOffice Calc.
 
