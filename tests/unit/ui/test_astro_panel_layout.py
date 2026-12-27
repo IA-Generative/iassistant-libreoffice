@@ -221,3 +221,43 @@ def test_the_workbook_hears_the_keyboard_again_once_the_update_is_over():
     panel._mute_keyboard(False)
     panel._mute_keyboard(False)
     assert workbook.controller.handlers == []
+
+
+class _Frame:
+    def __init__(self):
+        self.gates = []
+
+    def registerDispatchProviderInterceptor(self, gate):
+        self.gates.append(gate)
+
+    def releaseDispatchProviderInterceptor(self, gate):
+        self.gates.remove(gate)
+
+
+def _panel_in(frame):
+    workbook = _Workbook()
+    workbook.controller.getFrame = lambda: frame
+    panel = _panel_on(workbook)
+    panel._no_command = None
+    return panel
+
+
+def test_no_command_of_calc_reaches_the_workbook_while_it_is_being_updated():
+    """Menus, barres d'outils et raccourcis : une ligne supprimée en cours de
+    route ferait écrire la suite au mauvais endroit."""
+    frame = _Frame()
+    panel = _panel_in(frame)
+    panel._refuse_commands(True)
+    panel._refuse_commands(True)
+    (gate,) = frame.gates
+    assert gate.queryDispatch(object(), "_self", 0) is None
+    assert gate.queryDispatches((object(), object())) == (None, None)
+
+
+def test_the_commands_of_calc_work_again_once_the_update_is_over():
+    frame = _Frame()
+    panel = _panel_in(frame)
+    panel._refuse_commands(True)
+    panel._refuse_commands(False)
+    panel._refuse_commands(False)
+    assert frame.gates == []

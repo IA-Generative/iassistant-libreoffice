@@ -29,8 +29,9 @@ from .eloignement import Form, _Closer, ask, background
 
 try:
     from com.sun.star.awt import XKeyHandler as _XKeyHandler
+    from com.sun.star.frame import XDispatchProviderInterceptor as _XInterceptor
 except ImportError:  # hors LibreOffice
-    _XKeyHandler = None
+    _XKeyHandler = _XInterceptor = None
 
 try:
     from com.sun.star.datatransfer import DataFlavor
@@ -43,6 +44,10 @@ DANGER = 0xB10000         # rouge sombre du bouton « Arrêter »
 DANGER_HOVER = 0x8A0000
 # Au-delà, la dernière synchro d'Astro avec Télérecours est signalée comme ancienne.
 STALE = timedelta(hours=36)
+# Astro dit jusqu'à quand il est à jour : après une synchro d'une période
+# passée, qui s'arrête exprès deux jours ouvrés plus tôt, quatre jours de
+# retard (week-end compris) sont normaux.
+BEHIND = timedelta(days=5)
 LINE = 18               # hauteur d'une ligne de texte du parcours
 RESULT_LINES = 7        # le plus long des comptes rendus, à la largeur du parcours
 PREVIEW = "Astro · simulation"
@@ -128,6 +133,10 @@ def explain(outcome):
     return " ".join([text] + extras), "success"
 
 
+def _dated(moment):
+    return f"le {moment:%d/%m/%Y} à {moment:%H} h {moment:%M}"
+
+
 def explain_source(source, now=None):
     """D'où viennent les données et de quand elles datent : (phrase, vrai si la
     date est ancienne). ("", faux) quand Astro n'en dit rien."""
@@ -136,13 +145,17 @@ def explain_source(source, now=None):
     name = source["name"] or "Astro"
     if not source["known"]:
         return f"Données de : {name}.", False
-    last = source["last"]
+    now = now or datetime.now().astimezone()
+    until, last = source.get("until"), source["last"]
+    if until is not None:
+        old = now - until > BEHIND
+        return (f"{name} : à jour de Télérecours jusqu'au {_dated(until)[3:]}."
+                + (" C'est ancien." if old else "")), old
     if last is None:
         return f"{name} : Astro n'a encore fini aucune synchro avec Télérecours.", True
-    now = now or datetime.now().astimezone()
     old = now - last > STALE
-    return (f"{name} : dernière synchro avec Télérecours le {last:%d/%m/%Y} à "
-            f"{last:%H} h {last:%M}." + (" C'est ancien." if old else "")), old
+    return (f"{name} : dernière synchro avec Télérecours {_dated(last)}."
+            + (" C'est ancien." if old else "")), old
 
 
 def explain_check(status, waiting, source=None, now=None):
@@ -176,6 +189,32 @@ class _Deaf(*_bases(_XKeyHandler)):
 
     def disposing(self, event):
         pass
+
+
+class _NoCommand(*_bases(_XInterceptor)):
+    """Refuse toute commande de Calc (menus, barres d'outils, raccourcis) :
+    une ligne supprimée en cours de route décale ce que la mise à jour écrit."""
+
+    def __init__(self):
+        self.slave = self.master = None
+
+    def queryDispatch(self, _url, _target, _flags):
+        return None
+
+    def queryDispatches(self, requests):
+        return tuple(None for _ in requests)
+
+    def getSlaveDispatchProvider(self):
+        return self.slave
+
+    def setSlaveDispatchProvider(self, provider):
+        self.slave = provider
+
+    def getMasterDispatchProvider(self):
+        return self.master
+
+    def setMasterDispatchProvider(self, provider):
+        self.master = provider
 
 
 class _Text(*_bases(_XTransferable)):
@@ -344,6 +383,7 @@ class Panel:
         self.stop = threading.Event()
         self._locked = ()          # fenêtres coupées le temps d'une mise à jour
         self._deaf = None          # ce qui avale la frappe pendant ce temps
+        self._no_command = None    # ce qui refuse les commandes de Calc
         self.outcome = None
         self.check = None          # (texte, ton) de la dernière vérification
         self.note = ""
@@ -616,6 +656,7 @@ class Panel:
             if not locked:
                 self._locked = ()
             self._mute_keyboard(locked)
+            self._refuse_commands(locked)
         except Exception as exc:
             self.session.log(f"[astro] verrou de la fenêtre : {type(exc).__name__}")
 
@@ -628,6 +669,17 @@ class Panel:
         elif not muted and self._deaf is not None:
             deaf, self._deaf = self._deaf, None
             controller.removeKeyHandler(deaf)
+
+    def _refuse_commands(self, refused):
+        """Menus, barres d'outils et raccourcis de Calc n'agissent plus sur le
+        classeur, ou agissent à nouveau."""
+        frame = self.doc.getCurrentController().getFrame()
+        if refused and self._no_command is None:
+            self._no_command = _NoCommand()
+            frame.registerDispatchProviderInterceptor(self._no_command)
+        elif not refused and self._no_command is not None:
+            gate, self._no_command = self._no_command, None
+            frame.releaseDispatchProviderInterceptor(gate)
 
     def _hold_lock(self):
         """Recoupe ce que Calc a rallumé de lui-même (il rallume ses fenêtres en

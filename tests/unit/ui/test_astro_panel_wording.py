@@ -105,6 +105,26 @@ def test_an_astro_that_never_finished_a_sync_is_a_warning():
     assert tone == "warning" and "aucune synchro" in text
 
 
+def _up_to(days_ago, last_hours_ago=1):
+    return {"name": "Préfecture fictive", "known": True,
+            "until": NOW - timedelta(days=days_ago),
+            "last": NOW - timedelta(hours=last_hours_ago)}
+
+
+def test_the_agent_reads_until_when_astro_is_up_to_date_rather_than_its_last_sync():
+    """Une synchro finie ce matin sur une période passée ne dit pas qu'Astro
+    est à jour de ce matin."""
+    text, tone = panel.explain_check("ok", 0, _up_to(3), NOW)
+    assert tone == "success"
+    assert "Préfecture fictive : à jour de Télérecours jusqu'au 24/12/2026 à 10 h 00." in text
+    assert "dernière synchro" not in text
+
+
+def test_an_astro_far_behind_sends_the_agent_to_astro_even_after_a_sync_today():
+    text, tone = panel.explain_check("ok", 0, _up_to(9), NOW)
+    assert tone == "warning" and "C'est ancien." in text and "Ouvrir Astro" in text
+
+
 def test_an_astro_that_does_not_date_its_sync_still_lets_the_agent_go_on():
     assert panel.explain_check("ok", 0, {"name": "", "known": False, "last": None}, NOW) == (
         "✓ Astro répond et a fini ses calculs. Vous pouvez continuer.", "success")

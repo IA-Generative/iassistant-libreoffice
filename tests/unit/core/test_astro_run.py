@@ -328,5 +328,16 @@ def test_an_organisation_without_a_name_is_called_by_its_code():
 
 
 def test_no_sync_finished_yet_is_told_apart_from_an_astro_that_does_not_say():
-    assert run.source_of({"derniere_synchro": None}) == {"name": "", "known": True, "last": None}
-    assert run.source_of({}) == {"name": "", "known": False, "last": None}
+    nothing = {"name": "", "until": None, "last": None}
+    assert run.source_of({"derniere_synchro": None}) == {**nothing, "known": True}
+    assert run.source_of({"a_jour_jusqu_au": None}) == {**nothing, "known": True}
+    assert run.source_of({}) == {**nothing, "known": False}
+
+
+def test_the_head_of_astro_says_until_when_it_is_up_to_date():
+    """Ce n'est pas la fin de la dernière synchro : celle d'une période passée
+    finit aujourd'hui sans mettre Astro à jour d'aujourd'hui."""
+    source = run.source_of({"a_jour_jusqu_au": "2026-12-15T23:00:00+00:00",
+                            "derniere_synchro": "2026-12-17T08:00:00+00:00"})
+    assert source["until"].astimezone(UTC) == datetime(2026, 12, 15, 23, tzinfo=UTC)
+    assert source["last"].astimezone(UTC) == datetime(2026, 12, 17, 8, tzinfo=UTC)

@@ -215,21 +215,30 @@ def check_access(address, token, *, create_client=vendor.ClientAstro):
     return "ok", head.get("en_attente"), source_of(head)
 
 
+def _moment(value):
+    """Une date ISO d'Astro, à l'heure du poste ; None si elle manque."""
+    try:
+        return datetime.fromisoformat(str(value)).astimezone()
+    except ValueError:
+        return None
+
+
 def source_of(head):
     """D'où viennent les données, d'après la tête d'Astro : le nom de
-    l'organisation lue ("" si Astro ne le dit pas), et la fin de sa dernière
-    synchro avec Télérecours. `known` est faux quand Astro ne rend pas cette
-    date (version d'avant) ; `last` vaut None quand aucune synchro n'a abouti."""
+    l'organisation lue ("" si Astro ne le dit pas), jusqu'à quand Astro est à
+    jour de Télérecours (`until`) et la fin de sa dernière synchro (`last`).
+    Les deux diffèrent : une synchro d'une période passée finit aujourd'hui
+    sans mettre Astro à jour d'aujourd'hui. `known` est faux quand Astro ne
+    rend aucune des deux dates (version d'avant) ; une date vaut None quand
+    Astro ne la rend pas ou qu'aucune synchro n'a abouti."""
     organisation = head.get("organisation")
     organisation = organisation if isinstance(organisation, dict) else {}
     code = str(organisation.get("code") or "")
     name = str(organisation.get("nom") or "") or (f"Organisation {code}" if code else "")
-    last = None
-    try:
-        last = datetime.fromisoformat(str(head.get("derniere_synchro"))).astimezone()
-    except ValueError:
-        pass
-    return {"name": name, "known": "derniere_synchro" in head, "last": last}
+    return {"name": name,
+            "known": "derniere_synchro" in head or "a_jour_jusqu_au" in head,
+            "until": _moment(head.get("a_jour_jusqu_au")),
+            "last": _moment(head.get("derniere_synchro"))}
 
 
 def run(workbook, mode, *, code, call, stop, progress,
