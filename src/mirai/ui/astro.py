@@ -93,6 +93,9 @@ REASONS = {
                        "ce rattachement à votre référent Astro."),
     "JETON_REFUSE": ("Astro refuse le jeton d'accès de ce classeur. Demandez-en un nouveau à "
                      "votre référent Astro, puis cliquez sur « Enregistrer mon accès »."),
+    astro_agent.RELAY: ("Le service MIrAI n'a pas pu transmettre votre demande à Astro. "
+                        "Réessayez plus tard ; si cela dure, donnez le code d'assistance à "
+                        "votre support."),
     "INJOIGNABLE": ("Astro ne répond pas. Vérifiez que le poste est bien sur le réseau du "
                     "ministère, puis réessayez. Rien n'est perdu : la mise à jour reprendra "
                     "où elle s'est arrêtée."),

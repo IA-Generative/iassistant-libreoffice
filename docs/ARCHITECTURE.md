@@ -329,15 +329,25 @@ seuls `core/astro_synchro.py` et `core/astro_run.py` l'appellent.
   document, et retirée quand l'interrupteur s'éteint : déclarée dans
   `oxt/Addons.xcu`, elle serait visible de tous. Elle peut n'apparaître qu'à
   la fenêtre suivante ou au redémarrage.
-- **Accès à Astro** : le jeton est en B3 de l'onglet « Astro » et l'adresse en
-  B4 ; le volet les demande au premier usage (« Enregistrer mon accès »).
-  `astro_url`, servie par le DM, remplit B4 si l'agent n'y a rien saisi
-  (`https://astro.invalid` dans les tests).
+- **Accès à Astro, agent connecté** (`core/astro_agent.py`) : quand le DM sert
+  `toolsEndpoint` et `astro_url`, l'agent n'a rien à saisir. Les lectures
+  passent par le relais d'outils du DM (`{toolsEndpoint}/astro/api/v1/suivi/…`,
+  `shell.tools_request`), comme celles de l'Éloignement : le poste ne joint
+  que le DM, par le proxy et les certificats du plug-in, lui présente la
+  session de l'agent, et le DM lit Astro au nom de l'agent. `astro_url` ne sert plus qu'au bouton « Ouvrir
+  Astro ». Un refus du relais lui-même (`{"error": {...}}`) se lit
+  `INJOIGNABLE` (502, 504) ou `RELAIS` ; ceux d'Astro traversent tels quels.
+- **Accès à Astro, jeton du classeur** : sans relais ou sans `astro_url`, le
+  jeton est en B3 de l'onglet « Astro » et l'adresse en B4 ; le volet les
+  demande au premier usage (« Enregistrer mon accès »). La macro joint alors
+  Astro elle-même.
 - **Extension autonome** (`fr.astree.synchro-suivi`) installée en même temps :
   la commande le dit et n'ouvre pas le volet.
 
-Limites connues : la macro n'emploie ni le proxy ni le magasin de certificats du
-plug-in (`urllib` seul, redirections refusées), et ses écritures ne passent pas
+Limites connues : avec un jeton de classeur, la macro n'emploie ni le proxy ni le
+magasin de certificats du plug-in (`urllib` seul, redirections refusées) ; par le
+relais, une redirection rendue par le DM serait suivie, comme pour tout appel
+à `tools_request`. Ses écritures ne passent pas
 par `safe_set_string` / `formula_refusal` : ce n'est pas un contenu produit par
 l'assistant, mais la règle sur les cellules Calc ne la couvre pas. Le volet ne
 suit pas la fermeture du classeur, et ses écrans ne sont pas couverts par des
