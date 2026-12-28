@@ -5,7 +5,9 @@
 [tool.ruff]
 line-length = 100
 target-version = "py311"          # version du Python embarqué dans LibreOffice 25.8
-extend-exclude = ["dist", "build", ".venv"]
+# src/mirai/vendor : des copies conformes, relues dans leur dépôt d'origine ; un test
+# vérifie qu'elles ne sont pas retouchées, les corriger ici le ferait échouer.
+extend-exclude = ["dist", "build", ".venv", "src/mirai/vendor"]
 
 [tool.ruff.lint]
 select = [

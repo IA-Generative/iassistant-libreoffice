@@ -23,3 +23,13 @@ try:
     g_ImplementationHelper.addImplementation(_PanelFactory, _FACTORY, (_FACTORY,))  # noqa: F405
 except Exception:
     pass
+
+# L'onglet « Astro » du volet latéral de Calc : un troisième service, au même titre.
+try:
+    from src.mirai.ui.astro_volet import FACTORY as _ASTRO_FACTORY
+    from src.mirai.ui.astro_volet import PanelFactory as _AstroPanelFactory
+
+    g_ImplementationHelper.addImplementation(  # noqa: F405
+        _AstroPanelFactory, _ASTRO_FACTORY, (_ASTRO_FACTORY,))
+except Exception:
+    pass

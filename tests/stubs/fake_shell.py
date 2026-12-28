@@ -169,6 +169,9 @@ class FakeShell:
     def telemetry(self, span_name, attributes=None):
         self.telemetry_events.append((span_name, dict(attributes or {})))
 
+    def versions(self):
+        return {"plugin": "0.0.0-test", "office": "0.0"}
+
     def log(self, message):
         self.logs.append(str(message))
 

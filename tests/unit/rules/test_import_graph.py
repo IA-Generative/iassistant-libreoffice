@@ -1,7 +1,8 @@
 """Règles d'architecture : qui a le droit d'importer qui.
 
 Couches : les modules communs (à plat dans src/mirai, sans UNO), le moteur
-(core), la palette (ui), la coquille (entrypoint) et l'add-in =PROMPT().
+(core), la palette (ui), la coquille (entrypoint), l'add-in =PROMPT() et le code
+vendu (vendor), copié d'un autre dépôt.
 
 Les écarts tolérés sont nommés ici, avec la raison de leur fin prévue. La liste
 ne peut que raccourcir : un écart disparu doit en être retiré.
@@ -18,6 +19,9 @@ _TESTS = os.path.join(_REPO_ROOT, "tests")
 COMMON = {"local_config", "credentials", "log_setup", "feed_rewrite", "i18n"}
 SHELL = {"entrypoint", "shell"}
 ADDIN = "calc_prompt_function"
+VENDOR = "vendor"
+# Les seuls modules du plug-in qui appellent du code vendu.
+VENDOR_CALLERS = {"core.astro_synchro", "core.astro_run", "core.astro_agent"}
 # Ce que le moteur et la palette prennent dans les modules communs ; le reste
 # (configuration, coffres, feed) passe par la façade.
 COMMON_FOR_ENGINE = {"log_setup", "i18n"}
@@ -115,6 +119,8 @@ def _layer(module):
         return "shell"
     if top == ADDIN:
         return "addin"
+    if top == VENDOR:
+        return "vendor"
     return None
 
 
@@ -152,12 +158,28 @@ def test_engine_and_palette_stay_behind_the_facade():
         layer = _layer(target)
         if layer in ("core", "ui") and (source == "ui" or layer == "core"):
             continue
+        if layer == "vendor" and module in VENDOR_CALLERS:
+            continue
         if source == "core" and layer == "ui" and module == "core.entry" and function:
             continue
         if layer == "common" and (target.split(".")[0] in COMMON_FOR_ENGINE
                                   or (module, target) in TOLERATED_EDGES):
             continue
         offenders.append(f"{module} -> {target}")
+    assert offenders == []
+
+
+def test_vendored_code_knows_nothing_of_the_plugin_and_has_named_callers():
+    """Un fichier vendu se recopie tel quel : il n'importe rien du plug-in, et
+    seuls les modules nommés l'appellent. Ses imports UNO sont dans ses fonctions (il se
+    charge sans LibreOffice) : son appelant ne l'exécute que sur le thread
+    principal."""
+    offenders = []
+    for module, target, _function in _edges():
+        if _layer(module) == "vendor" and target != "<uno>":
+            offenders.append(f"{module} -> {target}")
+        elif _layer(target) == "vendor" and module not in VENDOR_CALLERS:
+            offenders.append(f"{module} -> {target}")
     assert offenders == []
 
 

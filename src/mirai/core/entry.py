@@ -156,6 +156,42 @@ def open_eloignement(job, model, action="Eloignement"):
         return None
 
 
+def synchronize_astro(job, model):
+    """Commande « Synchroniser avec Astro » (menu MIrAI de Calc) : ouvre le volet."""
+    from . import astro_synchro
+    shell = MainJobShell(job)
+    refusal = astro_synchro.refusal(shell, model)
+    if refusal is None:
+        try:
+            from ..ui.astro import open_panel
+            open_panel(shell, model)
+        except Exception as exc:
+            shell.log(f"[astro] volet non ouvert : {type(exc).__name__}")
+            job._show_message(_t("astro.title"), _t("astro.panel_failed"))
+    elif refusal:
+        job._show_message(_t("astro.title"), refusal)
+    return None
+
+
+def run_command(job, action, model):
+    """Commandes du moteur que la coquille route par leur nom."""
+    if action == "AstroSynchro":
+        return synchronize_astro(job, model)
+    return open_eloignement(job, model, action)
+
+
+def on_document_event(job, args):
+    """Événements de document (onLoad, onNew…) : ce que chaque fonction à
+    interrupteur fait à l'ouverture d'un document."""
+    shell = MainJobShell(job)
+    try:
+        from ..ui.astro import sync_when_known
+        sync_when_known(shell)
+    except Exception as exc:
+        shell.log(f"[astro] menu : {type(exc).__name__}")
+    return eloignement_on_load(job, args)
+
+
 def _job_model(args):
     """Le document d'un événement de job (`Environment` → `Model`), ou None."""
     for item in args or ():

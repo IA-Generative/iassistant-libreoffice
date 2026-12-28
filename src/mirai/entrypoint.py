@@ -6173,8 +6173,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         """XJob.execute : appelé par oxt/Jobs.xcu (onFirstVisibleTask, onLoad,
         onNew). Le constructeur a déjà lancé les tâches de démarrage."""
         log_to_file("=== XJob.execute called ===")
-        from .core.entry import eloignement_on_load
-        eloignement_on_load(self, args)
+        from .core.entry import on_document_event
+        on_document_event(self, args)
 
     # Actions qui ne portent ni sur le document ni sur une sélection : elles
     # doivent aboutir dans TOUS les contextes, Writer comme Calc, avec ou sans
@@ -6267,9 +6267,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             from .core.entry import open_palette
             open_palette(self, model)
             return
-        if action.startswith("Eloignement"):
-            from .core.entry import open_eloignement
-            open_eloignement(self, model, action)
+        if action.startswith("Eloignement") or action == "AstroSynchro":
+            from .core.entry import run_command
+            run_command(self, action, model)
             return
 
         if self._handle_shell_action(action):

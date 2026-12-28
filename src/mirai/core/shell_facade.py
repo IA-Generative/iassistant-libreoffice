@@ -44,6 +44,19 @@ def feature_from(features, name, config_value):
     return config_value is True or str(config_value).strip().lower() in ("1", "true", "yes", "on")
 
 
+_last_features = [None]     # les derniers interrupteurs que le DM a servis à ce processus
+
+
+def known_features(features):
+    """Les interrupteurs à lire pour cette action. LibreOffice crée un job par
+    commande de menu, dont la réponse du DM n'est pas encore arrivée : il lit
+    alors ceux que le processus a déjà reçus, au lieu de tout croire éteint."""
+    if features:
+        _last_features[0] = features
+        return features
+    return _last_features[0] if _last_features[0] is not None else features
+
+
 SESSION_CONNECTED = "connected"
 SESSION_RENEWABLE = "renewable"
 SESSION_SIGNED_OUT = "signed_out"
@@ -149,7 +162,7 @@ class MainJobShell:
     def feature_state(self, name):
         """Interrupteur de fonctionnalité : True, False, ou None tant que le DM
         n'a pas encore répondu (voir `feature_from`)."""
-        return feature_from(getattr(self._job, "_features_cache", None),
+        return feature_from(known_features(getattr(self._job, "_features_cache", None)),
                             name, self.get_config(f"{name}_enabled", None))
 
     def feature_enabled(self, name):
@@ -160,6 +173,15 @@ class MainJobShell:
         """État de la session SSO de l'agent (`session_state`), sans réseau."""
         return session_state(lambda key: self._job._get_config_from_file(key, ""),
                              self._job._token_is_expired)
+
+    def access_token(self):
+        """Le jeton d'accès de la session de l'agent, renouvelé sans rien
+        afficher s'il a expiré. Rend "" quand la session est perdue. Réseau
+        possible : thread de travail uniquement."""
+        token = str(self._job._get_config_from_file("access_token", "") or "").strip()
+        if token and not self._job._token_is_expired(token):
+            return token
+        return self.renew_session()
 
     def renew_session(self):
         """Échange le jeton de renouvellement contre une session neuve, sans
@@ -234,6 +256,14 @@ class MainJobShell:
             self._job._send_telemetry(span_name, attributes)
         except Exception:
             pass
+
+    def versions(self):
+        """Versions du plug-in et de LibreOffice, pour un diagnostic."""
+        try:
+            return {"plugin": str(self._job._get_extension_version() or ""),
+                    "office": str(self._job._get_lo_version() or "")}
+        except Exception:
+            return {"plugin": "", "office": ""}
 
     def log(self, message):
         try:

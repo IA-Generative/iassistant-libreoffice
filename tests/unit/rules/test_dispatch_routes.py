@@ -1,5 +1,6 @@
-"""Routes de dispatch : chaque commande déclarée dans oxt/*.xcu atteint son
-handler, et chaque route de la coquille a un émetteur.
+"""Routes de dispatch : chaque commande déclarée dans oxt/*.xcu, ou posée dans
+le menu à l'exécution, atteint son handler, et chaque route de la coquille a un
+émetteur.
 
 Une commande sans route finit en « Action indisponible » ; une route sans
 émetteur est du code mort qu'aucun test d'usage ne voit.
@@ -15,6 +16,7 @@ from tests.stubs.uno_stubs import install, make_job
 
 install()
 
+from src.mirai.core import astro_synchro  # noqa: E402
 from src.mirai.entrypoint import MainJob  # noqa: E402
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -25,6 +27,7 @@ HANDLERS = {
     "OpenAssistant": ("module", "open_palette"),
     "TestModel": ("module", "test_model_capabilities"),
     "Eloignement": ("module", "open_eloignement"),
+    "AstroSynchro": ("module", "synchronize_astro"),
     "settings": ("job", "settings_box"),
     "AboutDialog": ("job", "_show_about_dialog"),
     "Documentation": ("job", "_open_url_config"),
@@ -38,6 +41,8 @@ def _declared_commands():
         if name.endswith(".xcu"):
             with open(os.path.join(oxt, name), encoding="utf-8") as fh:
                 commands |= set(_COMMAND.findall(fh.read()))
+    # Posée dans le menu à l'exécution, interrupteur allumé : absente des .xcu.
+    commands |= set(_COMMAND.findall(astro_synchro.MENU_COMMAND))
     return sorted(commands)
 
 
@@ -61,13 +66,15 @@ def test_every_declared_command_reaches_its_handler(action, source):
 
     with patch("src.mirai.core.entry.open_palette") as open_palette, \
             patch("src.mirai.core.entry.test_model_capabilities") as test_model, \
-            patch("src.mirai.core.entry.open_eloignement") as open_eloignement:
+            patch("src.mirai.core.entry.open_eloignement") as open_eloignement, \
+            patch("src.mirai.core.entry.synchronize_astro") as synchronize_astro:
         job.trigger(f"{action}&src={source}")
 
     kind, name = HANDLERS[action]
     if kind == "module":
         handler = {"open_palette": open_palette, "test_model_capabilities": test_model,
-                   "open_eloignement": open_eloignement}[name]
+                   "open_eloignement": open_eloignement,
+                   "synchronize_astro": synchronize_astro}[name]
     else:
         handler = getattr(job, name)
     handler.assert_called_once()

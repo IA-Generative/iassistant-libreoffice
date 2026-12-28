@@ -106,3 +106,21 @@ def test_open_link_hands_the_url_to_the_browser():
     with patch("webbrowser.open", return_value=True) as opened:
         shell.open_link("https://portail.fake-domain.name")
     opened.assert_called_once_with("https://portail.fake-domain.name")
+
+
+def test_a_menu_command_reads_the_switches_the_process_already_received():
+    """LibreOffice crée un job neuf par commande : sans cela, une fonction
+    allumée par le DM serait refusée tant que ce job n'a pas eu sa réponse."""
+    from src.mirai.core import shell_facade
+    shell_facade._last_features[0] = None
+    assert shell_facade.known_features({}) == {}
+    assert shell_facade.known_features({"astro_synchro": True}) == {"astro_synchro": True}
+    assert shell_facade.known_features({}) == {"astro_synchro": True}
+    shell_facade._last_features[0] = None
+
+
+def test_a_job_that_got_its_own_answer_reads_its_own_switches():
+    from src.mirai.core import shell_facade
+    shell_facade._last_features[0] = {"astro_synchro": True}
+    assert shell_facade.known_features({"astro_synchro": False}) == {"astro_synchro": False}
+    shell_facade._last_features[0] = None
