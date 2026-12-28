@@ -1,11 +1,22 @@
 """Câblage Éloignement : interrupteur, transport du relais, présentation des dossiers."""
 
+import http.server
+import io
+import json
+import threading
+import urllib.error
+import urllib.request
 from types import SimpleNamespace
 
 import pytest
 
 from src.mirai.core import entry
-from src.mirai.core.shell_facade import build_tools_request, feature_from
+from src.mirai.core.shell_facade import (
+    MainJobShell,
+    build_tools_request,
+    feature_from,
+    refused_redirect,
+)
 from src.mirai.ui import eloignement as ui
 from tests.stubs.fake_eloignement import FakeEloignementShell
 
@@ -255,3 +266,63 @@ def test_the_toolbar_icon_is_declared_for_the_toolbar_command():
     assert ui.TOOLBAR_COMMAND.replace("&", "&amp;") in addons
     for size in (16, 26):
         assert os.path.isfile(os.path.join(root, "oxt", "assets", f"eloignement{size}.png"))
+
+
+# -- une redirection n'emporte ni la paire relais ni le jeton de l'agent --
+
+class _Redirecting(http.server.BaseHTTPRequestHandler):
+    """Un relais qui renvoie ailleurs, et un ailleurs qui note qui frappe."""
+
+    def do_GET(self):
+        if self.path.startswith("/tools"):
+            self.send_response(self.server.status)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/ailleurs")
+            self.end_headers()
+            return
+        self.server.elsewhere.append(dict(self.headers))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+@pytest.fixture
+def relay():
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Redirecting)
+    server.elsewhere, server.status = [], 302
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirection_answered_by_the_relay_is_not_followed(relay, status):
+    relay.status = status
+    request = build_tools_request(f"http://127.0.0.1:{relay.server_port}/tools/v1", "GET",
+                                  "eloignement/v1/modeles", None, {},
+                                  {"X-Relay-Client": "poste", "X-Relay-Key": "clef"}, "jeton")
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.build_opener().open(request, timeout=5)
+    assert refused.value.code == status
+    assert relay.elsewhere == []
+
+
+def test_a_refused_redirection_reads_as_a_relay_that_did_not_serve_the_request():
+    status, _headers, body = refused_redirect(302)
+    assert status == 502
+    assert json.loads(body)["error"]["code"] == "redirect_refused"
+
+
+def test_a_tool_that_redirects_is_reported_as_unserved_to_its_caller():
+    def redirecting(request, context=None, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 302, "", {"Location": "https://x.invalid"},
+                                     io.BytesIO())
+
+    job = SimpleNamespace(
+        get_config=lambda key, default=None: "https://dm.exemple/tools/v1",
+        _relay_headers=lambda: {}, _get_openwebui_access_token=lambda: "jeton",
+        get_ssl_context=lambda _url=None: None, _urlopen=redirecting)
+    status, _headers, body = MainJobShell(job).tools_request("GET", "eloignement/v1/modeles")
+    assert status == 502 and b"redirect_refused" in body
