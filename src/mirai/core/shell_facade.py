@@ -74,6 +74,9 @@ def session_state(read, is_expired):
     return SESSION_SIGNED_OUT
 
 
+_REDIRECTS_FULL = urllib.request.HTTPRedirectHandler.max_redirections
+
+
 def build_tools_request(endpoint, method, path, body, headers, relay_headers, token):
     """Requête vers le relais d'outils du DM (https, sauf poste local)."""
     endpoint = str(endpoint or "").strip().rstrip("/")
@@ -90,7 +93,21 @@ def build_tools_request(endpoint, method, path, body, headers, relay_headers, to
     all_headers.update(relay_headers or {})
     all_headers["X-User-Authorization"] = f"Bearer {token}"
     url = endpoint + ("/" + path.lstrip("/") if path else "")
-    return urllib.request.Request(url, data=body, headers=all_headers, method=method.upper())
+    request = urllib.request.Request(url, data=body, headers=all_headers, method=method.upper())
+    # Une redirection n'est jamais suivie : `urllib` y reporterait la paire
+    # relais et le jeton de l'agent, où qu'elle mène. Il compte les sauts déjà
+    # faits dans `redirect_dict` et lève l'erreur d'origine quand le compte est
+    # plein : on le lui donne plein.
+    request.redirect_dict = dict.fromkeys(range(_REDIRECTS_FULL), 1)
+    return request
+
+
+def refused_redirect(status):
+    """Ce que rend `tools_request` pour une redirection : le relais n'a pas
+    servi la demande, au format de ses propres refus."""
+    body = {"error": {"code": "redirect_refused",
+                      "message": f"redirection {status} refusée par le poste"}}
+    return 502, {}, json.dumps(body).encode("utf-8")
 
 
 class MainJobShell:
@@ -214,6 +231,8 @@ class MainJobShell:
             with self.urlopen(request, timeout=timeout) as response:
                 return response.status, response.headers, response.read()
         except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                return refused_redirect(exc.code)
             try:
                 data = exc.read()
             except Exception:
