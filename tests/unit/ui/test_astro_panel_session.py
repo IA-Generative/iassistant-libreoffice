@@ -17,7 +17,8 @@ class Shell:
         self.spans = []
 
     def get_config(self, key, default=None):
-        return "https://astro.invalid" if key == "astro_url" else default
+        return {"astro_url": "https://astro.invalid",
+                "toolsEndpoint": "https://dm.invalid/tools"}.get(key, default)
 
     def telemetry(self, name, attributes=None):
         self.spans.append((name, attributes))
