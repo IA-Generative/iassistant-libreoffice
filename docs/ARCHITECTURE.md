@@ -414,9 +414,13 @@ Module de la coquille, sans UNO. `ShellRuntime.communications` garde une instanc
   venir (`TRANSPORT_KEYS` de l'OXT, `LOCAL_ONLY_KEYS` jamais du DM, `SECRET_DM_KEYS` jamais de
   l'instantané) et les règles propres à l'adresse, au jeton et au modèle du service d'IA. Ordre :
   réponse du DM en mémoire, sinon son instantané, puis réglages de l'utilisateur, puis défauts de
-  l'OXT ; le modèle choisi par l'utilisateur passe avant celui du DM. Les couches lui sont
+  l'OXT ; le modèle est celui du DM, sauf dans une version où l'utilisateur règle lui-même son
+  service d'IA (`user_sets_service`) : le sien a alors la priorité. Les couches lui sont
   passées : `MainJob.get_config`, `_get_config_from_file` et `LocalConfig.get` lui délèguent,
   `load_config` de l'add-in `=PROMPT()` via `config_store.merged`.
+- `shell/user_service.py` : dans une version normale, efface au démarrage l'adresse, la clé et le
+  modèle enregistrés (réglages, coffre, mémoire) et `set_config` refuse de les enregistrer. Le
+  journal nomme les clés effacées, sans valeur.
 - `credentials.py` : jetons courts en mémoire, secrets durables dans le coffre de l'OS
   (Gestionnaire d'identification Windows, trousseau macOS, mémoire ailleurs). Partagé avec
   l'add-in `=PROMPT()` sous le même nom de module.

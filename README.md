@@ -206,7 +206,7 @@ Documentation complète : [docs/DEPLOY.md](docs/DEPLOY.md)
 
 ### Via l'interface
 
-**Menu MIrAI → Paramètres** : URL du backend, modèle par défaut, token API.
+**Menu MIrAI → Paramètres** : URL du backend, modèle par défaut, token API. Dans une version gérée par le Device Management, ces trois réglages viennent du DM et la fenêtre ne les enregistre pas.
 
 ### Fichiers de configuration
 
