@@ -44,11 +44,24 @@ def _models(network):
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
 
 
+@pytest.fixture(autouse=True)
+def _known_service(package):
+    """L'extension connaît l'adresse du service d'IA avant toute réponse du Device
+    Management."""
+    package(llm_base_urls=LLM)
+
+
+@pytest.fixture
+def developer_version(package):
+    """La même en version développeur, où l'utilisateur peut enregistrer sa clé."""
+    package(llm_base_urls=LLM, developer=True)
+
+
 def _job(tmp_path, paired=True, background_refresh=False, **settings):
     """Un poste rattaché au Device Management `DM`, sans télémétrie ; `paired`, il
     tient une paire relais valide et une reprise ne l'enrôle pas."""
     seed_user_config(str(tmp_path), {"enabled": True, "bootstrap_urls": [DM],
-                                     "telemetryEnabled": False, "llm_base_urls": LLM,
+                                     "telemetryEnabled": False,
                                      **(PAIR if paired else {}), **settings})
     return make_job(config_dir=str(tmp_path), background_refresh=background_refresh)
 
@@ -117,6 +130,7 @@ def _session(expires_in=3600):
     (_answer(llmToken="jeton-du-dm", llmTokenExpiresAt=LATER), "jeton-du-dm"),
 ], ids=["llm_api_tokens", "llm_api_tokens-of-six-characters",
         "llm_api_tokens-under-six-characters", "llmToken"])
+@pytest.mark.usefixtures("developer_version")
 def test_the_token_of_the_answer_comes_before_the_key_of_the_user(
         tmp_path, network, served, presented):
     """`llm_api_tokens` de la réponse en cache s'il a six caractères ou plus, sinon
@@ -127,6 +141,7 @@ def test_the_token_of_the_answer_comes_before_the_key_of_the_user(
     assert _presented(_build(job)) == "Bearer " + presented
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_the_token_of_the_device_management_in_memory_comes_before_the_key_of_the_user(
         tmp_path, network):
     job = _job(tmp_path, llm_api_tokens="cle-utilisateur")
@@ -134,6 +149,7 @@ def test_the_token_of_the_device_management_in_memory_comes_before_the_key_of_th
     assert _presented(_build(job)) == "Bearer jeton-du-dm"
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_without_a_token_of_the_device_management_the_key_of_the_user_is_presented(
         tmp_path, network):
     assert _presented(_build(_job(tmp_path, llm_api_tokens="cle-utilisateur"))) == (
@@ -235,10 +251,11 @@ def test_an_address_in_llm_v1_under_the_device_management_is_its_proxy(
         tmp_path, network, llm, proxy):
     """L'adresse de l'IA est comparée à celle du Device Management comme un texte
     qui commence pareil."""
-    network.on("GET", CONFIG, {"config": {}})
+    network.on("GET", CONFIG, {"config": {"llm_base_urls": llm}})
     session = _session()
-    request = _build(_job(tmp_path, llm_base_urls=llm, access_token=session))
-    assert _presented(request) == (None if proxy else "Bearer " + session)
+    job = _job(tmp_path, access_token=session)
+    _warm(job)
+    assert _presented(_build(job)) == (None if proxy else "Bearer " + session)
 
 
 @pytest.mark.parametrize("llm, proxy", [
@@ -249,10 +266,10 @@ def test_after_a_failover_the_proxy_is_the_one_of_the_device_management_in_use(
     """Le premier Device Management configuré ne répond pas, le second sert la
     configuration."""
     network.on("GET", DM + CONFIG, status=503)
-    network.on("GET", SECOND_DM + CONFIG, {"config": {}})
+    network.on("GET", SECOND_DM + CONFIG, {"config": {"llm_base_urls": llm}})
     session = _session()
     job = _job(tmp_path, bootstrap_urls=[DM, SECOND_DM], relay_dm_base=SECOND_DM,
-               llm_base_urls=llm, access_token=session)
+               access_token=session)
     _warm(job)
     assert _presented(_build(job)) == (None if proxy else "Bearer " + session)
 
@@ -269,6 +286,7 @@ def test_without_a_device_management_no_session_token_is_presented(tmp_path, net
     _answer(llm_api_tokens="jeton-du-cache", llmTokenExpiresAt=1),
 ], ids=["proxy-without-a-token", "proxy-expired-token", "direct-without-a-token",
         "direct-expired-token"])
+@pytest.mark.usefixtures("developer_version")
 def test_without_a_valid_token_the_service_of_the_device_management_gets_no_key_of_the_user(
         tmp_path, network, served):
     """Un jeton échu ne part pas, et la clé que l'utilisateur a enregistrée pour son
@@ -283,6 +301,7 @@ def test_without_a_valid_token_the_service_of_the_device_management_gets_no_key_
     assert models.header("Authorization") is None
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_with_the_login_settings_its_ai_service_gets_the_session_and_not_the_key_of_the_user(
         tmp_path, network):
     """Le Device Management annonce son service d'IA et les réglages Keycloak, sans
@@ -378,6 +397,7 @@ def test_the_header_of_the_device_management_wins_over_the_one_of_the_workstatio
 
 @pytest.mark.parametrize("prefix, prompt", [
     ("   ", "cle-utilisateur"), ("", "Bearer cle-utilisateur")], ids=["blank", "empty"])
+@pytest.mark.usefixtures("developer_version")
 def test_prompt_sends_the_bare_key_under_a_blank_prefix(tmp_path, network, prefix, prompt):
     """L'assistant, lui, garde `Bearer`."""
     network.on("POST", "/chat/completions",
@@ -638,12 +658,14 @@ def test_the_request_is_replayed_even_when_no_token_is_recovered(tmp_path, netwo
     assert _chats(network) == [None, None]
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_a_key_of_the_user_counts_as_a_recovered_token(tmp_path, network):
     """Même refusée par le service d'IA de l'utilisateur, que le Device Management ne
     remplace pas : le poste sans paire ne s'enrôle pas et la requête repart avec elle."""
     network.on("GET", CONFIG, _answer(llm_base_urls=""))
     _llm(network, 401)
-    job = _job(tmp_path, paired=False, llm_api_tokens="cle-refusee", access_token=_session())
+    job = _job(tmp_path, paired=False, llm_base_urls=LLM, llm_api_tokens="cle-refusee",
+               access_token=_session())
     assert _step(job).error == "http_401"
     assert _chats(network) == ["Bearer cle-refusee"] * 2
     assert network.requests("POST", "/enroll") == []
@@ -652,6 +674,7 @@ def test_a_key_of_the_user_counts_as_a_recovered_token(tmp_path, network):
 @pytest.mark.parametrize("unusable", [
     _answer(llmToken="", llm_api_tokens=""), _answer(llmToken="jeton-expire", llmTokenExpiresAt=1)],
     ids=["none", "expired"])
+@pytest.mark.usefixtures("developer_version")
 def test_a_key_of_the_user_is_no_recovered_token_for_the_service_of_the_device_management(
         tmp_path, network, unusable):
     """Son proxy refuse une requête partie sans jeton : le poste sans paire s'enrôle,

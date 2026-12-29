@@ -99,7 +99,7 @@ def test_without_a_configuration_the_list_of_models_waits_for_the_one_it_asks(
     config = HeldAnswer()
     network.on("GET", CONFIG, _proxy_answer(), hold=config)
     network.on("GET", "/models", LIST)
-    job = _job(tmp_path, llm_base_urls=PROXY)
+    job = _job(tmp_path)
     assert _opening(job, network, config) == [
         ("GET", CONFIG, 4, False), ("GET", "/llm/v1/models", 10, False)]
     assert not config.timed_out, "l'ouverture a attendu la configuration"
@@ -132,8 +132,7 @@ def test_outside_the_proxy_an_expired_session_is_renewed_in_the_background(
     network.on("POST", TOKEN, {"access_token": "acces-renouvele"}, hold=renewal)
     network.on("GET", "/models", LIST)
     session = make_jwt({"email": "agent@ministere.example", "exp": int(time.time()) - 60})
-    job = _job(tmp_path, llm_base_urls="https://ia.example/v1", access_token=session,
-               refresh_token="renouvellement-1")
+    job = _job(tmp_path, access_token=session, refresh_token="renouvellement-1")
     _warm(job)
     assert _opening(job, network, renewal) == [
         ("POST", "/realms/mirai/protocol/openid-connect/token", 35, False),

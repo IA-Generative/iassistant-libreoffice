@@ -154,6 +154,7 @@ FRESH = {"access_token": make_jwt({"email": "agent@ministere.example", "exp": 41
 
 @pytest.mark.parametrize("served", [KEYCLOAK, {"llmToken": "", "llm_api_tokens": ""}],
                          ids=["keycloak", "proxy"])
+@pytest.mark.usefixtures("developer_version")
 def test_testing_ones_own_service_under_a_dm_uses_the_saved_key(
         tmp_path, network, monkeypatch, served):
     """Le champ du jeton reste vide sous un Device Management : la clé enregistrée
@@ -166,6 +167,7 @@ def test_testing_ones_own_service_under_a_dm_uses_the_saved_key(
 
 
 @pytest.mark.parametrize("saved", ["cle-utilisateur", ""], ids=["saved-key", "no-key"])
+@pytest.mark.usefixtures("developer_version")
 def test_the_key_typed_in_settings_is_the_one_tested(tmp_path, network, monkeypatch, saved):
     job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **KEYCLOAK},
                       llm_api_tokens=saved)
@@ -175,6 +177,7 @@ def test_the_key_typed_in_settings_is_the_one_tested(tmp_path, network, monkeypa
 
 @pytest.mark.parametrize("served", [{"llm_base_urls": DM_LLM, **KEYCLOAK}, {}],
                          ids=["service-of-the-dm", "no-service-of-the-dm"])
+@pytest.mark.usefixtures("developer_version")
 def test_testing_a_blank_token_presents_none_and_keeps_the_saved_key(
         tmp_path, network, monkeypatch, served):
     job = _under_a_dm(tmp_path, network, served, llm_api_tokens="cle-utilisateur")
@@ -195,6 +198,7 @@ def test_testing_another_service_without_a_saved_key_presents_no_token(
     assert _presented(network, "ia.autre") == {None}
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_testing_the_service_of_the_dm_presents_the_session(tmp_path, network, monkeypatch):
     session = make_jwt({"exp": 4102444800})
     job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **KEYCLOAK},
@@ -206,6 +210,7 @@ def test_testing_the_service_of_the_dm_presents_the_session(tmp_path, network, m
 @pytest.mark.parametrize("next_answer", [
     {"llmToken": "", "llm_base_urls": "https://nouvelle-ia-du-dm.example/v1"}, {"llmToken": ""}],
     ids=["moved", "withdrawn"])
+@pytest.mark.usefixtures("developer_version")
 def test_the_address_the_dm_changes_while_settings_is_open_gets_no_saved_key(
         tmp_path, network, monkeypatch, next_answer):
     held = HeldAnswer()
