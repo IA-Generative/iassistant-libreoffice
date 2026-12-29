@@ -459,12 +459,16 @@ def _package(tmp_path, monkeypatch, **values):
     return [str(path)]
 
 
-def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch):
-    """La valeur du DM, puis le réglage de l'utilisateur, même vide ; le modèle
-    choisi par l'utilisateur d'abord ; le proxy du poste, jamais celui du DM."""
+@pytest.mark.parametrize("developer, model", [(False, "modele-du-dm"), (True, "modele-choisi")],
+                         ids=["normal", "developer"])
+def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch, developer, model):
+    """La valeur du DM, puis le réglage de l'utilisateur, même vide ; en version
+    développeur, le modèle choisi par l'utilisateur d'abord ; le proxy du poste,
+    jamais celui du DM."""
     from src.mirai import local_config
-    package = _package(tmp_path, monkeypatch, llm_base_urls="https://ia.oxt/v1",
-                       authHeaderName="X-Oxt", api_type="du-paquet")
+    package = _package(tmp_path, monkeypatch, enabled=True, developer=developer,
+                       llm_base_urls="https://ia.oxt/v1", authHeaderName="X-Oxt",
+                       api_type="du-paquet")
     cfg = local_config.LocalConfig(str(tmp_path), package)
     cfg.update({"llm_base_urls": "https://ia.utilisateur/v1", "llm_default_models": "modele-choisi",
                 "authHeaderPrefix": "", "authHeaderName": "", "systemPrompt": "du poste",
@@ -476,7 +480,7 @@ def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch):
     config = load_config(_make_ctx(str(tmp_path)))
     assert (config["llm_base_urls"], config["llm_default_models"], config["authHeaderPrefix"],
             config["authHeaderName"], config["systemPrompt"], config["proxy_url"]) == (
-        "https://dm/llm/v1", "modele-choisi", "Token", "", "du poste", "http://proxy.poste:3128")
+        "https://dm/llm/v1", model, "Token", "", "du poste", "http://proxy.poste:3128")
     assert config == {key: cfg.get(key) for key in config}
     assert config["api_type"] == "du-paquet"
 

@@ -2162,6 +2162,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             dm_answer=lambda: self.config_cache,
             snapshot_address=lambda: config_store.snapshot_address(self._local_config()),
             local=self._get_config_from_file,
+            user_sets_service=lambda: config_store.user_sets_service(self._local_config()),
             user_settings=lambda: self._local_config().settings(),
             known_models=lambda endpoint: self.runtime.model_lists.known(endpoint),
             expired=self._token_expired_at,

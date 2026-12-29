@@ -9,6 +9,7 @@ sécurité d'éventuels dossiers-fantômes laissés par des chemins de config
 mockés.
 """
 import glob
+import json
 import os
 import shutil
 import time
@@ -97,6 +98,26 @@ def fast_clock(monkeypatch):
     monkeypatch.setattr(local_config, "time", clock)
     monkeypatch.setattr(model_list, "time", clock)
     return clock
+
+
+@pytest.fixture
+def package(tmp_path, monkeypatch):
+    """Écrit les réglages embarqués dans l'OXT, à poser avant la première instance."""
+    from src.mirai import local_config
+    path = tmp_path / "oxt" / local_config.PACKAGE_CONFIG_FILE
+
+    def write(**values):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(values), encoding="utf-8")
+
+    monkeypatch.setattr(local_config, "package_config_candidates", lambda module_dir: [str(path)])
+    return write
+
+
+@pytest.fixture
+def developer_version(package):
+    """Une version développeur : l'utilisateur y règle lui-même son service d'IA."""
+    package(developer=True)
 
 
 class _ShiftedClock:

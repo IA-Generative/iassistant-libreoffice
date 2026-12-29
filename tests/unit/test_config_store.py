@@ -12,6 +12,7 @@ from src.mirai import config_store, credentials, local_config
 PAST = 1_000
 FUTURE = 4_102_444_800
 DEFAULT_ADDRESS = "http://127.0.0.1:5000"
+NORMAL = {"enabled": True, "bootstrap_urls": ["https://dm.oxt"]}
 
 
 def _files(tmp_path, package=None, settings=None, snapshot=None):
@@ -39,6 +40,7 @@ def _sources(files, answer=None, models=None, asked=None):
         dm_answer=lambda: {"config": answer} if answer is not None else None,
         snapshot_address=lambda: config_store.snapshot_address(files),
         local=lambda key, default: config_store.local(lambda: files, key, default, files.transport_scope),
+        user_sets_service=lambda: config_store.user_sets_service(files),
         user_settings=files.settings,
         known_models=known_models,
         expired=lambda expires_at: expires_at == PAST,
@@ -242,6 +244,47 @@ def test_a_remembered_token_goes_out_even_when_the_snapshot_keeps_the_users_key_
     assert _value("llm_api_tokens", "aucune", files) == "jeton-en-memoire"
 
 
+@pytest.mark.parametrize("name", ["modele-du-dm", "o3"])
+@pytest.mark.parametrize("layer", ["answer", "snapshot"])
+def test_a_normal_version_always_uses_the_model_of_the_device_management(tmp_path, layer, name):
+    """Même si un autre est enregistré, et que le service d'IA ne liste que celui-là."""
+    served = {"llm_default_models": name}
+    files = _files(tmp_path, package=NORMAL, settings={"llm_default_models": "modele-utilisateur"},
+                   snapshot=served if layer == "snapshot" else None)
+    assert _value("llm_default_models", "", files, answer=served if layer == "answer" else None,
+                  models={DEFAULT_ADDRESS: ["modele-utilisateur"]}) == name
+
+
+@pytest.mark.parametrize("served", [None, "", "  "])
+def test_without_a_model_of_the_device_management_a_normal_version_uses_the_first_listed(
+        tmp_path, served):
+    answer = {} if served is None else {"llm_default_models": served}
+    files = _files(tmp_path, package=NORMAL, settings={"llm_default_models": "modele-utilisateur"},
+                   snapshot=answer)
+    assert _value("llm_default_models", "", files, answer=answer,
+                  models={DEFAULT_ADDRESS: ["premier", "modele-utilisateur"]}) == "premier"
+    assert _value("llm_default_models", "aucun", files, answer=answer) == "aucun"
+
+
+def test_the_files_of_a_normal_version_give_the_model_of_the_device_management(tmp_path):
+    """Ce que lit =PROMPT()."""
+    files = _files(tmp_path, package=NORMAL, settings={"llm_default_models": "modele-utilisateur"},
+                   snapshot={"llm_default_models": "o3"})
+    assert config_store.merged(files)["llm_default_models"] == "o3"
+    files.save_dm_snapshot({"config": {}})
+    assert not config_store.merged(files).get("llm_default_models")
+
+
+@pytest.mark.parametrize("package", [{**NORMAL, "developer": True}, {"enabled": False}],
+                         ids=["developer", "without-dm"])
+def test_the_versions_with_fields_keep_the_users_model(tmp_path, package):
+    files = _files(tmp_path, package=package, settings={"llm_default_models": "modele-utilisateur"},
+                   snapshot={"llm_default_models": "modele-du-dm"})
+    models = {DEFAULT_ADDRESS: ["modele-du-dm", "modele-utilisateur"]}
+    assert _value("llm_default_models", "", files, models=models) == "modele-utilisateur"
+    assert config_store.merged(files)["llm_default_models"] == "modele-utilisateur"
+
+
 def test_the_users_model_is_kept_when_the_ai_service_lists_it(tmp_path):
     files = _files(tmp_path, settings={"llm_default_models": "modele-utilisateur"})
     models = {DEFAULT_ADDRESS: ["modele-du-dm", "modele-utilisateur"]}
@@ -264,21 +307,11 @@ def test_before_any_list_the_users_model_is_kept(tmp_path):
                   answer={"llm_default_models": "modele-du-dm"}) == "modele-utilisateur"
 
 
-def test_a_model_name_from_the_answer_counts_from_six_characters(tmp_path):
-    files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"})
-    assert _value("llm_default_models", "", files,
-                  answer={"llm_default_models": "m" * 6}) == "m" * 6
-    assert _value("llm_default_models", "", files,
-                  answer={"llm_default_models": "m" * 5}) == "modele-de-l-oxt"
-
-
-@pytest.mark.parametrize("served, read", [("m" * 6, "m" * 6), ("m" * 5, "modele-de-l-oxt"),
-                                          ("m" * 5 + " ", "modele-de-l-oxt")])
-def test_a_model_name_of_the_snapshot_counts_from_six_characters_as_in_the_answer(
-        tmp_path, served, read):
+@pytest.mark.parametrize("served, read", [("o3", "o3"), (" o3 ", "o3"), (" ", "modele-de-l-oxt"),
+                                          ("", "modele-de-l-oxt")])
+def test_a_model_name_counts_whatever_its_length_unless_it_is_blank(tmp_path, served, read):
     files = _files(tmp_path, package={"llm_default_models": "modele-de-l-oxt"},
                    snapshot={"llm_default_models": served})
-    assert config_store.from_files(files, "llm_default_models") == read
     assert _value("llm_default_models", "", files) == read
     assert _value("llm_default_models", "", files, answer={"llm_default_models": served}) == read
 

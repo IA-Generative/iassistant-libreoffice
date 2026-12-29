@@ -18,7 +18,7 @@ from . import config_store
 
 # Réexporté pour l'add-in =PROMPT(), qui le lit ici.
 from .config_store import LOCAL_ONLY_KEYS as LOCAL_ONLY_KEYS
-from .config_store import SECRET_DM_KEYS, TRANSPORT_KEYS, select_settings
+from .config_store import SECRET_DM_KEYS, TRANSPORT_KEYS, select_settings, truthy
 
 # Clés de la réponse /config qui portent le jeton du service d'IA du DM.
 LLM_TOKEN_KEYS = ("llmToken", "llm_api_tokens")
@@ -424,16 +424,6 @@ LEGACY_LOG_MARKERS = ("MainJob.__init__", "DM config fetch", "[llm-auth]", "[pal
                       "Config file not found in user profile")
 
 _migration_lock = threading.Lock()
-
-
-def truthy(value):
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(value, (int, float)):
-        return value != 0
-    return False
 
 
 def looks_like_our_log(path):

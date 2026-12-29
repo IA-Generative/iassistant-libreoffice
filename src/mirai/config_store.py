@@ -2,12 +2,13 @@
 
 Couches, de la plus forte à la plus faible : la réponse du Device Management
 gardée en mémoire, sinon son dernier instantané, puis les réglages de
-l'utilisateur, puis les défauts de l'OXT ; le modèle choisi par l'utilisateur
-passe avant celui du DM. Les clés de transport ne viennent que de l'OXT (ou des
-réglages sans OXT), les réglages du poste (LOCAL_ONLY_KEYS) jamais du DM, les
-secrets du poste (credentials.STORED_KEYS) que du coffre ou de la mémoire, et un
-secret du DM jamais de l'instantané. Ce module ne lit aucun fichier lui-même :
-les couches lui sont passées.
+l'utilisateur, puis les défauts de l'OXT. Le modèle est toujours celui du DM, sauf
+dans une version où l'utilisateur règle lui-même son service d'IA
+(`user_sets_service`) : le sien y passe avant. Les clés de transport ne viennent
+que de l'OXT (ou des réglages sans OXT), les réglages du poste (LOCAL_ONLY_KEYS)
+jamais du DM, les secrets du poste (credentials.STORED_KEYS) que du coffre ou de
+la mémoire, et un secret du DM jamais de l'instantané. Ce module ne lit aucun
+fichier lui-même : les couches lui sont passées.
 
 Module sans dépendance UNO, partagé par la coquille, `local_config` et l'add-in
 =PROMPT().
@@ -38,6 +39,9 @@ LOCAL_ONLY_KEYS = frozenset({
     "proxy_enabled", "proxy_url", "proxy_username", "proxy_password",
     "proxy_allow_insecure_ssl", "ca_bundle_path",
 })
+# Le service d'IA de l'utilisateur, que seules gardent les versions où il le règle
+# lui-même (`user_sets_service`).
+USER_SERVICE_KEYS = ("llm_base_urls", "llm_api_tokens", "llm_default_models")
 _SETTINGS_SECTIONS = ("config", "settings", "parameters", "mirai", "mirai_config", "miraiConfig")
 
 TELEMETRY_DEFAULTS = {
@@ -47,6 +51,23 @@ TELEMETRY_DEFAULTS = {
     "telemetryKey": "",
     "telemetrylogJson": False,
 }
+
+
+def truthy(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
+
+
+def user_sets_service(files):
+    """Vrai dans une version développeur ou sans Device Management : l'utilisateur y
+    règle lui-même son service d'IA. Ailleurs, seul le DM le fait."""
+    return (files.package().get("developer") is True
+            or not truthy(files.transport().get("enabled")))
 
 
 def select_settings(config_data):
@@ -65,8 +86,11 @@ def from_files(files, key, default=None):
     if key in TRANSPORT_KEYS:
         return files.transport().get(key, default)
     settings = files.settings()
-    if key == "llm_default_models" and str(settings.get(key) or "").strip():
-        return settings[key]
+    if key == "llm_default_models":
+        if not user_sets_service(files):
+            settings = {}
+        elif str(settings.get(key) or "").strip():
+            return settings[key]
     value = _from_snapshot(files, key)
     if value is not None:
         return value
@@ -80,16 +104,16 @@ def from_files(files, key, default=None):
 
 def _from_snapshot(files, key):
     """Valeur de l'instantané pour `key`, ou None : ni réglage du poste, ni secret,
-    ni valeur vide ; l'adresse et le modèle du service d'IA comptent à partir de
-    six caractères, comme dans la réponse en mémoire."""
+    ni valeur vide ; l'adresse du service d'IA compte à partir de six caractères,
+    comme dans la réponse en mémoire."""
     if key in LOCAL_ONLY_KEYS or key in SECRET_DM_KEYS:
         return None
     value = files.dm_settings().get(key)
     if value in (None, ""):
         return None
-    # Mesurés comme dans `value` : le modèle sans ses espaces, l'adresse telle quelle.
-    measured = str(value).strip() if key == "llm_default_models" else str(value)
-    if key in ("llm_base_urls", "llm_default_models") and len(measured) < 6:
+    if key == "llm_default_models":
+        return str(value).strip() or None
+    if key == "llm_base_urls" and len(str(value)) < 6:
         return None
     return value
 
@@ -127,13 +151,14 @@ def local(files, key, default, scope):
 
 class Sources(NamedTuple):
     """Ce que `value` lit, à la demande : la réponse du DM gardée en mémoire,
-    l'adresse du service d'IA de son instantané, la lecture locale (`local`), les
-    réglages de l'utilisateur, les modèles connus pour une adresse et le test
-    d'expiration d'un jeton."""
+    l'adresse du service d'IA de son instantané, la lecture locale (`local`), si
+    l'utilisateur règle lui-même son service d'IA, ses réglages, les modèles connus
+    pour une adresse et le test d'expiration d'un jeton."""
 
     dm_answer: Callable[[], Any]
     snapshot_address: Callable[[], Any]
     local: Callable[[str, Any], Any]
+    user_sets_service: Callable[[], bool]
     user_settings: Callable[[], dict]
     known_models: Callable[[str], list]
     expired: Callable[[Any], bool]
@@ -228,8 +253,13 @@ def dm_token(sources):
 
 
 def _model(sources, default):
-    local_model = str(sources.user_settings().get("llm_default_models", "") or "").strip()
     config_model = _dm_model(sources)
+    local_model = ""
+    if sources.user_sets_service():
+        local_model = str(sources.user_settings().get("llm_default_models", "") or "").strip()
+    elif config_model:
+        log_to_file(f"Model selection (dm): {config_model}")
+        return config_model
     endpoint = value("llm_base_urls", "http://127.0.0.1:5000", sources)
     models = sources.known_models(str(endpoint))
     return _pick_model(local_model, config_model, models, default)
@@ -238,8 +268,6 @@ def _model(sources, default):
 def _dm_model(sources):
     config_model = _dm_setting(sources, "llm_default_models")
     config_model = str(config_model).strip() if config_model is not None else ""
-    if config_model and len(config_model) < 6:
-        config_model = ""
     if not config_model:
         config_model = str(sources.local("llm_default_models", "") or "").strip()
     return config_model
