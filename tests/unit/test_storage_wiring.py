@@ -211,13 +211,19 @@ def _kept(tmp_path):
     return {**kept, "llm_api_tokens": key} if key else kept
 
 
-def test_a_normal_version_erases_at_start_only_the_ai_service_of_the_user(tmp_path, installed):
-    installed(DEVELOPER, **SERVICE, **OTHERS)
+@pytest.mark.parametrize("profile, others", [
+    (NORMAL, OTHERS), ({**NORMAL, "enabled": "true"}, OTHERS),
+    (NORMAL, {**OTHERS, "developer": True})],
+    ids=["normal", "enabled-as-text", "developer-mark-in-the-settings"])
+def test_a_normal_version_erases_at_start_only_the_ai_service_of_the_user(
+        tmp_path, installed, profile, others):
+    """Seul l'OXT dit qu'une version est de développement, jamais les réglages."""
+    installed(DEVELOPER, **SERVICE, **others)
 
-    job = installed(NORMAL)
+    job = installed(profile)
 
     assert _kept(tmp_path) == {}
-    assert {key: job.get_config(key, None) for key in OTHERS} == OTHERS
+    assert {key: job.get_config(key, None) for key in others} == others
 
 
 class _RefusingStore(credentials.MemoryStore):
@@ -255,6 +261,39 @@ def test_the_log_names_what_was_erased_without_its_value(tmp_path, installed, ca
     assert len(said) == 1 and all(key in said[0] for key in SERVICE)
     assert not any(value in caplog.text for value in SERVICE.values())
     assert [line for line in caplog.messages if "effacé" in line] == said
+
+
+def test_an_erasure_the_settings_file_refuses_is_done_and_logged_by_the_next_action(
+        tmp_path, installed, monkeypatch, caplog):
+    installed(DEVELOPER, **SERVICE)
+    refuse_settings_writes(monkeypatch, refusals=1)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        installed(NORMAL)
+        assert not [line for line in caplog.messages if "effacé" in line]
+        make_job(config_dir=str(tmp_path))
+    [said] = [line for line in caplog.messages if "effacé" in line]
+    assert all(key in said for key in SERVICE)
+    assert _kept(tmp_path) == {}
+
+
+class _KeepingStore(credentials.MemoryStore):
+    """Un coffre qui refuse d'effacer, sans le dire."""
+
+    def delete(self, name):
+        return None
+
+
+def test_the_log_says_when_the_vault_keeps_the_key(tmp_path, installed, caplog):
+    credentials.use_store(_KeepingStore())
+    installed(DEVELOPER, **SERVICE)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        installed(NORMAL)
+    [erased] = [line for line in caplog.messages if "effacé (" in line]
+    assert "llm_base_urls" in erased and "llm_api_tokens" not in erased
+    assert [line for line in caplog.messages if "llm_api_tokens" in line and "coffre" in line]
+    assert SERVICE["llm_api_tokens"] not in caplog.text
 
 
 @WITH_FIELDS

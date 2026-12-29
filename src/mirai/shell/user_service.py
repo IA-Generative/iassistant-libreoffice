@@ -1,8 +1,7 @@
 """Le service d'IA enregistré par l'utilisateur : une version normale n'en garde rien.
 
-Le Device Management y fixe l'adresse, la clé et le modèle, et la fenêtre
-Paramètres ne les montre pas : l'utilisateur ne pourrait ni voir ni retirer ceux
-qu'une autre version a enregistrés.
+Le Device Management y fixe l'adresse, la clé et le modèle : ceux qu'une autre
+version a enregistrés masqueraient les siens.
 """
 
 from .. import config_store, credentials
@@ -15,19 +14,29 @@ def refuses(key, files):
     return key in config_store.USER_SERVICE_KEYS and not config_store.user_sets_service(files)
 
 
+def _holds_key(files):
+    return bool(credentials.recall(_KEY)
+                or credentials.get_secret(_KEY, files.transport_scope()))
+
+
 def forget(files, log):
     """Dans une version normale, efface l'adresse, la clé et le modèle enregistrés :
     réglages, coffre et mémoire."""
     if config_store.user_sets_service(files):
         return
     settings = files.settings()
-    saved = [key for key in config_store.USER_SERVICE_KEYS if key in settings]
-    if credentials.recall(_KEY) or credentials.get_secret(_KEY, files.transport_scope()):
-        saved.append(_KEY)
-        credentials.delete_secret(_KEY)
-        credentials.forget(_KEY)
+    saved = [key for key in config_store.USER_SERVICE_KEYS
+             if key in settings or (key == _KEY and _holds_key(files))]
     if not saved:
         return
+    # Les réglages d'abord : si leur écriture échoue, la clé reste à trouver par
+    # l'essai suivant, qui la nommera dans le journal.
     files.update(remove=config_store.USER_SERVICE_KEYS)
-    log(f"[stockage] service d'IA de l'utilisateur effacé ({', '.join(saved)}) : "
-        "celui du Device Management s'applique")
+    credentials.delete_secret(_KEY)
+    credentials.forget(_KEY)
+    if _holds_key(files):
+        saved.remove(_KEY)
+        log(f"[secrets] {_KEY} : le coffre ne l'a pas effacé, nouvel essai au prochain démarrage")
+    if saved:
+        log(f"[stockage] service d'IA de l'utilisateur effacé ({', '.join(saved)}) : "
+            "celui du Device Management s'applique")
