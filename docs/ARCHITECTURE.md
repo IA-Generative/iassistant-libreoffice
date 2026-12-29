@@ -415,7 +415,9 @@ Module de la coquille, sans UNO. `ShellRuntime.communications` garde une instanc
   l'instantané) et les règles propres à l'adresse, au jeton et au modèle du service d'IA. Ordre :
   réponse du DM en mémoire, sinon son instantané, puis réglages de l'utilisateur, puis défauts de
   l'OXT ; le modèle est celui du DM, sauf dans une version où l'utilisateur règle lui-même son
-  service d'IA (`user_sets_service`) : le sien a alors la priorité. Les couches lui sont
+  service d'IA (`user_sets_service`) : le sien a alors la priorité. Sans modèle du DM, c'est le
+  premier que liste le service d'IA : `shell/model_list.py` garde la liste pour la coquille,
+  `=PROMPT()` la demande lui-même, une fois. Les couches lui sont
   passées : `MainJob.get_config`, `_get_config_from_file` et `LocalConfig.get` lui délèguent,
   `load_config` de l'add-in `=PROMPT()` via `config_store.merged`.
 - `shell/user_service.py` : dans une version normale, efface au démarrage l'adresse, la clé et le

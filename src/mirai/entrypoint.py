@@ -4165,7 +4165,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 if value is not None and str(value).strip()}
 
     def _refresh_models(self):
-        self.runtime.model_lists.refresh(
+        return self.runtime.model_lists.refresh(
             lambda: str(self.get_config("llm_base_urls", "http://127.0.0.1:5000")),
             lambda endpoint: self._fetch_models(
                 endpoint, str(self.get_config("llm_api_tokens", "")), raise_on_failure=True),

@@ -509,6 +509,76 @@ def test_load_config_takes_no_setting_of_the_workstation_nor_secret_from_the_sna
     assert build_ssl_context(config).verify_mode == ssl.CERT_REQUIRED
 
 
+MANAGED = {"enabled": True, "bootstrap_urls": ["https://dm.example"]}
+
+
+def _sheet(tmp_path, package, profile, **served):
+    """=PROMPT() sur un poste dont l'utilisateur a enregistré un modèle et dont le
+    Device Management a servi `served`."""
+    from src.mirai import credentials, local_config
+    package(**profile)
+    cfg = local_config.LocalConfig(str(tmp_path), local_config.package_config_candidates(""))
+    cfg.set("llm_default_models", "modele-du-poste")
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://ia.example/v1", **served}})
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+    return PromptFunction(_make_ctx(str(tmp_path)))
+
+
+def _answering(network, models, status=200):
+    network.on("GET", "/v1/models", models, status=status)
+    network.on("POST", "/chat/completions", {"choices": [{"message": {"content": "ok"}}]})
+
+
+def _models_asked(network):
+    return [sent.json().get("model") for sent in network.requests("POST", "/chat/completions")]
+
+
+def test_prompt_asks_for_the_model_of_the_device_management(tmp_path, package, network):
+    """Celui que l'utilisateur a enregistré ne compte pas, et la liste du service
+    d'IA n'est pas demandée."""
+    _answering(network, {"data": [{"id": "modele-premier"}]})
+    sheet = _sheet(tmp_path, package, MANAGED, llm_default_models="modele-du-dm")
+    assert sheet.prompt("bonjour") == "ok"
+    assert _models_asked(network) == ["modele-du-dm"]
+    assert network.requests("GET", "/v1/models") == []
+
+
+@pytest.mark.parametrize("listed", [
+    {"data": [{"id": "modele-premier"}, {"id": "modele-du-poste"}]},
+    {"models": ["modele-premier", "modele-du-poste"]}], ids=["objects", "names"])
+def test_without_a_model_of_the_device_management_prompt_takes_the_first_listed(
+        tmp_path, package, network, listed):
+    """Demandée une fois pour toutes les cellules, avec le jeton du service."""
+    _answering(network, listed)
+    sheet = _sheet(tmp_path, package, MANAGED)
+    assert [sheet.prompt("un"), sheet.prompt("deux")] == ["ok", "ok"]
+    assert _models_asked(network) == ["modele-premier"] * 2
+    [asked] = network.requests("GET", "/v1/models")
+    assert asked.header("Authorization") == "Bearer jeton-du-dm"
+
+
+def test_the_model_given_to_prompt_needs_no_list(tmp_path, package, network):
+    _answering(network, {"data": [{"id": "modele-premier"}]})
+    assert _sheet(tmp_path, package, MANAGED).prompt("bonjour", None, "modele-de-la-cellule") == "ok"
+    assert _models_asked(network) == ["modele-de-la-cellule"]
+    assert network.requests("GET", "/v1/models") == []
+
+
+def test_without_a_device_management_prompt_asks_no_list(tmp_path, package, network):
+    _answering(network, {"data": [{"id": "modele-premier"}]})
+    package(enabled=False, llm_base_urls="https://ia.example/v1")
+    assert PromptFunction(_make_ctx(str(tmp_path))).prompt("bonjour") == "ok"
+    assert network.requests("GET", "/v1/models") == []
+
+
+@pytest.mark.parametrize("answer, status", [({}, 500), ({"data": []}, 200)], ids=["failure", "empty"])
+def test_prompt_still_asks_when_the_ai_service_lists_nothing(
+        tmp_path, package, network, answer, status):
+    _answering(network, answer, status)
+    assert _sheet(tmp_path, package, MANAGED).prompt("bonjour") == "ok"
+    assert _models_asked(network) == [None]
+
+
 def test_prompt_uses_the_remembered_dm_token(tmp_path):
     from src.mirai import credentials
     credentials.remember(credentials.DM_LLM_TOKEN, "dm-token-123")

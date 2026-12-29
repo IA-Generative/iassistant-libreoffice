@@ -24,7 +24,8 @@ class _Workstation:
         sources = config_store.Sources(
             dm_answer=lambda: {"config": self.answer}, snapshot_address=lambda: self.snapshot,
             local=lambda key, default: local.get(key) or default,
-            user_sets_service=lambda: False, user_settings=dict, known_models=lambda address: [], expired=lambda expires_at: False)
+            user_sets_service=lambda: False, user_settings=dict,
+            known_models=lambda address: [], expired=lambda expires_at: False)
         return SettingsEndpoint(sources, lambda token: token or "session")
 
 

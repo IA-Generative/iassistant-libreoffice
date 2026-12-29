@@ -615,6 +615,25 @@ def test_a_read_starts_no_thread_and_sends_nothing(
     assert network.sent[sent_before:] == []
 
 
+def test_testing_the_model_takes_the_first_listed_when_the_device_management_gives_none(
+        tmp_path, network):
+    """La palette n'a pas encore été ouverte : personne n'a demandé la liste."""
+    _listing(network, ["modele-premier", "modele-local"])
+    network.on("POST", "/chat/completions", status=500)
+    job = _warm(tmp_path, network, {"llm_base_urls": DM_LLM},
+                llm_default_models="modele-local", **ENROLLED)
+    job.trigger("TestModel")
+    probes = network.requests("POST", "/chat/completions")
+    assert probes and {sent.json()["model"] for sent in probes} == {"modele-premier"}
+
+
+def test_without_a_device_management_testing_the_model_asks_no_list(tmp_path, network):
+    network.on("POST", "/chat/completions", status=500)
+    _job(tmp_path, enabled=False, llm_base_urls=LOCAL_LLM).trigger("TestModel")
+    assert network.requests("POST", "/chat/completions")
+    assert network.requests("GET", MODELS) == []
+
+
 def test_a_read_fetches_nothing_when_the_device_management_is_off(tmp_path, network):
     job = _job(tmp_path, background_refresh=True, enabled=False, api_type="chat")
     assert job.get_config("api_type", None) == "chat"

@@ -182,6 +182,36 @@ def _split_endpoint(endpoint: str) -> tuple[str, str]:
     return ep, "/api"
 
 
+def _service(config: dict, path: str) -> tuple[str, dict]:
+    """The address of *path* on the AI service, and the headers of a request to it."""
+    base, api_path = _split_endpoint(str(config.get("llm_base_urls", "http://127.0.0.1:5000")))
+    headers = {"User-Agent": _USER_AGENT}
+    api_key = str(config.get("llm_api_tokens", "") or "").strip()
+    name = str(config.get("authHeaderName", "Authorization") or "Authorization").strip() or "Authorization"
+    prefix = str(config.get("authHeaderPrefix", "Bearer ") or "Bearer ").strip()
+    if prefix and not prefix.endswith(" "):
+        prefix += " "
+    if api_key:
+        headers[name] = f"{prefix}{api_key}"
+    return base + api_path + path, headers
+
+
+def first_listed_model(config: dict, ssl_context: ssl.SSLContext) -> str:
+    """The first model the AI service lists, or "" when it lists none or fails: the
+    shell's choice when the Device Management gives no model."""
+    url, headers = _service(config, "/models")
+    try:
+        with _urlopen(urllib.request.Request(url, headers=headers), ssl_context, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        listed = (data.get("data") or data.get("models") or []) if isinstance(data, dict) else data
+        names = [(item.get("id") or item.get("model") or item.get("name"))
+                 if isinstance(item, dict) else item for item in listed]
+        return next((str(name) for name in names if name), "")
+    except Exception as exc:
+        _log(f"No list of models from {url}: {exc}")
+        return ""
+
+
 def call_llm(
     message: str,
     system_prompt: str,
@@ -196,16 +226,8 @@ def call_llm(
     Returns the generated text string, or an error message prefixed with
     "#PROMPT_ERROR:" so the Calc cell clearly shows what went wrong.
     """
-    endpoint = str(config.get("llm_base_urls", "http://127.0.0.1:5000")).rstrip("/")
-    api_key = str(config.get("llm_api_tokens", "") or "").strip()
-
-    auth_header_name = str(config.get("authHeaderName", "Authorization") or "Authorization").strip() or "Authorization"
-    auth_header_prefix = str(config.get("authHeaderPrefix", "Bearer ") or "Bearer ").strip()
-    if auth_header_prefix and not auth_header_prefix.endswith(" "):
-        auth_header_prefix += " "
-
-    base, api_path = _split_endpoint(endpoint)
-    url = base + api_path + "/chat/completions"
+    url, headers = _service(config, "/chat/completions")
+    headers["Content-Type"] = "application/json"
 
     messages = []
     if system_prompt:
@@ -221,13 +243,6 @@ def call_llm(
     }
     if model:
         body["model"] = model
-
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": _USER_AGENT,
-    }
-    if api_key:
-        headers[auth_header_name] = f"{auth_header_prefix}{api_key}"
 
     json_data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     _log(f"PROMPT call → {url}  model={model!r}  max_tokens={max_tokens}")
@@ -307,6 +322,7 @@ class PromptFunction(unohelper.Base):
         self._ctx = ctx
         self._config: dict | None = None
         self._config_names_dm_service = False
+        self._dm_sets_service = False
         self._ssl_ctx: ssl.SSLContext | None = None
 
     # Lazy initialisation helpers
@@ -318,6 +334,7 @@ class PromptFunction(unohelper.Base):
                 # l'instantané qui l'annonçait : on retient d'où elle vient.
                 files = _config_files(self._ctx)
                 self._config_names_dm_service = config_store.snapshot_address(files) is not None
+                self._dm_sets_service = not config_store.user_sets_service(files)
                 self._config = load_config(self._ctx, files)
             except Exception as exc:
                 _log(f"Config load failed: {exc}")
@@ -434,6 +451,9 @@ class PromptFunction(unohelper.Base):
         effective_model = str(model or "").strip() or str(config.get("llm_default_models", "") or "").strip()
 
         ssl_ctx = self._get_ssl_context()
+        if not effective_model and self._dm_sets_service:
+            effective_model = first_listed_model(config, ssl_ctx)
+            self._get_config()["llm_default_models"] = effective_model
 
         return call_llm(
             message=str(message or ""),
