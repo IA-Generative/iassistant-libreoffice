@@ -622,6 +622,20 @@ def test_a_read_starts_no_thread_and_sends_nothing(
     assert network.sent[sent_before:] == []
 
 
+def test_testing_the_model_without_one_names_none_and_asks_no_list(tmp_path, network):
+    """Le Device Management n'en donne pas : sa requête part sur le thread principal,
+    sans attendre la liste du service d'IA."""
+    network.on("POST", "/chat/completions", status=500)
+    _listing(network, ["modele-premier"])
+    job = _warm(tmp_path, network, {"llm_base_urls": DM_LLM},
+                llm_default_models="modele-local", **ENROLLED)
+    job.trigger("TestModel")
+    network.settle()
+    probes = network.requests("POST", "/chat/completions")
+    assert probes and not any("model" in sent.json() for sent in probes)
+    assert network.requests("GET", MODELS) == []
+
+
 def test_a_read_fetches_nothing_when_the_device_management_is_off(tmp_path, network):
     job = _job(tmp_path, background_refresh=True, enabled=False, api_type="chat")
     assert job.get_config("api_type", None) == "chat"
