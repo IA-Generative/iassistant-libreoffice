@@ -650,10 +650,12 @@ PROXY = {"llm_base_urls": "https://dm.example/llm/v1", **KEYCLOAK}
 
 def _behind_the_proxy_of_the_dm(tmp_path, network, *tokens, held=None):
     """Un poste connecté à Keycloak dont le DM émet le jeton du service d'IA : un de
-    `tokens` par réponse. La deuxième reste en vol jusqu'à `held.set()`."""
+    `tokens` par réponse, None pour une panne du DM. La deuxième reste en vol jusqu'à
+    `held.set()`."""
     for position, token in enumerate(tokens):
-        network.on("GET", "/config/config.json", {"config": {**PROXY, "llmToken": token}},
-                   hold=held if position == 1 else None)
+        answer = {"status": 503} if token is None else {
+            "body": {"config": {**PROXY, "llmToken": token}}}
+        network.on("GET", "/config/config.json", **answer, hold=held if position == 1 else None)
     network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
                                    "relayKeyExpiresAt": 4102444800})
     seed_user_config(str(tmp_path), {
@@ -690,6 +692,20 @@ def test_a_workstation_whose_pair_was_revoked_enrolls_again_once(tmp_path, netwo
     # poste enrôlé.
     assert [sent.header("Authorization") for sent in network.requests("GET", "/llm/v1/models")
             if not sent.on_main_thread] == ["Bearer jeton-de-la-paire-2"]
+
+
+def test_a_failed_enrollment_is_not_a_refused_access(tmp_path, network, monkeypatch):
+    """Sans jeton, le refus du service ne dit rien des droits de l'utilisateur."""
+    network.on("POST", "/enroll", status=503)
+    network.on("GET", "/llm/v1/models", status=401)
+    job = _behind_the_proxy_of_the_dm(tmp_path, network, "")
+    assert _states(monkeypatch, job) == [UNREACHABLE]
+
+
+def test_a_token_the_dm_could_not_renew_is_not_a_refused_access(tmp_path, network, monkeypatch):
+    network.on("GET", "/llm/v1/models", status=401)
+    job = _behind_the_proxy_of_the_dm(tmp_path, network, "jeton-un", None)
+    assert _states(monkeypatch, job) == [UNREACHABLE]
 
 
 def test_a_repair_waits_for_the_configuration_already_asked_for(tmp_path, network, monkeypatch):

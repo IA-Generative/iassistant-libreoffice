@@ -98,7 +98,10 @@ def _state_under_the_dm(station, service):
     if dm_answered and _lacks_token(station, service):
         station.enroll()
     state = _answer(station, service)
-    if not dm_answered and (state is State.NO_SERVICE or _lacks_token(station, service)):
+    if state is State.NO_SERVICE and not dm_answered:
+        return State.UNREACHABLE
+    # Seul le refus d'un jeton que le DM vient de donner parle des droits de l'utilisateur.
+    if state is State.REFUSED and station.mints_token() and not (dm_answered and service.token()):
         return State.UNREACHABLE
     return state
 

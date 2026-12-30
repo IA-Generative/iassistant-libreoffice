@@ -153,15 +153,21 @@ def test_what_repairs_itself_is_repaired_before_an_error_is_shown(poste, repaire
 
 def test_each_repair_is_tried_only_once():
     poste = _Poste(dm_token="", pair_accepted=False)
-    assert poste.check().state is State.REFUSED
+    assert poste.check().state is State.UNREACHABLE
     assert poste.calls.count("recharger") == poste.calls.count("enrôler") == 1
 
 
-def test_a_silent_device_management_that_gave_no_token_is_unreachable():
-    """Sans jeton, le refus du service ne dit rien des droits de l'utilisateur."""
-    poste = _Poste(dm_token="", reloaded=None)
+@pytest.mark.parametrize("dm_token", ["", "jeton-du-dm"], ids=["no-token", "old-token"])
+def test_a_refusal_the_silent_device_management_could_not_repair_is_unreachable(dm_token):
+    """Sans jeton neuf, le refus du service ne dit rien des droits de l'utilisateur."""
+    poste = _Poste(dm_token=dm_token, reloaded=None, statuses={})
     assert poste.check().state is State.UNREACHABLE
     assert "enrôler" not in poste.calls
+
+
+def test_a_service_open_to_all_needs_no_token_from_the_device_management():
+    poste = _Poste(dm_token="", pair_accepted=False, statuses={"": 200})
+    assert poste.check() == Connection(State.CONNECTED, MAIL)
 
 
 def test_a_session_ended_by_keycloak_shows_once_the_service_refuses_it():
