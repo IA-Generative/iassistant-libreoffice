@@ -134,9 +134,9 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None,
 
 def _under_a_dm(tmp_path, network, served, then=None, held=None, **settings):
     """Un poste enrôlé qui vient de recevoir `served` du Device Management ; la
-    réponse suivante, `then`, reste en vol jusqu'à `held.set()`."""
+    réponse suivante est `then`, en vol jusqu'à `held.set()` s'il est donné."""
     network.on("GET", "/config/config.json", {"config": served})
-    if held:
+    if then:
         network.on("GET", "/config/config.json", {"config": then}, hold=held)
     network.on("GET", "/health", {})
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
@@ -257,7 +257,7 @@ def _comes_back_with(answer):
 _signs_in = _comes_back_with("code=code-neuf")
 
 
-def _enrolled_with_a_session(tmp_path, network, confirms=True, **served):
+def _enrolled_with_a_session(tmp_path, network, confirms=True, then=None, **served):
     """Un poste enrôlé, connecté à Keycloak ; l'utilisateur confirme, ou non,
     l'ouverture du navigateur quand Paramètres la lui propose."""
     with socket.socket() as probe:
@@ -266,7 +266,7 @@ def _enrolled_with_a_session(tmp_path, network, confirms=True, **served):
     job = _under_a_dm(tmp_path, network, {
         "llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "bureautique",
         "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback, **served},
-        access_token=SESSION, refresh_token="renouvellement-1")
+        then=then, access_token=SESSION, refresh_token="renouvellement-1")
     toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
     toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
     return job
@@ -415,6 +415,14 @@ SIGNED_IN = {"access_token": FRESH["access_token"], "refresh_token": "renouvelle
 ENDED = {"access_token": make_jwt({"exp": 1}), "refresh_token": "renouvellement-1"}
 
 
+def _until(happened):
+    # Event.wait et non time.sleep, que _open_settings remplace.
+    deadline = time.monotonic() + 2
+    while not happened() and time.monotonic() < deadline:
+        threading.Event().wait(0.01)
+    assert happened()
+
+
 class _Status:
     """L'état de la connexion d'une fenêtre ouverte. `read()` joue la boucle
     d'événements de LibreOffice jusqu'à ce que la vérification ait conclu."""
@@ -507,6 +515,69 @@ def test_settings_stays_usable_while_the_connection_is_checked(tmp_path, network
     assert not network.requests("GET", "/models")[-1].on_main_thread
 
 
+def test_closing_settings_ends_the_check(tmp_path, network, monkeypatch):
+    """Le résultat d'une fenêtre fermée n'intéresse plus personne : rien n'est réparé
+    ni redemandé pour elle."""
+    held = HeldAnswer()
+    job = _poste(tmp_path, network, models={"status": 500, "hold": held})
+    windows, status = [], _Status(job)
+
+    def script(dialog):
+        windows.append(dialog)
+        _until(lambda: len(network.requests("GET", "/models")) == 2)
+
+    _open_settings(monkeypatch, job, script)
+    sent = len(network.sent)
+    held.set()
+    network.settle()
+    status.loop.drain()
+    assert status.now(windows[0]) == "Vérification…"
+    assert len(network.sent) == sent
+
+
+def test_a_session_the_service_no_longer_accepts_is_renewed(tmp_path, network, monkeypatch):
+    renewed = make_jwt({"email": "agent@ministere.example", "exp": 4102444801})
+    job = _poste(tmp_path, network, models={"status": 401},
+                 token={"body": {"access_token": renewed}})
+    network.on("GET", "ia-du-dm.example/v1/models", {"data": []})
+    assert _states(monkeypatch, job) == [CONNECTED]
+    assert network.requests("GET", "/models")[-1].header("Authorization") == "Bearer " + renewed
+    assert _session_kept(job) == (renewed, "renouvellement-1")
+
+
+def test_reloading_the_configuration_checks_the_connection_again(tmp_path, network, monkeypatch):
+    network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
+    job = _poste(tmp_path, network, served=KEYCLOAK)
+
+    def the_dm_gets_a_service(dialog):
+        network.on("GET", "/config/config.json", {"config": {"llm_base_urls": DM_LLM, **KEYCLOAK}})
+        _click(dialog, "btn_reload_config", "reload_config")
+
+    assert _states(monkeypatch, job, the_dm_gets_a_service) == [
+        "Aucun service IA n'est configuré pour ce poste.", CONNECTED]
+
+
+def test_the_check_waits_for_the_configuration_on_its_way(tmp_path, network, monkeypatch):
+    held = HeldAnswer()
+    network.on("GET", "/config/config.json", {
+        "config": {"llm_base_urls": DM_LLM, **KEYCLOAK}}, hold=held)
+    network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
+    network.on("GET", "/models", {"data": []})
+    seed_user_config(str(tmp_path), {
+        "enabled": True, "bootstrap_urls": ["https://dm.example"], "telemetryEnabled": False,
+        "enrolled": True, **SIGNED_IN})
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    status, seen = _Status(job), []
+
+    def script(dialog):
+        held.set()
+        seen.append(status.read(dialog))
+
+    _open_settings(monkeypatch, job, script)
+    assert seen == [CONNECTED]
+    assert len(network.requests("GET", "/config/config.json")) == 1
+
+
 def test_a_sign_in_that_fails_leaves_settings_connected(tmp_path, network, monkeypatch):
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
     job = _enrolled_with_a_session(tmp_path, network)
@@ -563,14 +634,26 @@ def test_a_version_without_device_management_checks_the_users_service(
     assert _presented(network, "ia.utilisateur") == {"Bearer cle-utilisateur"}
 
 
+def test_a_version_without_device_management_forgets_the_session_of_the_former_one(
+        tmp_path, network, monkeypatch):
+    """L'instantané d'un ancien DM reste sur le poste : son Keycloak ne compte plus."""
+    _poste(tmp_path, network, **ENDED)
+    before = len(network.requests("GET", "/config/config.json"))
+    seed_user_config(str(tmp_path), {"enabled": False, "telemetryEnabled": False})
+    assert _states(monkeypatch, make_job(config_dir=str(tmp_path))) == ["Connecté"]
+    assert len(network.requests("GET", "/config/config.json")) == before
+    assert network.requests("POST", TOKEN) == []
+
+
 PROXY = {"llm_base_urls": "https://dm.example/llm/v1", **KEYCLOAK}
 
 
-def _behind_the_proxy_of_the_dm(tmp_path, network, *configs):
-    """Un poste connecté à Keycloak dont le DM émet le jeton du service d'IA :
-    `configs`, ses réponses successives, portent `llmToken`."""
-    for token in configs:
-        network.on("GET", "/config/config.json", {"config": {**PROXY, "llmToken": token}})
+def _behind_the_proxy_of_the_dm(tmp_path, network, *tokens, held=None):
+    """Un poste connecté à Keycloak dont le DM émet le jeton du service d'IA : un de
+    `tokens` par réponse. La deuxième reste en vol jusqu'à `held.set()`."""
+    for position, token in enumerate(tokens):
+        network.on("GET", "/config/config.json", {"config": {**PROXY, "llmToken": token}},
+                   hold=held if position == 1 else None)
     network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
                                    "relayKeyExpiresAt": 4102444800})
     seed_user_config(str(tmp_path), {
@@ -603,3 +686,60 @@ def test_a_workstation_whose_pair_was_revoked_enrolls_again_once(tmp_path, netwo
     network.settle()
     assert len(network.requests("POST", "/enroll")) == 1
     assert job.get_config("relay_client_id", "") == "poste-2"
+    # Sans jeton, le refus serait certain : le service n'est demandé qu'une fois le
+    # poste enrôlé.
+    assert [sent.header("Authorization") for sent in network.requests("GET", "/llm/v1/models")
+            if not sent.on_main_thread] == ["Bearer jeton-de-la-paire-2"]
+
+
+def test_a_repair_waits_for_the_configuration_already_asked_for(tmp_path, network, monkeypatch):
+    held = HeldAnswer()
+    network.on("GET", "/llm/v1/models", {"data": []})
+    network.on("GET", "/llm/v1/models", status=401)
+    network.on("GET", "/llm/v1/models", {"data": []})
+    _behind_the_proxy_of_the_dm(
+        tmp_path, network, "jeton-un", "jeton-un", "jeton-deux", held=held)
+    job = make_job(config_dir=str(tmp_path), background_refresh=True)
+    status, seen = _Status(job), []
+
+    def script(dialog):
+        _until(lambda: len(network.requests("GET", "/llm/v1/models")) == 2)
+        threading.Event().wait(0.1)
+        held.set()
+        seen.append(status.read(dialog))
+
+    _open_settings(monkeypatch, job, script)
+    assert seen == [CONNECTED]
+    assert not held.timed_out
+    assert network.requests("GET", "/llm/v1/models")[-1].header("Authorization") == (
+        "Bearer jeton-deux")
+
+
+def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(
+        tmp_path, network, monkeypatch):
+    held = HeldAnswer()
+    network.on("POST", TOKEN, status=400, body={"error": "invalid_grant"})
+    network.on("POST", TOKEN, FRESH)
+    network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
+                                   "relayKeyExpiresAt": 4102444800}, hold=held)
+    job = _enrolled_with_a_session(tmp_path, network, then={**PROXY, "llmToken": "jeton-deux"},
+                                   **PROXY, llmToken="")
+    network.settle()
+    before = len(network.requests("GET", "/config/config.json"))
+    job.set_config("relay_client_key", "")
+    job.set_config("access_token", ENDED["access_token"])
+    status, seen = _Status(job), []
+
+    def script(dialog):
+        seen.append(status.read(dialog))
+        _click(dialog, *SIGN_IN)
+        threading.Event().wait(0.1)
+        held.set()
+        seen.append(status.read(dialog))
+
+    with patch("webbrowser.open", side_effect=_signs_in):
+        _open_settings(monkeypatch, job, script)
+    network.settle()
+    assert seen == ["Connexion expirée", CONNECTED]
+    assert len(network.requests("POST", "/enroll")) == 1
+    assert len(network.requests("GET", "/config/config.json")) == before + 1
