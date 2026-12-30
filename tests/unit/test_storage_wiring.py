@@ -1,11 +1,17 @@
 """MainJob lit et écrit dans <UserConfig>/mirai/ ; les jetons du DM restent en
-mémoire ; une clé retirée par le DM cesse de s'appliquer."""
+mémoire ; une clé retirée par le DM cesse de s'appliquer ; une version normale ne
+garde pas le service d'IA de l'utilisateur."""
 
 import json
+import logging
 import os
 from unittest.mock import MagicMock
 
+import pytest
+
 from src.mirai import credentials, local_config
+from src.mirai.shell import runtime
+from src.mirai.shell.settings_result import apply_settings_result
 from tests.stubs.helpers import http_response, refuse_settings_writes
 from tests.stubs.uno_stubs import install, make_job, read_user_config, seed_user_config
 
@@ -131,7 +137,7 @@ def test_default_model_falls_back_to_the_package_config(tmp_path, network):
     assert job.get_config("llm_default_models", "") == "llama3.2:latest"
 
 
-def test_user_model_choice_wins_over_dm_and_package(tmp_path, network):
+def test_where_the_user_sets_the_service_their_model_wins_over_dm_and_package(tmp_path, network):
     job = make_job(config_dir=str(tmp_path))
     job._local_cfg = local_config.LocalConfig(
         str(tmp_path), [_package(tmp_path, "llama3.2:latest")])
@@ -165,3 +171,162 @@ def test_snapshot_without_token_hydrates_with_empty_memory(tmp_path):
     credentials.forget_all()
     cache = _hydrate_new_instance(tmp_path, {"config": {"doc_url": "d"}})
     assert cache == {"config": {"doc_url": "d"}}
+
+
+NORMAL = {"enabled": True, "bootstrap_urls": ["https://dm.example"]}
+DEVELOPER = {**NORMAL, "developer": True}
+WITH_FIELDS = pytest.mark.parametrize(
+    "profile", [DEVELOPER, {"enabled": False}], ids=["developer", "without-dm"])
+SERVICE = {"llm_base_urls": "https://ia.exemple.fr/v1", "llm_api_tokens": "CLE-DU-POSTE",
+           "llm_default_models": "modele-du-poste"}
+OTHERS = {"plugin_uuid": "poste-1", "enrolled": True, "relay_client_id": "relais",
+          "relay_client_key": "cle-relais", "refresh_token": "session",
+          "proxy_url": "http://proxy.exemple.fr", "proxy_password": "mot-de-passe",
+          "assistant_window_rect": "1,2,3,4", "llm_tool_mode": "json"}
+
+
+@pytest.fixture
+def installed(tmp_path, package):
+    """`installed(profil, clé=valeur…)` : LibreOffice démarre avec l'extension construite
+    sur ce profil, qui enregistre ces réglages."""
+    def start(profile, **settings):
+        runtime.reset_for_tests()
+        credentials.forget_all()
+        package(**profile)
+        job = make_job(config_dir=str(tmp_path))
+        for key, value in settings.items():
+            job.set_config(key, value)
+        return job
+
+    return start
+
+
+def _kept(tmp_path):
+    """Ce que le poste garde du service d'IA : fichier de réglages, coffre et mémoire."""
+    kept = {key: value for key, value in read_user_config(str(tmp_path)).items() if key in SERVICE}
+    scope = local_config.LocalConfig(
+        str(tmp_path), local_config.package_config_candidates("")).transport_scope()
+    key = (credentials.recall("llm_api_tokens")
+           or credentials.get_secret("llm_api_tokens", scope))
+    return {**kept, "llm_api_tokens": key} if key else kept
+
+
+@pytest.mark.parametrize("profile, others", [
+    (NORMAL, OTHERS), ({**NORMAL, "enabled": "true"}, OTHERS),
+    (NORMAL, {**OTHERS, "developer": True})],
+    ids=["normal", "enabled-as-text", "developer-mark-in-the-settings"])
+def test_a_normal_version_erases_at_start_only_the_ai_service_of_the_user(
+        tmp_path, installed, profile, others):
+    """Seul l'OXT dit qu'une version est de développement, jamais les réglages."""
+    installed(DEVELOPER, **SERVICE, **others)
+
+    job = installed(profile)
+
+    assert _kept(tmp_path) == {}
+    assert {key: job.get_config(key, None) for key in others} == others
+
+
+class _RefusingStore(credentials.MemoryStore):
+    def set(self, name, value):
+        return False
+
+
+def test_a_key_the_vault_refused_is_erased_from_memory_too(tmp_path, installed):
+    credentials.use_store(_RefusingStore())
+    local_config.write_json_atomic(
+        os.path.join(local_config.data_dir(str(tmp_path)), local_config.SETTINGS_FILE), SERVICE)
+    installed(NORMAL)
+    assert _kept(tmp_path) == {}
+
+
+def test_what_an_older_version_brings_back_is_erased_at_the_next_start(tmp_path, installed):
+    """Après un retour arrière, config.json porte de nouveau les réglages du poste."""
+    installed(NORMAL)
+    (tmp_path / "config.json").write_text(
+        json.dumps({**SERVICE, "proxy_url": "http://proxy.exemple.fr"}), encoding="utf-8")
+
+    installed(NORMAL)
+
+    assert _kept(tmp_path) == {}
+    assert read_user_config(str(tmp_path))["proxy_url"] == "http://proxy.exemple.fr"
+
+
+def test_the_log_names_what_was_erased_without_its_value(tmp_path, installed, caplog):
+    installed(DEVELOPER, **SERVICE)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        installed(NORMAL)
+        said = [line for line in caplog.messages if "effacé" in line]
+        installed(NORMAL)
+    assert len(said) == 1 and all(key in said[0] for key in SERVICE)
+    assert not any(value in caplog.text for value in SERVICE.values())
+    assert [line for line in caplog.messages if "effacé" in line] == said
+
+
+def test_an_erasure_the_settings_file_refuses_is_done_and_logged_by_the_next_action(
+        tmp_path, installed, monkeypatch, caplog):
+    installed(DEVELOPER, **SERVICE)
+    refuse_settings_writes(monkeypatch, refusals=1)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        installed(NORMAL)
+        assert not [line for line in caplog.messages if "effacé" in line]
+        make_job(config_dir=str(tmp_path))
+    [said] = [line for line in caplog.messages if "effacé" in line]
+    assert all(key in said for key in SERVICE)
+    assert _kept(tmp_path) == {}
+
+
+class _KeepingStore(credentials.MemoryStore):
+    """Un coffre qui refuse d'effacer, sans le dire, tant que `refusing` est vrai."""
+    refusing = True
+
+    def delete(self, name):
+        if not self.refusing:
+            super().delete(name)
+
+
+def test_a_key_the_vault_keeps_is_said_so_and_erased_by_a_later_start(
+        tmp_path, installed, caplog):
+    vault = _KeepingStore()
+    credentials.use_store(vault)
+    installed(DEVELOPER, **SERVICE)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        installed(NORMAL)
+    [refused] = [line for line in caplog.messages if "llm_api_tokens" in line]
+    [erased] = [line for line in caplog.messages if "llm_base_urls" in line]
+    assert "coffre" in refused and refused != erased
+    assert SERVICE["llm_api_tokens"] not in caplog.text
+    vault.refusing = False
+    installed(NORMAL)
+    assert _kept(tmp_path) == {}
+
+
+@WITH_FIELDS
+def test_the_versions_with_fields_keep_the_ai_service_of_the_user(tmp_path, installed, profile):
+    installed(profile, **SERVICE)
+    installed(profile)
+    assert _kept(tmp_path) == SERVICE
+
+
+def _validated():
+    return {"endpoint": SERVICE["llm_base_urls"], "api_key": SERVICE["llm_api_tokens"],
+            "model": SERVICE["llm_default_models"]}
+
+
+def test_validating_the_settings_window_of_a_normal_version_saves_none_of_them(
+        tmp_path, installed):
+    job = installed(NORMAL)
+    apply_settings_result(job, _validated())
+    job.set_config("proxy_url", "http://proxy.exemple.fr")
+    assert _kept(tmp_path) == {}
+    assert read_user_config(str(tmp_path))["proxy_url"] == "http://proxy.exemple.fr"
+
+
+@WITH_FIELDS
+def test_validating_the_settings_window_of_the_versions_with_fields_saves_them(
+        tmp_path, installed, profile):
+    job = installed(profile)
+    apply_settings_result(job, _validated())
+    assert _kept(tmp_path) == SERVICE

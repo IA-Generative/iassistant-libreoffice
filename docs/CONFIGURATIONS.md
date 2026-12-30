@@ -350,7 +350,7 @@ Règles :
 
 | Symptôme | Première chose à regarder |
 |---|---|
-| 401 sur tous les appels IA | `mirai/settings.json` (drapeau `enrolled`) et coffre de l'OS : y a-t-il **`relay_client_id` ET `relay_client_key` ET un `llm_api_tokens` non vide** ? Si `enrolled: true` sans paire relais → état absorbant, ré-enrôlement obligatoire. |
+| 401 sur tous les appels IA | `mirai/settings.json` (drapeau `enrolled`) et coffre de l'OS : y a-t-il **`relay_client_id` ET `relay_client_key`** ? Le jeton du service d'IA que donne le DM n'y figure pas : il ne vit qu'en mémoire. Si `enrolled: true` sans paire relais → état absorbant, ré-enrôlement obligatoire. |
 | « Callback invalide (state inconnu) » | `lsof -nP -iTCP:28443`. Ce message **n'existe pas dans le code du plugin** : s'il s'affiche, il vient d'un autre processus. |
 | Une boîte modale coupe le login SSO | Campagne de mise à jour active : aligner la version ou désactiver la campagne. |
 | Le plugin semble ne rien faire | `mirai/mirai.log` : chercher le span de l'action (`SummarizeSelection`…) puis la réponse HTTP. Si les deux sont présents, l'action a bien tourné — c'est l'affichage qui est en cause. |

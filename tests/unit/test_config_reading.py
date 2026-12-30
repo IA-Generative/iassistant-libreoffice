@@ -12,7 +12,7 @@ import webbrowser
 
 import pytest
 
-from src.mirai import credentials, local_config
+from src.mirai import credentials
 from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.shell.model_list import ModelLists
 from tests.stubs.fake_network import HeldAnswer
@@ -35,19 +35,6 @@ def browser(monkeypatch):
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: opened.append(url) or True)
     return opened
-
-
-@pytest.fixture
-def package(tmp_path, monkeypatch):
-    """Écrit les réglages embarqués dans l'OXT, à poser avant la première instance."""
-    path = tmp_path / "oxt" / local_config.PACKAGE_CONFIG_FILE
-
-    def write(**values):
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(values), encoding="utf-8")
-
-    monkeypatch.setattr(local_config, "package_config_candidates", lambda module_dir: [str(path)])
-    return write
 
 
 def _job(tmp_path, background_refresh=False, **settings):
@@ -125,6 +112,7 @@ def test_without_a_cache_the_snapshot_beats_the_users_value(tmp_path, network):
     assert _new_instance(tmp_path).get_config("api_type", None) == "completions"
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_the_address_the_user_saved_gives_way_to_the_one_the_device_management_serves(
         tmp_path, network):
     """Paramètres a enregistré l'adresse que servait le Device Management ; il en
@@ -182,6 +170,7 @@ def test_the_settings_the_device_management_never_drives_never_come_from_it(
 
 
 @pytest.mark.parametrize("served, read", [("ia.exa", "ia.exa"), ("ia.ex", LOCAL_LLM)])
+@pytest.mark.usefixtures("developer_version")
 def test_an_llm_address_from_the_device_management_counts_from_six_characters(
         tmp_path, network, served, read):
     job = _warm(tmp_path, network, {"llm_base_urls": served}, llm_base_urls=LOCAL_LLM)
@@ -223,8 +212,8 @@ def _refreshed(job, network):
 
 
 def _workstation(tmp_path, network, local=None, served=None):
-    """Un poste dont le modèle choisi est `local`, celui du Device Management
-    `served`."""
+    """Un poste en version développeur dont le modèle choisi est `local`, celui du
+    Device Management `served`."""
     settings = {"llm_base_urls": LOCAL_LLM}
     if local:
         settings["llm_default_models"] = local
@@ -248,6 +237,7 @@ def _choosing(tmp_path, network, models, local=None, served=None):
     (["modele-premier", "modele-second"], "modele-local", "modele-dm", "modele-premier"),
     ([], None, None, "modele-par-defaut"),
 ])
+@pytest.mark.usefixtures("developer_version")
 def test_the_model_chosen_follows_the_list_of_the_ai_service(
         tmp_path, network, models, local, served, chosen):
     """Le modèle local s'il est proposé ou si la liste est vide ; sinon celui du
@@ -267,6 +257,7 @@ def test_the_model_chosen_follows_the_list_of_the_ai_service(
       "Model selection (fallback first): modele-premier"]),
     ([], None, None, ["Model selection (fallback): modele-par-defaut"]),
 ])
+@pytest.mark.usefixtures("developer_version")
 def test_the_log_says_which_model_was_chosen_and_why(
         tmp_path, network, caplog, models, local, served, said):
     job = _choosing(tmp_path, network, models, local, served)
@@ -277,18 +268,53 @@ def test_the_log_says_which_model_was_chosen_and_why(
 
 
 @pytest.mark.parametrize("models, local, served, chosen", [
-    ([], None, "m-dm", "modele-par-defaut"),
-    (["modele-premier", "m-dm5"], "modele-local", "m-dm5", "modele-premier"),
-    (["modele-premier", "m-dm-6"], "modele-local", "m-dm-6", "m-dm-6"),
+    ([], None, "m-dm", "m-dm"),
+    (["modele-premier", "m-dm"], "modele-local", "m-dm", "m-dm"),
 ])
-def test_a_short_model_name_from_the_device_management_is_dropped(
+@pytest.mark.usefixtures("developer_version")
+def test_a_short_model_name_from_the_device_management_counts(
         tmp_path, network, models, local, served, chosen):
-    """Sous six caractères, il est ignoré, qu'il vienne de la réponse ou de
-    l'instantané, même proposé par le service."""
     job = _choosing(tmp_path, network, models, local, served)
     assert job.get_config("llm_default_models", "modele-par-defaut") == chosen
 
 
+def _requested_model(job):
+    """Le modèle que porte la demande de l'assistant."""
+    request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
+    return json.loads(request.data).get("model")
+
+
+@pytest.mark.parametrize("models", [["modele-premier", "modele-local"], [], 500],
+                         ids=["autre-liste", "liste-vide", "liste-en-echec"])
+@pytest.mark.parametrize("served", ["modele-dm", "m-dm"], ids=["long", "court"])
+def test_a_normal_version_asks_for_the_model_of_the_device_management(
+        tmp_path, network, models, served):
+    """Quels que soient le modèle enregistré sur le poste, la liste du service d'IA et
+    la longueur du nom ; de la réponse du Device Management comme de son instantané."""
+    _listing(network, models)
+    job = _refreshed(_warm(tmp_path, network, {"llm_base_urls": DM_LLM,
+                                               "llm_default_models": served},
+                           llm_default_models="modele-local"), network)
+    assert _requested_model(job) == served
+    assert _requested_model(_new_instance(tmp_path)) == served
+
+
+def test_without_a_model_of_the_device_management_a_normal_version_asks_for_the_first_listed(
+        tmp_path, network):
+    _listing(network, ["modele-premier", "modele-local"])
+    job = _refreshed(_warm(tmp_path, network, {"llm_base_urls": DM_LLM},
+                           llm_default_models="modele-local"), network)
+    assert _requested_model(job) == "modele-premier"
+
+
+def test_without_a_model_of_the_device_management_nor_a_list_the_request_names_none(
+        tmp_path, network):
+    """Le proxy du Device Management y met le sien."""
+    job = _warm(tmp_path, network, {"llm_base_urls": DM_LLM}, llm_default_models="modele-local")
+    assert _requested_model(job) is None
+
+
+@pytest.mark.usefixtures("developer_version")
 def test_a_model_replaced_by_the_first_of_the_list_is_not_saved(tmp_path, network):
     job = _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
     assert job.get_config("llm_default_models", "") == "modele-premier"
@@ -300,6 +326,7 @@ def test_a_model_replaced_by_the_first_of_the_list_is_not_saved(tmp_path, networ
     (None, "modele-dm", "modele-dm"),
     (None, None, "modele-par-defaut"),
 ])
+@pytest.mark.usefixtures("developer_version")
 def test_before_any_list_the_model_is_chosen_as_with_an_empty_list(
         tmp_path, network, local, served, chosen):
     job = _workstation(tmp_path, network, local, served)
@@ -317,6 +344,7 @@ LIST_STATES = {
 
 
 @pytest.mark.parametrize("state", LIST_STATES)
+@pytest.mark.usefixtures("developer_version")
 def test_reading_the_model_asks_the_ai_service_nothing(tmp_path, network, fast_clock, state):
     """Quel que soit l'état de la liste, la lecture ne l'attend pas."""
     _listing(network, 500 if state == "en-echec" else ["modele-premier"])
@@ -333,6 +361,7 @@ LISTS = pytest.mark.parametrize("models", [["modele-local"], [], 500],
 
 
 @LISTS
+@pytest.mark.usefixtures("developer_version")
 def test_the_list_is_asked_again_five_minutes_after_the_last_attempt(
         tmp_path, network, fast_clock, models):
     """Pleine, vide ou en échec : un service lent ou injoignable n'est pas
@@ -352,6 +381,7 @@ def test_the_list_is_asked_again_five_minutes_after_the_last_attempt(
     assert [sent.timeout for sent in network.requests("GET", MODELS)] == [10, 10, 10]
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_another_token_does_not_ask_the_list_again(tmp_path, network, fast_clock):
     """Le Device Management délivre un jeton neuf à chaque /config : la liste
     est celle de l'adresse du service d'IA."""
@@ -371,6 +401,7 @@ def test_another_token_does_not_ask_the_list_again(tmp_path, network, fast_clock
 
 
 @LISTS
+@pytest.mark.usefixtures("developer_version")
 def test_another_address_asks_its_own_list(tmp_path, network, models):
     job = _choosing(tmp_path, network, models, local="modele-local")
     job.set_config("llm_base_urls", OTHER_LLM)
@@ -379,6 +410,7 @@ def test_another_address_asks_its_own_list(tmp_path, network, models):
         LOCAL_LLM + "/models", OTHER_LLM + "/models"]
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_each_address_keeps_its_own_list(tmp_path, network):
     job = _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
     job.set_config("llm_base_urls", OTHER_LLM)
@@ -387,6 +419,7 @@ def test_each_address_keeps_its_own_list(tmp_path, network):
     assert job.get_config("llm_default_models", "") == "modele-premier"
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_the_next_action_reads_the_list_without_asking_it_again(tmp_path, network):
     _choosing(tmp_path, network, ["modele-premier"], local="modele-local")
     assert _new_instance(tmp_path).get_config("llm_default_models", "") == "modele-premier"
@@ -398,6 +431,7 @@ def test_the_next_action_reads_the_list_without_asking_it_again(tmp_path, networ
     {"error": urllib.error.URLError("hors ligne")},
     {"error": TimeoutError("timed out")},
 ], ids=["http-500", "hors-ligne", "delai-depasse"])
+@pytest.mark.usefixtures("developer_version")
 def test_a_failed_attempt_keeps_the_last_list(tmp_path, network, fast_clock, failure):
     _listing(network, ["modele-premier"])
     network.on("GET", MODELS, **failure)
@@ -408,6 +442,7 @@ def test_a_failed_attempt_keeps_the_last_list(tmp_path, network, fast_clock, fai
     assert job.get_config("llm_default_models", "") == "modele-premier"
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_an_empty_answer_replaces_the_last_list(tmp_path, network, fast_clock):
     _listing(network, ["modele-premier"])
     _listing(network, [])
@@ -587,6 +622,20 @@ def test_a_read_starts_no_thread_and_sends_nothing(
     assert network.sent[sent_before:] == []
 
 
+def test_testing_the_model_without_one_names_none_and_asks_no_list(tmp_path, network):
+    """Le Device Management n'en donne pas : sa requête part sur le thread principal,
+    sans attendre la liste du service d'IA."""
+    network.on("POST", "/chat/completions", status=500)
+    _listing(network, ["modele-premier"])
+    job = _warm(tmp_path, network, {"llm_base_urls": DM_LLM},
+                llm_default_models="modele-local", **ENROLLED)
+    job.trigger("TestModel")
+    network.settle()
+    probes = network.requests("POST", "/chat/completions")
+    assert probes and not any("model" in sent.json() for sent in probes)
+    assert network.requests("GET", MODELS) == []
+
+
 def test_a_read_fetches_nothing_when_the_device_management_is_off(tmp_path, network):
     job = _job(tmp_path, background_refresh=True, enabled=False, api_type="chat")
     assert job.get_config("api_type", None) == "chat"
@@ -711,6 +760,7 @@ def test_without_a_snapshot_an_action_starts_on_the_local_settings(tmp_path, net
     assert (during, on_its_way.timed_out) == ("chat", False)
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_testing_the_model_waits_for_the_configuration_on_its_way(tmp_path, network):
     """Sa requête part sur le thread principal : elle va au service d'IA que la
     configuration annonce, pas à celui du poste."""
@@ -923,6 +973,7 @@ WAITING_FOR_THE_DM_TOKEN = {
 
 
 @pytest.mark.parametrize("dm_token", WAITING_FOR_THE_DM_TOKEN)
+@pytest.mark.usefixtures("developer_version")
 def test_after_a_restart_a_service_waiting_for_the_dm_token_gets_no_key_of_the_user(
         tmp_path, network, dm_token):
     """Relancé sans le jeton du Device Management, le poste n'envoie pas au
@@ -938,6 +989,7 @@ def test_after_a_restart_a_service_waiting_for_the_dm_token_gets_no_key_of_the_u
     assert request.get_header("Authorization") is None
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_without_an_ai_service_from_the_dm_the_key_goes_to_the_service_of_the_user(
         tmp_path, network):
     """Le DM nomme un jeton vide sans annoncer de service d'IA : la demande va au
@@ -952,6 +1004,7 @@ def test_without_an_ai_service_from_the_dm_the_key_goes_to_the_service_of_the_us
     assert request.get_header("Authorization") == "Bearer cle-du-poste"
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_the_service_the_dm_has_just_announced_without_a_token_gets_no_key_of_the_user(
         tmp_path, network):
     """En mode direct, le DM annonce son service d'IA sans jeton : la clé
@@ -965,6 +1018,7 @@ def test_the_service_the_dm_has_just_announced_without_a_token_gets_no_key_of_th
     assert request.get_header("Authorization") is None
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_in_direct_mode_the_key_of_the_user_stays_when_the_dm_does_not_answer(
         tmp_path, network):
     """Le DM annonce son service d'IA sans clé pour lui : quand il ne répond plus,
@@ -984,6 +1038,7 @@ def test_in_direct_mode_the_key_of_the_user_stays_when_the_dm_does_not_answer(
     assert request.get_header("Authorization") is None
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_the_service_another_action_has_just_received_gets_no_key_of_the_user(
         tmp_path, network):
     """L'action ouverte tient une réponse sans service d'IA ; celui que le DM annonce
@@ -998,6 +1053,7 @@ def test_the_service_another_action_has_just_received_gets_no_key_of_the_user(
     assert request.get_header("Authorization") is None
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_the_configuration_that_lands_decides_the_key_of_the_user(tmp_path, network):
     """Le DM n'annonce plus de service d'IA : la configuration qui arrive laisse
     partir la clé du poste vers le sien, quel que soit l'instantané relu."""
@@ -1014,6 +1070,7 @@ def test_the_configuration_that_lands_decides_the_key_of_the_user(tmp_path, netw
     assert request.get_header("Authorization") == "Bearer cle-du-poste"
 
 
+@pytest.mark.usefixtures("developer_version")
 def test_a_request_keeps_the_rule_of_the_snapshot_it_was_given(tmp_path, network):
     """Une autre action réécrit l'instantané entre-temps : la demande en cours
     garde la clé du poste pour elle, comme l'exige le service dont elle tient

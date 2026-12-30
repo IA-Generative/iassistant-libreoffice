@@ -459,12 +459,16 @@ def _package(tmp_path, monkeypatch, **values):
     return [str(path)]
 
 
-def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch):
-    """La valeur du DM, puis le réglage de l'utilisateur, même vide ; le modèle
-    choisi par l'utilisateur d'abord ; le proxy du poste, jamais celui du DM."""
+@pytest.mark.parametrize("developer, model", [(False, "modele-du-dm"), (True, "modele-choisi")],
+                         ids=["normal", "developer"])
+def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch, developer, model):
+    """La valeur du DM, puis le réglage de l'utilisateur, même vide ; en version
+    développeur, le modèle choisi par l'utilisateur d'abord ; le proxy du poste,
+    jamais celui du DM."""
     from src.mirai import local_config
-    package = _package(tmp_path, monkeypatch, llm_base_urls="https://ia.oxt/v1",
-                       authHeaderName="X-Oxt", api_type="du-paquet")
+    package = _package(tmp_path, monkeypatch, enabled=True, developer=developer,
+                       llm_base_urls="https://ia.oxt/v1", authHeaderName="X-Oxt",
+                       api_type="du-paquet")
     cfg = local_config.LocalConfig(str(tmp_path), package)
     cfg.update({"llm_base_urls": "https://ia.utilisateur/v1", "llm_default_models": "modele-choisi",
                 "authHeaderPrefix": "", "authHeaderName": "", "systemPrompt": "du poste",
@@ -476,7 +480,7 @@ def test_load_config_follows_the_order_of_the_shell(tmp_path, monkeypatch):
     config = load_config(_make_ctx(str(tmp_path)))
     assert (config["llm_base_urls"], config["llm_default_models"], config["authHeaderPrefix"],
             config["authHeaderName"], config["systemPrompt"], config["proxy_url"]) == (
-        "https://dm/llm/v1", "modele-choisi", "Token", "", "du poste", "http://proxy.poste:3128")
+        "https://dm/llm/v1", model, "Token", "", "du poste", "http://proxy.poste:3128")
     assert config == {key: cfg.get(key) for key in config}
     assert config["api_type"] == "du-paquet"
 
@@ -503,6 +507,25 @@ def test_load_config_takes_no_setting_of_the_workstation_nor_secret_from_the_sna
     config = load_config(_make_ctx(str(tmp_path)))
     assert not {"proxy_allow_insecure_ssl", "ca_bundle_path", "llmToken", "config_path"} & set(config)
     assert build_ssl_context(config).verify_mode == ssl.CERT_REQUIRED
+
+
+@pytest.mark.parametrize("served, requested", [
+    ({"llm_default_models": "modele-du-dm"}, "modele-du-dm"), ({}, None)],
+    ids=["model-of-the-dm", "no-model-of-the-dm"])
+def test_prompt_never_asks_for_the_model_the_user_saved(
+        tmp_path, package, network, served, requested):
+    """Sans modèle du Device Management, la demande n'en nomme aucun : son proxy y met
+    le sien."""
+    from src.mirai import credentials, local_config
+    network.on("POST", "/chat/completions", {"choices": [{"message": {"content": "ok"}}]})
+    package(enabled=True, bootstrap_urls=["https://dm.example"])
+    cfg = local_config.LocalConfig(str(tmp_path), local_config.package_config_candidates(""))
+    cfg.set("llm_default_models", "modele-du-poste")
+    cfg.save_dm_snapshot({"config": {"llm_base_urls": "https://ia.example/v1", **served}})
+    credentials.remember(credentials.DM_LLM_TOKEN, "jeton-du-dm")
+    assert PromptFunction(_make_ctx(str(tmp_path))).prompt("bonjour") == "ok"
+    [sent] = network.requests("POST", "/chat/completions")
+    assert sent.json().get("model") == requested
 
 
 def test_prompt_uses_the_remembered_dm_token(tmp_path):

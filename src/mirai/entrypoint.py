@@ -154,7 +154,7 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, sso_session, token_refresh, update_directive
+from .shell import config_fetch, dm_bases, sso_session, token_refresh, update_directive, user_service
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
@@ -777,6 +777,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 for action in self._local_config().migrate_legacy(local_config.legacy_home_dir()):
                     log_to_file(f"[stockage] {action}")
                 self._move_secrets_out_of_settings()
+                user_service.forget(self._local_config(), log_to_file)
                 self._local_config().record_install(
                     self._get_extension_version(), self._package_root_dir() or "",
                     self._apply_install_changes)
@@ -2162,12 +2163,15 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             dm_answer=lambda: self.config_cache,
             snapshot_address=lambda: config_store.snapshot_address(self._local_config()),
             local=self._get_config_from_file,
+            user_sets_service=lambda: config_store.user_sets_service(self._local_config()),
             user_settings=lambda: self._local_config().settings(),
             known_models=lambda endpoint: self.runtime.model_lists.known(endpoint),
             expired=self._token_expired_at,
         )
 
     def set_config(self, key, value):
+        if user_service.refuses(key, self._local_config()):
+            return
         if key in credentials.STORED_KEYS:
             if not self._store_secret(key, value, self._credential_scope()):
                 log_to_file(f"[secrets] {key} refusé par le coffre : gardé en mémoire "

@@ -270,13 +270,13 @@ Analyse une plage de cellules et produit un résumé des tendances, anomalies et
 
 ### 5.1 🟢 Via le menu MIrAI → Paramètres
 
-Accessible depuis le menu **🤖 MIrAI 🤖 → ⚙️ Paramètres**. Vous pouvez y configurer :
+Accessible depuis le menu **🤖 MIrAI 🤖 → ⚙️ Paramètres**. Dans une version sans Device Management ou développeur, vous pouvez y configurer :
 
 - **URL du backend** — L'adresse du serveur IA
 - **Modèle par défaut** — Le modèle de langage à utiliser
 - **Token API** — Votre clé d'authentification
 
-Dans la plupart des cas, ces paramètres sont préconfigurés par votre administrateur via le Device Management.
+Avec une version gérée par votre administration, ces trois réglages viennent de l'administrateur via le Device Management, et ce que vous saisissez dans cette fenêtre n'est pas conservé.
 
 ### 5.2 🔵 Fichiers de configuration et profils
 
