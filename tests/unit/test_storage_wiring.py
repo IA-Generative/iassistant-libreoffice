@@ -278,22 +278,29 @@ def test_an_erasure_the_settings_file_refuses_is_done_and_logged_by_the_next_act
 
 
 class _KeepingStore(credentials.MemoryStore):
-    """Un coffre qui refuse d'effacer, sans le dire."""
+    """Un coffre qui refuse d'effacer, sans le dire, tant que `refusing` est vrai."""
+    refusing = True
 
     def delete(self, name):
-        return None
+        if not self.refusing:
+            super().delete(name)
 
 
-def test_the_log_says_when_the_vault_keeps_the_key(tmp_path, installed, caplog):
-    credentials.use_store(_KeepingStore())
+def test_a_key_the_vault_keeps_is_said_so_and_erased_by_a_later_start(
+        tmp_path, installed, caplog):
+    vault = _KeepingStore()
+    credentials.use_store(vault)
     installed(DEVELOPER, **SERVICE)
     caplog.clear()
     with caplog.at_level(logging.INFO):
         installed(NORMAL)
-    [erased] = [line for line in caplog.messages if "effacé (" in line]
-    assert "llm_base_urls" in erased and "llm_api_tokens" not in erased
-    assert [line for line in caplog.messages if "llm_api_tokens" in line and "coffre" in line]
+    [refused] = [line for line in caplog.messages if "llm_api_tokens" in line]
+    [erased] = [line for line in caplog.messages if "llm_base_urls" in line]
+    assert "coffre" in refused and refused != erased
     assert SERVICE["llm_api_tokens"] not in caplog.text
+    vault.refusing = False
+    installed(NORMAL)
+    assert _kept(tmp_path) == {}
 
 
 @WITH_FIELDS

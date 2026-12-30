@@ -35,7 +35,7 @@ def forget(files, log):
     credentials.delete_secret(_KEY)
     credentials.forget(_KEY)
     if _holds_key(files):
-        saved.remove(_KEY)
+        saved = [key for key in saved if key != _KEY]
         log(f"[secrets] {_KEY} : le coffre ne l'a pas effacé, nouvel essai au prochain démarrage")
     if saved:
         log(f"[stockage] service d'IA de l'utilisateur effacé ({', '.join(saved)}) : "
