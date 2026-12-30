@@ -35,6 +35,8 @@ class _Poste:
     def _session(self, refused):
         if self.session and self.session != refused:
             return self.session
+        if not self.renewable:
+            return None
         self.calls.append("renouveler")
         self.session = self.renewed
         return self.session or None
@@ -183,11 +185,9 @@ def test_a_session_ended_by_keycloak_shows_once_the_service_refuses_it():
     assert poste.check() == Connection(State.EXPIRED)
 
 
-def test_a_refused_session_that_cannot_be_renewed_is_a_refused_access():
-    """Se reconnecter donnerait le même refus."""
+def test_a_refused_session_that_cannot_be_renewed_has_expired():
     poste = _keycloak_mode(statuses={}, renewable=False)
-    assert poste.check().state is State.REFUSED
-    assert "renouveler" not in poste.calls
+    assert poste.check() == Connection(State.EXPIRED)
 
 
 def test_keycloak_learnt_from_the_reloaded_configuration_asks_for_a_session():

@@ -413,6 +413,8 @@ UNREACHABLE = "Service IA injoignable. Réessayez plus tard."
 REFUSED = "Accès refusé par le service IA. Contactez votre support."
 SIGNED_IN = {"access_token": FRESH["access_token"], "refresh_token": "renouvellement-1"}
 ENDED = {"access_token": make_jwt({"exp": 1}), "refresh_token": "renouvellement-1"}
+EXPIRED = "Connexion expirée"
+REFUSED_BY_KEYCLOAK = {"status": 400, "body": {"error": "invalid_grant"}}
 
 
 def _until(happened):
@@ -478,10 +480,8 @@ def _poste(tmp_path, network, models=None, token=None, served=None, **settings):
     ({"models": {"status": 500}}, UNREACHABLE),
     ({"models": {"error": OSError("réseau coupé")}}, UNREACHABLE),
     ({"models": {"status": 403}, "token": {"body": FRESH}}, REFUSED),
-    ({"token": {"status": 400, "body": {"error": "invalid_grant"}}, **ENDED},
-     "Connexion expirée"),
-    ({"token": {"status": 400, "body": {"error": "invalid_grant"}}, **ENDED,
-      "enrolled": False}, "Poste non connecté"),
+    ({"token": REFUSED_BY_KEYCLOAK, **ENDED}, EXPIRED),
+    ({"token": REFUSED_BY_KEYCLOAK, **ENDED, "enrolled": False}, "Poste non connecté"),
     ({"token": {"status": 503}, **ENDED},
      "Service de connexion injoignable. Réessayez plus tard."),
     ({"token": {"body": FRESH}, **ENDED}, CONNECTED),
@@ -545,6 +545,15 @@ def test_a_session_the_service_no_longer_accepts_is_renewed(tmp_path, network, m
     assert _session_kept(job) == (renewed, "renouvellement-1")
 
 
+def test_a_session_ended_by_keycloak_asks_to_sign_in_at_every_opening(
+        tmp_path, network, monkeypatch):
+    """Le jeton d'accès paraît encore valable par sa date : seul le service d'IA dit
+    qu'il ne l'est plus, et se reconnecter est le remède."""
+    job = _poste(tmp_path, network, models={"status": 401}, token=REFUSED_BY_KEYCLOAK)
+    assert _states(monkeypatch, job) == [EXPIRED]
+    assert _states(monkeypatch, job) == [EXPIRED]
+
+
 def test_reloading_the_configuration_checks_the_connection_again(tmp_path, network, monkeypatch):
     network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
     job = _poste(tmp_path, network, served=KEYCLOAK)
@@ -587,13 +596,13 @@ def test_a_sign_in_that_fails_leaves_settings_connected(tmp_path, network, monke
 
 
 def test_a_sign_in_reconnects_settings(tmp_path, network, monkeypatch):
-    network.on("POST", TOKEN, status=400, body={"error": "invalid_grant"})
+    network.on("POST", TOKEN, **REFUSED_BY_KEYCLOAK)
     network.on("POST", TOKEN, FRESH)
     job = _enrolled_with_a_session(tmp_path, network)
     job.set_config("access_token", ENDED["access_token"])
     with patch("webbrowser.open", side_effect=_signs_in):
         assert _states(monkeypatch, job, lambda dialog: _click(dialog, *SIGN_IN)) == [
-            "Connexion expirée", CONNECTED]
+            EXPIRED, CONNECTED]
 
 
 def _types(address, key=""):
@@ -616,10 +625,10 @@ def test_a_developer_version_checks_the_address_and_key_typed(tmp_path, network,
     """Son propre service ne demande pas de session Keycloak."""
     network.on("GET", "ia.utilisateur", status=401)
     job = _poste(tmp_path, network, **ENDED,
-                 token={"status": 400, "body": {"error": "invalid_grant"}})
+                 token=REFUSED_BY_KEYCLOAK)
     assert _states(monkeypatch, job, _types("https://ia.utilisateur/v1", "cle-saisie"),
                    _types(DM_LLM, "cle-saisie")) == [
-        "Connexion expirée", REFUSED, "Connexion expirée"]
+        EXPIRED, REFUSED, EXPIRED]
     assert "Bearer cle-saisie" in _presented(network, "ia.utilisateur")
 
 
@@ -734,7 +743,7 @@ def test_a_repair_waits_for_the_configuration_already_asked_for(tmp_path, networ
 def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(
         tmp_path, network, monkeypatch):
     held = HeldAnswer()
-    network.on("POST", TOKEN, status=400, body={"error": "invalid_grant"})
+    network.on("POST", TOKEN, **REFUSED_BY_KEYCLOAK)
     network.on("POST", TOKEN, FRESH)
     network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
                                    "relayKeyExpiresAt": 4102444800}, hold=held)
@@ -756,6 +765,6 @@ def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(
     with patch("webbrowser.open", side_effect=_signs_in):
         _open_settings(monkeypatch, job, script)
     network.settle()
-    assert seen == ["Connexion expirée", CONNECTED]
+    assert seen == [EXPIRED, CONNECTED]
     assert len(network.requests("POST", "/enroll")) == 1
     assert len(network.requests("GET", "/config/config.json")) == before + 1
