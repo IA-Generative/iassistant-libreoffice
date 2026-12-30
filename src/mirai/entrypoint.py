@@ -154,11 +154,20 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, sso_session, token_refresh, update_directive, user_service
+from .shell import (
+    config_fetch,
+    connection_state,
+    dm_bases,
+    sso_session,
+    token_refresh,
+    update_directive,
+    user_service,
+)
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
 from .shell.settings_result import apply_settings_result
+from .shell.status_line import StatusLine
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
 
@@ -3255,13 +3264,16 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Post-SSO enroll scheduling failed: {str(exc)}")
         return access_token
 
-    def _ensure_access_token(self, config_data, interactive=True):
+    def _ensure_access_token(self, config_data, interactive=True, refused=""):
+        """Jeton d'accès de la session, renouvelée au besoin, ou None. `refused` est
+        un jeton que le service d'IA n'accepte plus : la session est renouvelée même
+        s'il n'a pas expiré."""
         def read(key):
             return self._get_config_from_file(key, "")
 
         def current():
             token = str(read("access_token")).strip()
-            return "" if self._token_is_expired(token) else token
+            return "" if token == refused or self._token_is_expired(token) else token
 
         def renewable():
             return str(read("refresh_token")).strip()
@@ -4210,28 +4222,14 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             last_detail = detail
         return False, last_detail
 
-    def _api_status(self, endpoint, api_key):
-        anon_ok, _ = self._endpoint_connectivity_status(endpoint)
-
-        auth_headers = self._build_auth_headers(api_key)
-
-        auth_ok = False
-        if api_key:
-            endpoint_base, api_path = self._split_endpoint_api_path(endpoint)
-            models_path = (api_path + "/models") if api_path else "/models"
-            _, detail = self._api_probe(endpoint_base, auth_headers, models_path)
-            status = detail.get("status")
-            if status in (401, 403):
-                auth_ok = False
-                log_to_file(f"API auth probe rejected: status={status} url={detail.get('url')}")
-            elif status is not None:
-                # Accept non-auth errors (e.g. 404) as "auth reachable":
-                # some providers do not expose /models despite valid credentials.
-                auth_ok = True
-            else:
-                auth_ok = False
-
-        return anon_ok, auth_ok
+    def _models_status(self, endpoint, api_key):
+        """Statut HTTP que rend le service d'IA à la demande de ses modèles avec ce
+        jeton, ou None sans réponse."""
+        base, api_path = self._split_endpoint_api_path(endpoint)
+        _, detail = self._api_probe(base, self._build_auth_headers(api_key), f"{api_path}/models")
+        log_to_file(f"Models request: status={detail['status']} url={detail['url']} "
+                    f"error={detail['error']}")
+        return detail["status"]
 
     def make_chat_request(self, messages, max_tokens=2000):
         """Construit une requête de chat en flux à partir d'un messages[] complet.
@@ -4973,22 +4971,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             WIDTH - HORI_MARGIN * 2, 2, {})
         current_y += VERT_SEP
 
-        access_token = str(self._get_config_from_file("access_token", "")).strip()
-        email = self._token_email(access_token, allow_network=False) if access_token else None
-        anon_ok, auth_ok = self._api_status(endpoint_value, self._effective_api_token(request_token))
-
-        def _status_style(anon_ok, auth_ok, email_value):
-            if auth_ok:
-                return (_t("settings.status_connected"), _UI["status_ok"])
-            if anon_ok and not auth_ok:
-                return (_t("settings.status_anonymous"), _UI["status_warn"])
-            if not anon_ok and not auth_ok and email_value is None:
-                return (_t("settings.status_untested"), _UI["status_neutral"])
-            return (_t("settings.status_unreachable"), _UI["status_fail"])
-
-        status_label, status_color = _status_style(anon_ok, auth_ok, email)
-        status_text = f"{status_label}" + (f" ({email})" if email else "")
-
         # Status section header
         add("section_status", "FixedText", HORI_MARGIN, current_y,
             WIDTH - HORI_MARGIN * 2, LABEL_HEIGHT, {
@@ -5000,11 +4982,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         current_y += LABEL_HEIGHT + VERT_SEP
 
         add("label_status_dot", "FixedText", HORI_MARGIN + 4, current_y,
-            16, LABEL_HEIGHT, {"Label": "●", "NoLabel": True, "TextColor": status_color,
+            16, LABEL_HEIGHT, {"Label": "●", "NoLabel": True, "TextColor": _UI["status_neutral"],
                                "FontHeight": 12})
         add("label_status_text", "FixedText", HORI_MARGIN + 24, current_y,
             WIDTH - HORI_MARGIN * 2 - 24, LABEL_HEIGHT, {
-                "Label": status_text, "NoLabel": True,
+                "Label": _t("settings.status_checking"), "NoLabel": True,
                 "FontHeight": _UI["font_label"],
                 "TextColor": _UI["text"],
             })
@@ -5093,21 +5075,15 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         def _token_to_present(endpoint_val):
             return (_read_api_key_value() or endpoint.token_for(endpoint_val)).strip()
 
-        def _update_api_status_label(endpoint_val, api_key_val, email_value=None):
-            anon_ok, auth_ok = self._api_status(endpoint_val, api_key_val)
-            label, color = _status_style(anon_ok, auth_ok, email_value)
-            status_text = label + (f" ({email_value})" if email_value else "")
-            if status_dot_label:
-                try:
-                    status_dot_label.getModel().TextColor = color
-                except Exception:
-                    pass
-            if status_text_label:
-                try:
-                    status_text_label.getModel().Label = status_text
-                except Exception:
-                    pass
-            return anon_ok, auth_ok
+        def _show_status(text, level):
+            status_dot_label.getModel().TextColor = _UI["status_" + level]
+            status_text_label.getModel().Label = text
+
+        status_line = StatusLine(self.ctx, _show_status, log_to_file)
+
+        def _check_connection():
+            status_line.check(connection_state.workstation(self), endpoint.service(
+                str(field_controls["endpoint"].getModel().Text), _read_api_key_value()))
 
         def _test_token_and_refresh():
             nonlocal model_descriptions
@@ -5135,8 +5111,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     )
                 log_to_file(f"Token test: connectivity failed url={url} err={err}")
                 return
-            anon_ok, auth_ok = _update_api_status_label(endpoint_val, effective_api_key)
-            if not auth_ok:
+            refused = (not effective_api_key
+                       or self._models_status(endpoint_val, effective_api_key) in (None, 401, 403))
+            if refused:
                 self._show_message(
                     _t("settings.models_failed_title"),
                     _t("settings.token_invalid")
@@ -5188,9 +5165,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Token test: ok, models={len(models)}")
 
         class SettingsActionListener(unohelper.Base, XActionListener):
-            def __init__(self, outer, endpoint_control, api_key_control, api_key_plain_control, toggle_control):
+            def __init__(self, outer, api_key_control, api_key_plain_control, toggle_control):
                 self.outer = outer
-                self.endpoint_control = endpoint_control
                 self.api_key_control = api_key_control
                 self.api_key_plain_control = api_key_plain_control
                 self.toggle_control = toggle_control
@@ -5250,10 +5226,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                             self.outer._ensure_device_management_state_async()
                         except Exception as exc:
                             log_to_file(f"Post-login enroll scheduling failed: {str(exc)}")
-                    email = self.outer._token_email(access_token, allow_network=False) if access_token else None
-                    typed = str(self.endpoint_control.getModel().Text) if self.endpoint_control else ""
-                    _update_api_status_label(typed, _token_to_present(typed), email_value=email)
+                    _check_connection()
                 elif command == "test_token":
+                    _check_connection()
                     _test_token_and_refresh()
 
         def _do_reload_config():
@@ -5410,13 +5385,13 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         class ReloadActionListener(unohelper.Base, XActionListener):
             def actionPerformed(self, event):
                 _do_reload_config()
+                _check_connection()
 
             def disposing(self, event):
                 return
 
         listener = SettingsActionListener(
             self,
-            field_controls.get("endpoint"),
             field_controls.get("api_key"),
             api_key_plain_control,
             toggle_api_key,
@@ -5511,7 +5486,12 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception:
                 pass
 
-        if dialog.execute():
+        _check_connection()
+        try:
+            accepted = dialog.execute()
+        finally:
+            status_line.close()
+        if accepted:
             result = {}
             for field in field_specs:
                 control = field_controls[field["name"]]

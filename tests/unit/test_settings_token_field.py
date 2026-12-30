@@ -1,6 +1,7 @@
-"""En mode DM, le champ « Token OWUI » reste vide ; les requêtes utilisent le
-llmToken minté par le DM. Hors DM, le champ affiche la clé de l'utilisateur.
-« Login SSO » ouvre une session neuve."""
+"""La fenêtre Paramètres. En mode DM, le champ « Token OWUI » reste vide ; les
+requêtes utilisent le llmToken minté par le DM. Hors DM, le champ affiche la clé de
+l'utilisateur. « Login SSO » ouvre une session neuve. L'état de la connexion est
+celui qu'aurait l'assistant."""
 
 import http.client
 import socket
@@ -15,6 +16,7 @@ import pytest
 
 from src.mirai import credentials, entrypoint
 from src.mirai.core.shell_facade import MainJobShell
+from tests.stubs.fake_async_callback import FakeAsyncCallback
 from tests.stubs.fake_network import HeldAnswer
 from tests.stubs.uno_stubs import install, make_job, make_jwt, seed_user_config
 
@@ -87,26 +89,8 @@ class _DialogModel:
         self.dialog.controls[name] = _Control(model)
 
 
-def _click_test(monkeypatch, job, address=None, before=None, key=None,
-                button=("btn_test_token", "test_token")):
-    """Ouvre Paramètres, saisit `address` et `key` à la place de ce qui est affiché
-    et clique sur « Tester le jeton », ou sur `button` (nom, commande) ; `before`
-    joue ce qui arrive pendant que la boîte est ouverte."""
-    name, command = button
-    clicks = []
-
-    def script(dialog):
-        if before:
-            before()
-        if address:
-            dialog.getControl("edit_endpoint").getModel().Text = address
-        if key:
-            dialog.getControl("edit_api_key").getModel().Text = key
-        control = dialog.getControl(name)
-        for listener in control.listeners:
-            listener.actionPerformed(SimpleNamespace(Source=control, ActionCommand=command))
-            clicks.append(control)
-
+def _open_settings(monkeypatch, job, script):
+    """Ouvre Paramètres ; `script(dialogue)` joue l'utilisateur jusqu'à la fermeture."""
     made = {"com.sun.star.awt.UnoControlDialog": lambda: _Dialog(script),
             "com.sun.star.awt.UnoControlDialogModel": _DialogModel}
     ctx = MagicMock()
@@ -118,6 +102,32 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None,
     monkeypatch.setattr(entrypoint, "pump_events", lambda *args: None)
     monkeypatch.setattr(entrypoint.time, "sleep", lambda seconds: None)
     job.trigger("settings")
+
+
+def _click(dialog, name, command):
+    control = dialog.getControl(name)
+    [listener] = control.listeners
+    listener.actionPerformed(SimpleNamespace(Source=control, ActionCommand=command))
+
+
+def _click_test(monkeypatch, job, address=None, before=None, key=None,
+                button=("btn_test_token", "test_token")):
+    """Ouvre Paramètres, saisit `address` et `key` à la place de ce qui est affiché
+    et clique sur « Tester le jeton », ou sur `button` (nom, commande) ; `before`
+    joue ce qui arrive pendant que la boîte est ouverte."""
+    clicks = []
+
+    def script(dialog):
+        if before:
+            before()
+        if address:
+            dialog.getControl("edit_endpoint").getModel().Text = address
+        if key:
+            dialog.getControl("edit_api_key").getModel().Text = key
+        _click(dialog, *button)
+        clicks.append(button)
+
+    _open_settings(monkeypatch, job, script)
     # L'action retient ses erreurs : sans clic, le test ne montrerait rien.
     assert len(clicks) == 1
 
@@ -148,6 +158,8 @@ def _presented(network, host):
 DM_LLM = "https://ia-du-dm.example/v1"
 KEYCLOAK = {"keycloakIssuerUrl": "https://sso.example", "keycloakRealm": "mirai"}
 TOKEN = "/protocol/openid-connect/token"
+SIGN_IN = ("btn_keycloak", "keycloak_login")
+SESSION = make_jwt({"exp": 4102444800})
 FRESH = {"access_token": make_jwt({"email": "agent@ministere.example", "exp": 4102444800}),
          "refresh_token": "renouvellement-neuf"}
 
@@ -228,16 +240,36 @@ def test_the_address_the_dm_changes_while_settings_is_open_gets_no_saved_key(
     assert _presented(network, "ia-du-dm.example") == {None}
 
 
-def _signs_in(url):
-    """Le navigateur d'un utilisateur déjà connecté à Keycloak : il revient
-    aussitôt avec un code, par la boucle locale et non par le faux réseau."""
-    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-    back = urllib.parse.urlsplit(query["redirect_uri"])
-    connection = http.client.HTTPConnection("127.0.0.1", back.port, timeout=2)
-    connection.request("GET", f"{back.path}?code=code-neuf&state={query['state']}")
-    assert connection.getresponse().status == 200
-    connection.close()
-    return True
+def _comes_back_with(answer):
+    """Un navigateur que Keycloak renvoie aussitôt avec `answer`, par la boucle
+    locale et non par le faux réseau."""
+    def browser(url):
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        back = urllib.parse.urlsplit(query["redirect_uri"])
+        connection = http.client.HTTPConnection("127.0.0.1", back.port, timeout=2)
+        connection.request("GET", f"{back.path}?{answer}&state={query['state']}")
+        assert connection.getresponse().status == 200
+        connection.close()
+        return True
+    return browser
+
+
+_signs_in = _comes_back_with("code=code-neuf")
+
+
+def _enrolled_with_a_session(tmp_path, network, confirms=True, **served):
+    """Un poste enrôlé, connecté à Keycloak ; l'utilisateur confirme, ou non,
+    l'ouverture du navigateur quand Paramètres la lui propose."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        callback = f"http://localhost:{probe.getsockname()[1]}/callback"
+    job = _under_a_dm(tmp_path, network, {
+        "llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "bureautique",
+        "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback, **served},
+        access_token=SESSION, refresh_token="renouvellement-1")
+    toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
+    return job
 
 
 def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True,
@@ -249,15 +281,7 @@ def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confir
     l'autre présente."""
     network.on("POST", TOKEN, hold=held, **late)
     network.on("POST", TOKEN, FRESH)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        callback = f"http://localhost:{probe.getsockname()[1]}/callback"
-    job = _under_a_dm(tmp_path, network, {
-        "llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "bureautique",
-        "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback},
-        access_token=make_jwt({"exp": 4102444800}), refresh_token="renouvellement-1")
-    toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
-    toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
+    job = _enrolled_with_a_session(tmp_path, network, confirms)
     waiting = []
 
     def the_session_expires():
@@ -273,8 +297,7 @@ def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confir
             assert written.wait(2)
 
     with patch("webbrowser.open", side_effect=_signs_in):
-        _click_test(monkeypatch, job, before=the_session_expires,
-                    button=("btn_keycloak", "keycloak_login"))
+        _click_test(monkeypatch, job, before=the_session_expires, button=SIGN_IN)
     if held:
         held.set()
     network.settle()
@@ -327,3 +350,192 @@ def test_a_sign_in_cancelled_during_a_renewal_gives_settings_back_at_once(
         tmp_path, network, monkeypatch, held, {"status": 503}, confirms=False)
     assert not held.timed_out, "Paramètres a attendu le renouvellement"
     assert len(network.requests("POST", TOKEN)) == 1
+
+
+CONNECTED = "Connecté (agent@ministere.example)"
+UNREACHABLE = "Service IA injoignable. Réessayez plus tard."
+REFUSED = "Accès refusé par le service IA. Contactez votre support."
+SIGNED_IN = {"access_token": FRESH["access_token"], "refresh_token": "renouvellement-1"}
+ENDED = {"access_token": make_jwt({"exp": 1}), "refresh_token": "renouvellement-1"}
+
+
+class _Status:
+    """L'état de la connexion d'une fenêtre ouverte. `read()` joue la boucle
+    d'événements de LibreOffice jusqu'à ce que la vérification ait conclu."""
+
+    def __init__(self, job):
+        self.loop, services = FakeAsyncCallback(), job.ctx.getServiceManager.return_value
+        others = services.createInstanceWithContext.return_value
+        services.createInstanceWithContext.side_effect = lambda name, *args: (
+            self.loop if name == "com.sun.star.awt.AsyncCallback" else others)
+
+    def now(self, dialog):
+        return dialog.getControl("label_status_text").getModel().Label
+
+    def read(self, dialog):
+        deadline = time.monotonic() + 5
+        while self.now(dialog) == "Vérification…" and time.monotonic() < deadline:
+            threading.Event().wait(0.01)
+            self.loop.drain()
+        return self.now(dialog)
+
+
+def _states(monkeypatch, job, *actions):
+    """Les états qu'affiche Paramètres à son ouverture puis après chaque action."""
+    status, seen = _Status(job), []
+
+    def script(dialog):
+        seen.append(status.read(dialog))
+        for action in actions:
+            action(dialog)
+            seen.append(status.read(dialog))
+
+    _open_settings(monkeypatch, job, script)
+    assert len(seen) == 1 + len(actions)
+    return seen
+
+
+def _poste(tmp_path, network, models=None, token=None, served=None, **settings):
+    """Un poste dont le service d'IA publie ses modèles à l'ouverture de la fenêtre
+    puis répond `models`, et dont Keycloak répond `token` à un renouvellement."""
+    network.on("GET", "ia-du-dm.example/v1/models", {"data": [{"id": "modele"}]})
+    if models:
+        network.on("GET", "ia-du-dm.example/v1/models", **models)
+    if token:
+        network.on("POST", TOKEN, **token)
+    return _under_a_dm(tmp_path, network, {
+        "llm_base_urls": DM_LLM, **KEYCLOAK} if served is None else served,
+        **{**SIGNED_IN, **settings})
+
+
+@pytest.mark.parametrize("answers, state", [
+    ({}, CONNECTED),
+    ({"models": {"status": 404}}, CONNECTED),
+    ({"models": {"status": 500}}, UNREACHABLE),
+    ({"models": {"error": OSError("réseau coupé")}}, UNREACHABLE),
+    ({"models": {"status": 403}, "token": {"body": FRESH}}, REFUSED),
+    ({"token": {"status": 400, "body": {"error": "invalid_grant"}}, **ENDED},
+     "Connexion expirée"),
+    ({"token": {"status": 400, "body": {"error": "invalid_grant"}}, **ENDED,
+      "enrolled": False}, "Poste non connecté"),
+    ({"token": {"status": 503}, **ENDED},
+     "Service de connexion injoignable. Réessayez plus tard."),
+    ({"token": {"body": FRESH}, **ENDED}, CONNECTED),
+    ({"served": KEYCLOAK}, "Aucun service IA n'est configuré pour ce poste."),
+], ids=["accepted", "no-list-of-models", "error-500", "no-answer", "refused", "session-ended",
+        "never-enrolled", "keycloak-in-error", "session-renewed", "no-service"])
+def test_settings_shows_what_the_assistant_would_get(
+        tmp_path, network, monkeypatch, answers, state):
+    # L'adresse que la fenêtre affiche quand personne n'en donne.
+    network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
+    job = _poste(tmp_path, network, **answers)
+    with patch("webbrowser.open") as page:
+        assert _states(monkeypatch, job) == [state]
+    assert not page.called
+
+
+def test_settings_stays_usable_while_the_connection_is_checked(tmp_path, network, monkeypatch):
+    held = HeldAnswer()
+    job = _poste(tmp_path, network, models={"body": {"data": []}, "hold": held})
+    status, seen = _Status(job), []
+
+    def script(dialog):
+        seen.append(status.now(dialog))
+        dialog.getControl("edit_endpoint").getModel().Text = "https://saisie.example"
+        held.set()
+        seen.append(status.read(dialog))
+
+    _open_settings(monkeypatch, job, script)
+    assert seen == ["Vérification…", CONNECTED]
+    assert not held.timed_out
+    assert not network.requests("GET", "/models")[-1].on_main_thread
+
+
+def test_a_sign_in_reconnects_settings(tmp_path, network, monkeypatch):
+    network.on("POST", TOKEN, status=400, body={"error": "invalid_grant"})
+    network.on("POST", TOKEN, FRESH)
+    job = _enrolled_with_a_session(tmp_path, network)
+    job.set_config("access_token", ENDED["access_token"])
+    with patch("webbrowser.open", side_effect=_signs_in):
+        assert _states(monkeypatch, job, lambda dialog: _click(dialog, *SIGN_IN)) == [
+            "Connexion expirée", CONNECTED]
+
+
+def _types(address, key=""):
+    def action(dialog):
+        dialog.getControl("edit_endpoint").getModel().Text = address
+        dialog.getControl("edit_api_key").getModel().Text = key
+        _click(dialog, "btn_test_token", "test_token")
+    return action
+
+
+def test_in_a_normal_version_the_state_ignores_what_is_typed(tmp_path, network, monkeypatch):
+    network.on("GET", "ailleurs.example", status=401)
+    job = _poste(tmp_path, network)
+    assert _states(monkeypatch, job, _types("https://ailleurs.example/v1", "cle-saisie")) == [
+        CONNECTED, CONNECTED]
+
+
+@pytest.mark.usefixtures("developer_version")
+def test_a_developer_version_checks_the_address_and_key_typed(tmp_path, network, monkeypatch):
+    """Son propre service ne demande pas de session Keycloak."""
+    network.on("GET", "ia.utilisateur", status=401)
+    job = _poste(tmp_path, network, **ENDED,
+                 token={"status": 400, "body": {"error": "invalid_grant"}})
+    assert _states(monkeypatch, job, _types("https://ia.utilisateur/v1", "cle-saisie"),
+                   _types(DM_LLM, "cle-saisie")) == [
+        "Connexion expirée", REFUSED, "Connexion expirée"]
+    assert "Bearer cle-saisie" in _presented(network, "ia.utilisateur")
+
+
+def test_a_version_without_device_management_checks_the_users_service(
+        tmp_path, network, monkeypatch):
+    network.on("GET", "/health", {})
+    network.on("GET", "/models", {"data": [{"id": "modele"}]})
+    seed_user_config(str(tmp_path), {
+        "enabled": False, "llm_base_urls": "https://ia.utilisateur/v1",
+        "llm_api_tokens": "cle-utilisateur", "telemetryEnabled": False})
+    assert _states(monkeypatch, make_job(config_dir=str(tmp_path))) == ["Connecté"]
+    assert _presented(network, "ia.utilisateur") == {"Bearer cle-utilisateur"}
+
+
+PROXY = {"llm_base_urls": "https://dm.example/llm/v1", **KEYCLOAK}
+
+
+def _behind_the_proxy_of_the_dm(tmp_path, network, *configs):
+    """Un poste connecté à Keycloak dont le DM émet le jeton du service d'IA :
+    `configs`, ses réponses successives, portent `llmToken`."""
+    for token in configs:
+        network.on("GET", "/config/config.json", {"config": {**PROXY, "llmToken": token}})
+    network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
+                                   "relayKeyExpiresAt": 4102444800})
+    seed_user_config(str(tmp_path), {
+        "enabled": True, "bootstrap_urls": ["https://dm.example"], "telemetryEnabled": False,
+        "enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
+        "relay_dm_base": "https://dm.example", "relay_key_expires_at": 4102444800, **SIGNED_IN})
+    job = make_job(config_dir=str(tmp_path))
+    MainJobShell(job).build_chat_request([])
+    return job
+
+
+def test_an_expired_token_of_the_dm_is_renewed_before_an_error_is_shown(
+        tmp_path, network, monkeypatch):
+    network.on("GET", "/llm/v1/models", {"data": []})
+    network.on("GET", "/llm/v1/models", status=401)
+    network.on("GET", "/llm/v1/models", {"data": []})
+    job = _behind_the_proxy_of_the_dm(tmp_path, network, "jeton-un", "jeton-deux")
+    assert _states(monkeypatch, job) == [CONNECTED]
+    assert network.requests("GET", "/llm/v1/models")[-1].header("Authorization") == (
+        "Bearer jeton-deux")
+    assert network.requests("POST", "/enroll") == []
+
+
+def test_a_workstation_whose_pair_was_revoked_enrolls_again_once(tmp_path, network, monkeypatch):
+    """Le DM n'émet plus de jeton pour la paire du poste : l'enrôlement que la
+    réponse déclenche et la vérification n'en font qu'un."""
+    network.on("GET", "/llm/v1/models", {"data": []})
+    job = _behind_the_proxy_of_the_dm(tmp_path, network, "", "", "jeton-de-la-paire-2")
+    assert _states(monkeypatch, job) == [CONNECTED]
+    network.settle()
+    assert len(network.requests("POST", "/enroll")) == 1
+    assert job.get_config("relay_client_id", "") == "poste-2"
