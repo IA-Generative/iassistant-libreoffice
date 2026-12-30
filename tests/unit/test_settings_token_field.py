@@ -132,12 +132,12 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None,
     assert len(clicks) == 1
 
 
-def _under_a_dm(tmp_path, network, served, then=None, held=None, **settings):
-    """Un poste enrôlé qui vient de recevoir `served` du Device Management ; la
-    réponse suivante est `then`, en vol jusqu'à `held.set()` s'il est donné."""
+def _under_a_dm(tmp_path, network, served, then=(), held=None, **settings):
+    """Un poste enrôlé qui vient de recevoir `served` du Device Management ; les
+    réponses suivantes sont `then`, en vol jusqu'à `held.set()` s'il est donné."""
     network.on("GET", "/config/config.json", {"config": served})
-    if then:
-        network.on("GET", "/config/config.json", {"config": then}, hold=held)
+    for answer in then:
+        network.on("GET", "/config/config.json", {"config": answer}, hold=held)
     network.on("GET", "/health", {})
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
     seed_user_config(str(tmp_path), {
@@ -227,7 +227,7 @@ def test_the_address_the_dm_changes_while_settings_is_open_gets_no_saved_key(
         tmp_path, network, monkeypatch, next_answer):
     held = HeldAnswer()
     _under_a_dm(tmp_path, network, {"llmToken": "", "llm_base_urls": DM_LLM},
-                then=next_answer, held=held, llm_api_tokens="cle-utilisateur")
+                then=[next_answer], held=held, llm_api_tokens="cle-utilisateur")
     job = make_job(config_dir=str(tmp_path), background_refresh=True)
 
     def the_answer_lands():
@@ -257,16 +257,17 @@ def _comes_back_with(answer):
 _signs_in = _comes_back_with("code=code-neuf")
 
 
-def _enrolled_with_a_session(tmp_path, network, confirms=True, then=None, **served):
+def _enrolled_with_a_session(tmp_path, network, confirms=True, then=(), **served):
     """Un poste enrôlé, connecté à Keycloak ; l'utilisateur confirme, ou non,
     l'ouverture du navigateur quand Paramètres la lui propose."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         callback = f"http://localhost:{probe.getsockname()[1]}/callback"
-    job = _under_a_dm(tmp_path, network, {
+    served = {
         "llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "bureautique",
-        "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback, **served},
-        then=then, access_token=SESSION, refresh_token="renouvellement-1")
+        "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback, **served}
+    job = _under_a_dm(tmp_path, network, served, then=[{**served, **answer} for answer in then],
+                      access_token=SESSION, refresh_token="renouvellement-1")
     toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
     toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
     return job
@@ -554,6 +555,20 @@ def test_a_session_ended_by_keycloak_asks_to_sign_in_at_every_opening(
     assert _states(monkeypatch, job) == [EXPIRED]
 
 
+@pytest.mark.parametrize("next_served", [
+    {"llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakIssuerUrl": "https://nouveau-sso.example"},
+    {"llm_base_urls": DM_LLM, **dict.fromkeys(KEYCLOAK, "")}], ids=["moved", "withdrawn"])
+def test_a_change_of_keycloak_is_learnt_before_an_error_is_shown(
+        tmp_path, network, monkeypatch, next_served):
+    network.on("POST", "nouveau-sso.example", FRESH)
+    network.on("GET", "/models", {"data": []})
+    network.on("POST", "https://sso.example", status=503)
+    job = _under_a_dm(tmp_path, network, {"llm_base_urls": DM_LLM, **KEYCLOAK},
+                      then=[next_served], **ENDED)
+    [state] = _states(monkeypatch, job)
+    assert state.startswith("Connecté")
+
+
 def test_reloading_the_configuration_checks_the_connection_again(tmp_path, network, monkeypatch):
     network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
     job = _poste(tmp_path, network, served=KEYCLOAK)
@@ -747,16 +762,16 @@ def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(
     network.on("POST", TOKEN, FRESH)
     network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
                                    "relayKeyExpiresAt": 4102444800}, hold=held)
-    job = _enrolled_with_a_session(tmp_path, network, then={**PROXY, "llmToken": "jeton-deux"},
-                                   **PROXY, llmToken="")
+    job = _enrolled_with_a_session(
+        tmp_path, network, **PROXY, llmToken="", then=[{}, {"llmToken": "jeton-deux"}])
     network.settle()
-    before = len(network.requests("GET", "/config/config.json"))
     job.set_config("relay_client_key", "")
     job.set_config("access_token", ENDED["access_token"])
-    status, seen = _Status(job), []
+    status, seen, before = _Status(job), [], []
 
     def script(dialog):
         seen.append(status.read(dialog))
+        before.extend(network.requests("GET", "/config/config.json"))
         _click(dialog, *SIGN_IN)
         threading.Event().wait(0.1)
         held.set()
@@ -767,4 +782,4 @@ def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(
     network.settle()
     assert seen == [EXPIRED, CONNECTED]
     assert len(network.requests("POST", "/enroll")) == 1
-    assert len(network.requests("GET", "/config/config.json")) == before + 1
+    assert len(network.requests("GET", "/config/config.json")) == len(before) + 1

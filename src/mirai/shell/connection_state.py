@@ -44,7 +44,7 @@ class Workstation(NamedTuple):
 
     under_a_dm: Callable[[], bool]
     config_ready: Callable[[], Any]
-    uses_keycloak: Callable[[], bool]
+    keycloak: Callable[[], Any]
     session: Callable[[str], str | None]
     renewable: Callable[[], bool]
     enrolled: Callable[[], bool]
@@ -80,11 +80,9 @@ def check(station, service):
 
 
 def _state_under_the_dm(station, service):
+    keycloak, refused = station.keycloak(), ""
     lacking = _lacking_session(station)
-    if lacking:
-        return lacking
-    refused = ""
-    if not _lacks_token(station, service):
+    if not lacking and not _lacks_token(station, service):
         state = _answer(station, service)
         if state is State.CONNECTED:
             return state
@@ -92,7 +90,9 @@ def _state_under_the_dm(station, service):
             refused = service.token()
 
     dm_answered = station.reload()
-    lacking = _lacking_session(station, refused)
+    # Un Keycloak qui vient d'échouer donnerait la même réponse, après la même attente.
+    if not lacking or station.keycloak() != keycloak:
+        lacking = _lacking_session(station, refused)
     if lacking:
         return lacking
     if dm_answered and _lacks_token(station, service):
@@ -109,7 +109,7 @@ def _state_under_the_dm(station, service):
 def _lacking_session(station, refused=""):
     """Ce qui empêche d'avoir une session Keycloak, ou None. Le jeton `refused`, que
     le service d'IA vient de refuser, ne compte plus pour une session valide."""
-    if not station.uses_keycloak() or station.session(refused):
+    if not station.keycloak() or station.session(refused):
         return None
     if station.renewable():
         return State.SIGN_IN_UNREACHABLE
@@ -141,6 +141,10 @@ def workstation(job):
     def config():
         return job._fetch_config() or {}
 
+    def keycloak():
+        endpoints = job._keycloak_endpoints(config())
+        return endpoints if all(endpoints) else None
+
     def config_ready():
         job._wait_for_config("settings", span=None, ask=True)
         # Une connexion vient peut-être de lancer l'enrôlement qui donnera le jeton.
@@ -165,7 +169,7 @@ def workstation(job):
     return Workstation(
         under_a_dm=job._device_management_enabled,
         config_ready=config_ready,
-        uses_keycloak=lambda: all(job._keycloak_endpoints(config())),
+        keycloak=keycloak,
         session=lambda refused: job._ensure_access_token(
             config(), interactive=False, refused=refused),
         renewable=lambda: bool(str(read("refresh_token")).strip()),

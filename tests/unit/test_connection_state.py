@@ -16,7 +16,7 @@ class _Poste:
     def __init__(self, **state):
         self.calls = []
         self.under_a_dm = True
-        self.keycloak = True          # le DM annonce Keycloak
+        self.keycloak = "sso"         # adresse de Keycloak que donne le DM, "" sans Keycloak
         self.session = "session"      # jeton d'accès valide, "" sans session
         self.renewed = ""             # jeton qu'obtient un renouvellement
         self.renewable = True         # jeton de renouvellement encore gardé
@@ -59,7 +59,7 @@ class _Poste:
     def workstation(self):
         return Workstation(
             under_a_dm=lambda: self.under_a_dm,
-            config_ready=lambda: self.calls.append("attendre"), uses_keycloak=lambda: self.keycloak,
+            config_ready=lambda: self.calls.append("attendre"), keycloak=lambda: self.keycloak,
             session=self._session, renewable=lambda: self.renewable,
             enrolled=lambda: self.enrolled, reload=self._reload,
             mints_token=lambda: self.proxy, enroll=self._enroll, ask=self._ask,
@@ -111,7 +111,7 @@ def test_without_a_session_the_service_is_not_even_asked(make, lacking, state):
 
 
 def test_a_device_management_without_keycloak_needs_no_session():
-    poste = _Poste(keycloak=False, session="", proxy=False)
+    poste = _Poste(keycloak="", session="", proxy=False)
     assert poste.check() == Connection(State.CONNECTED)
 
 
@@ -126,6 +126,11 @@ def test_a_service_that_does_not_answer_the_request_is_unreachable(status):
 @pytest.mark.parametrize("make", [_Poste, _keycloak_mode], ids=["dm-proxy", "keycloak"])
 def test_a_fresh_token_still_refused_is_a_refused_access(make, status):
     poste = make(statuses={}, otherwise=status, renewed="session-neuve")
+    assert poste.check() == Connection(State.REFUSED)
+
+
+def test_a_renewed_session_still_refused_is_a_refused_access_even_with_a_silent_dm():
+    poste = _keycloak_mode(statuses={}, renewed="session-neuve", reloaded=None)
     assert poste.check() == Connection(State.REFUSED)
 
 
@@ -146,8 +151,10 @@ def test_no_address_means_no_service_only_when_the_dm_says_so(answered, state):
     (_keycloak_mode(statuses={"session-neuve": 200}, renewed="session-neuve"),
      ["recharger", "renouveler"]),
     (_Poste(session="", renewed="session"), ["renouveler"]),
+    (_Poste(session="", reloaded={"keycloak": "nouveau-sso", "renewed": "session"}),
+     ["renouveler", "recharger", "renouveler"]),
 ], ids=["address-learnt", "token-renewed", "token-missing", "pair-expired", "pair-revoked",
-        "session-refused-by-the-service", "session-expired"])
+        "session-refused-by-the-service", "session-expired", "keycloak-moved"])
 def test_what_repairs_itself_is_repaired_before_an_error_is_shown(poste, repaired_by):
     assert poste.check() == Connection(State.CONNECTED, MAIL)
     assert [call for call in poste.calls if isinstance(call, str)] == ["attendre", *repaired_by]
@@ -165,6 +172,18 @@ def test_a_refusal_the_silent_device_management_could_not_repair_is_unreachable(
     poste = _Poste(dm_token=dm_token, reloaded=None, statuses={})
     assert poste.check().state is State.UNREACHABLE
     assert "enrôler" not in poste.calls
+
+
+def test_a_session_is_no_longer_required_once_the_dm_gives_up_keycloak():
+    poste = _Poste(session="", renewable=False, reloaded={"keycloak": ""})
+    assert poste.check() == Connection(State.CONNECTED)
+
+
+@pytest.mark.parametrize("answered", [{}, None], ids=["dm-answers", "dm-silent"])
+def test_a_silent_keycloak_is_waited_for_only_once(answered):
+    poste = _Poste(session="", reloaded=answered)
+    assert poste.check() == Connection(State.SIGN_IN_UNREACHABLE)
+    assert poste.calls == ["attendre", "renouveler", "recharger"]
 
 
 def test_a_service_open_to_all_needs_no_token_from_the_device_management():
@@ -191,8 +210,8 @@ def test_a_refused_session_that_cannot_be_renewed_has_expired():
 
 
 def test_keycloak_learnt_from_the_reloaded_configuration_asks_for_a_session():
-    poste = _Poste(keycloak=False, session="", renewable=False, enrolled=False, address="",
-                   reloaded={"keycloak": True, "address": "https://dm.example/llm/v1"})
+    poste = _Poste(keycloak="", session="", renewable=False, enrolled=False, address="",
+                   reloaded={"keycloak": "sso", "address": "https://dm.example/llm/v1"})
     assert poste.check() == Connection(State.SIGNED_OUT)
 
 
