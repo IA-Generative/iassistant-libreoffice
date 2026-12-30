@@ -278,7 +278,7 @@ Accessible depuis le menu **🤖 MIrAI 🤖 → ⚙️ Paramètres**. Dans une v
 
 Avec une version gérée par votre administration, ces trois réglages viennent de l'administrateur via le Device Management, et ce que vous saisissez dans cette fenêtre n'est pas conservé.
 
-**État de la connexion** : la fenêtre indique si l'assistant peut utiliser le service IA maintenant. Cet état est vérifié à l'ouverture de la fenêtre, et à nouveau après une connexion avec **🔐 Login SSO** ou un rechargement de la configuration.
+**État de la connexion** : la fenêtre indique si l'assistant peut utiliser le service IA maintenant. Cet état est vérifié à l'ouverture de la fenêtre, et à nouveau quand vous vous connectez avec **🔐 Login SSO**, rafraîchissez le token ou rechargez la configuration.
 
 | Ce que vous voyez | Ce que cela veut dire | Que faire |
 |---|---|---|

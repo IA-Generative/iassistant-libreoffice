@@ -187,9 +187,9 @@ _UI = {
     "error":           0xCE0500,   # DSFR error red
     "info":            0x0063CB,   # DSFR info blue
     "status_ok":       0x18753C,   # connected
-    "status_warn":     0xB34000,   # anonymous ok
-    "status_neutral":  0x929292,   # not tested
-    "status_fail":     0xCE0500,   # not accessible
+    "status_warn":     0xB34000,   # sign-in needed
+    "status_neutral":  0x929292,   # being checked
+    "status_fail":     0xCE0500,   # refused or unreachable
     "btn_primary_bg":  0x000091,   # primary button bg
     "btn_primary_fg":  0xFFFFFF,   # primary button text
     "btn_secondary_bg": 0xF6F6F6,  # secondary button bg
