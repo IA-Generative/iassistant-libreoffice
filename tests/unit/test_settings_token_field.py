@@ -272,6 +272,10 @@ def _enrolled_with_a_session(tmp_path, network, confirms=True, **served):
     return job
 
 
+def _session_kept(job):
+    return job.get_config("access_token", ""), job.get_config("refresh_token", "")
+
+
 def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True,
                               written=None):
     """Une autre action renouvelle la session expirée, et Keycloak retient sa réponse,
@@ -350,6 +354,58 @@ def test_a_sign_in_cancelled_during_a_renewal_gives_settings_back_at_once(
         tmp_path, network, monkeypatch, held, {"status": 503}, confirms=False)
     assert not held.timed_out, "Paramètres a attendu le renouvellement"
     assert len(network.requests("POST", TOKEN)) == 1
+
+
+def _no_browser(job, later):
+    shell = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    shell.execute.side_effect = RuntimeError("no https handler")
+    return lambda url: False
+
+
+def _user_never_comes_back(job, later):
+    # Le délai court à partir de l'ouverture de la page.
+    return lambda url: threading.Timer(0.1, later, [200]).start() or True
+
+
+@pytest.mark.parametrize("browser, exchange", [
+    (_user_never_comes_back, None),
+    (_no_browser, None),
+    (lambda *_: _comes_back_with("error=access_denied"), None),
+    (lambda *_: _signs_in, {"status": 400, "body": {"error": "invalid_grant"}}),
+    (lambda *_: _signs_in, {"error": OSError("réseau coupé")}),
+], ids=["timed-out", "no-browser", "denied", "refused-code", "keycloak-silent"])
+def test_a_sign_in_that_does_not_succeed_leaves_the_user_signed_in(
+        tmp_path, network, monkeypatch, later, browser, exchange):
+    if exchange:
+        network.on("POST", TOKEN, **exchange)
+    job = _enrolled_with_a_session(tmp_path, network)
+    with patch("webbrowser.open", side_effect=browser(job, later)) as page:
+        _click_test(monkeypatch, job, button=SIGN_IN)
+    assert page.called
+    assert _session_kept(job) == (SESSION, "renouvellement-1")
+
+
+def test_a_user_who_declines_the_browser_stays_signed_in(tmp_path, network, monkeypatch):
+    job = _enrolled_with_a_session(tmp_path, network, confirms=False)
+    with patch("webbrowser.open") as page:
+        _click_test(monkeypatch, job, button=SIGN_IN)
+    assert not page.called
+    assert _session_kept(job) == (SESSION, "renouvellement-1")
+
+
+@pytest.mark.parametrize("answer, kept", [
+    (FRESH, (FRESH["access_token"], "renouvellement-neuf")),
+    ({"access_token": FRESH["access_token"]}, (FRESH["access_token"], "")),
+], ids=["renewable", "without-renewal"])
+def test_a_sign_in_replaces_the_whole_session(tmp_path, network, monkeypatch, answer, kept):
+    """Le jeton de renouvellement de l'ancienne session, peut-être celle d'un autre
+    compte, ne survit pas à la nouvelle."""
+    network.on("POST", TOKEN, answer)
+    job = _enrolled_with_a_session(tmp_path, network)
+    with patch("webbrowser.open", side_effect=_signs_in):
+        _click_test(monkeypatch, job, button=SIGN_IN)
+    network.settle()
+    assert _session_kept(job) == kept
 
 
 CONNECTED = "Connecté (agent@ministere.example)"
@@ -449,6 +505,14 @@ def test_settings_stays_usable_while_the_connection_is_checked(tmp_path, network
     assert seen == ["Vérification…", CONNECTED]
     assert not held.timed_out
     assert not network.requests("GET", "/models")[-1].on_main_thread
+
+
+def test_a_sign_in_that_fails_leaves_settings_connected(tmp_path, network, monkeypatch):
+    network.on("GET", "/models", {"data": [{"id": "modele"}]})
+    job = _enrolled_with_a_session(tmp_path, network)
+    with patch("webbrowser.open", side_effect=_comes_back_with("error=access_denied")):
+        assert _states(monkeypatch, job, lambda dialog: _click(dialog, *SIGN_IN)) == [
+            "Connecté", "Connecté"]
 
 
 def test_a_sign_in_reconnects_settings(tmp_path, network, monkeypatch):

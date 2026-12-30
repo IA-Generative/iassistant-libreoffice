@@ -158,6 +158,7 @@ from .shell import (
     config_fetch,
     connection_state,
     dm_bases,
+    sign_in,
     sso_session,
     token_refresh,
     update_directive,
@@ -2750,7 +2751,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Token request failed: {str(e)}")
             return None
 
-    def _store_tokens(self, token_response):
+    def _store_tokens(self, token_response, new_session=False):
+        """Garde les jetons d'un renouvellement ou d'une session neuve. Keycloak
+        peut taire le jeton de renouvellement : l'ancien sert encore à la session
+        renouvelée, jamais à une autre (`new_session`)."""
         if not isinstance(token_response, dict):
             return
         access_token = token_response.get("access_token", "")
@@ -2758,20 +2762,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         with self.runtime.session_refresh.tokens_lock:
             if access_token:
                 self.set_config("access_token", access_token)
-            if refresh_token:
+            if refresh_token or new_session:
                 self.set_config("refresh_token", refresh_token)
         if refresh_token:
             log_to_file("Keycloak refresh token type: "
                         f"{self._jwt_payload(refresh_token).get('typ') or 'unknown'}")
-
-    def _clear_tokens(self):
-        try:
-            with self.runtime.session_refresh.tokens_lock:
-                self.set_config("access_token", "")
-                self.set_config("refresh_token", "")
-            log_to_file("Keycloak tokens cleared")
-        except Exception:
-            pass
 
     def _token_email(self, access_token, userinfo_endpoint=None, allow_network=True):
         payload = self._jwt_payload(access_token)
@@ -2915,6 +2910,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         return f"http://{host}:{port}{path}"
 
     def _select_redirect_uri(self, config_data=None):
+        """L'URI de retour, ou None ; et si elle manque parce qu'elle n'est pas
+        dans la liste des URI autorisées."""
         inner = None
         if isinstance(config_data, dict):
             inner = config_data.get("config", {}) if isinstance(config_data.get("config"), dict) else config_data
@@ -2929,7 +2926,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             if redirect_uri:
                 log_to_file(f"redirect_uri resolved from DM config_data: {redirect_uri}")
         if not redirect_uri:
-            return None
+            return None, False
         allowed = self._get_config_from_file("keycloak_allowed_redirect_uri", [])
         if not allowed and inner is not None:
             allowed = (
@@ -2942,41 +2939,16 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             allowed = [u.strip() for u in allowed.split(",") if u.strip()]
         if isinstance(allowed, list) and allowed:
             if redirect_uri not in allowed:
-                self._show_message(
-                    _t("msg.kc_invalid_title"),
-                    _t("msg.kc_invalid_body")
-                )
-                return None
+                return None, True
         valid = self._validate_redirect_uri(redirect_uri)
         log_to_file(f"Keycloak redirect_uri selected: {valid}")
-        return valid
+        return valid, False
 
     def _authorization_code_flow(self, config_data):
-        auth_endpoint, token_endpoint = self._keycloak_endpoints(config_data)
-        if not auth_endpoint or not token_endpoint:
-            log_to_file("Keycloak auth endpoints missing; cannot open browser")
-            self._show_message(
-                _t("msg.kc_incomplete_title"),
-                _t("msg.kc_endpoints_missing")
-            )
-            return None
-
-        client_id = self._get_config_from_file("keycloakClientId", "")
-        if not client_id:
-            log_to_file("Keycloak client_id missing; cannot open browser")
-            self._show_message(
-                _t("msg.kc_incomplete_title"),
-                _t("msg.kc_client_id_missing")
-            )
-            return None
-
-        redirect_uri = self._select_redirect_uri(config_data)
-        if not redirect_uri:
-            log_to_file("Keycloak redirect_uri missing; cannot open browser")
-            self._show_message(
-                _t("msg.kc_incomplete_title"),
-                _t("msg.kc_redirect_missing")
-            )
+        client, problems = sign_in.client_of(self, config_data)
+        if not client:
+            for title, text in problems:
+                self._show_message(title, text)
             return None
 
         is_first_enrollment = not self._as_bool(self._get_config_from_file("enrolled", False))
@@ -3098,47 +3070,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 except Exception:
                     pass
 
-        auth_timeout_seconds = 180
-        try:
-            auth_timeout_seconds = int(self._get_config_from_file("keycloak_auth_timeout_seconds", 180))
-        except Exception:
-            auth_timeout_seconds = 180
-        if auth_timeout_seconds < 60:
-            auth_timeout_seconds = 60
-
-        def _ask(scope):
-            code_verifier = self._pkce_code_verifier()
-            state = uuid.uuid4().hex
-            query = sso_session.authorization_query(
-                client_id, redirect_uri, self._pkce_code_challenge(code_verifier), state, scope)
-            log_to_file(
-                "Keycloak auth URL built: "
-                f"auth_endpoint={auth_endpoint} client_id={client_id} redirect_uri={redirect_uri}"
-            )
-            # Ouvert une fois le serveur de callback à l'écoute : avec une session SSO
-            # déjà ouverte, Keycloak redirige aussitôt vers le callback.
-            code, error = self._wait_for_auth_code(
-                redirect_uri, state,
-                timeout_seconds=auth_timeout_seconds,
-                tick=_tick,
-                cancel_event=auth_cancel_event,
-                on_listening=lambda: open_url(self.ctx, f"{auth_endpoint}?{query}"),
-            )
-            if not code:
-                return {"error": error}
-            log_to_file("Authorization code received, exchanging for token")
-            answer = self._request_token(token_endpoint, {
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": redirect_uri,
-                "client_id": client_id,
-                "code_verifier": code_verifier
-            })
-            return answer if isinstance(answer, dict) else {}
-
-        token_response = sso_session.sign_in(_ask, log_to_file)
-        access_token = token_response.get("access_token")
-        error = token_response.get("error")
+        access_token, error = sign_in.open_session(
+            self, client, tick=_tick, cancel_event=auth_cancel_event)
 
         if wait_dialog:
             try:
@@ -3187,12 +3120,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             elif error == "timeout":
                 self._show_message(
                     _t("msg.kc_expired_title"),
-                    _t("msg.kc_expired_body", redirect_uri=redirect_uri),
+                    _t("msg.kc_expired_body", redirect_uri=client.redirect_uri),
                 )
             else:
                 self._show_message(_t("enroll.failed_conn_title"), err_txt)
             return None
-        self._store_tokens(token_response)
         try:
             if wiz_dialog and wiz_update and wiz_toolkit and wiz_state:
                 wiz_update(
@@ -5219,7 +5151,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     config_data = self.outer._fetch_config() or {}
                     if not config_data:
                         log_to_file("Keycloak login: DM config unavailable, using local Keycloak settings fallback")
-                    self.outer._clear_tokens()
                     access_token = self.outer._authorization_code_flow(config_data)
                     if access_token:
                         try:

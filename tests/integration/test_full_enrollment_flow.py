@@ -37,6 +37,7 @@ from tests.stubs.uno_stubs import install, make_job, make_jwt, read_user_config,
 install()
 
 from src.mirai.i18n import t
+from src.mirai.shell import sign_in
 
 # Helpers
 
@@ -457,6 +458,59 @@ class TestFullEnrollmentFlow(unittest.TestCase):
                                     for line in logs.output))
                 self.assertEqual([line for line in logs.output
                                   if refresh_token in line or FAKE_ACCESS_TOKEN in line], [])
+
+    def _sign_in_without_boxes(self, browser, **caller):
+        """Une connexion menée par un appelant qui montre lui-même l'attente ; le
+        test échoue si une boîte de dialogue s'ouvre."""
+        with self._patch_urlopen(), self._patch_confirm() as confirm, \
+             self._patch_enrollment_wizard() as wizard, \
+             self._patch_show_message() as message, \
+             patch("webbrowser.open", side_effect=browser):
+            client, problems = sign_in.client_of(self.job, DM_PUBLIC_CONFIG)
+            self.assertEqual(problems, [])
+            outcome = sign_in.open_session(self.job, client, **caller)
+        for box in (confirm, wizard, message):
+            box.assert_not_called()
+        return outcome
+
+    def test_02u_a_sign_in_shows_no_box_and_reports_the_wait_to_its_caller(self):
+        ticks = []
+        outcome = self._sign_in_without_boxes(
+            lambda url: _pkce_auto_callback(url, delay=0.3), tick=lambda: ticks.append(1))
+        self.assertEqual(outcome, (FAKE_ACCESS_TOKEN, None))
+        self.assertEqual(self._session(), (FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN))
+        self.assertTrue(ticks)
+
+    def test_02v_a_sign_in_cancelled_by_its_caller_keeps_the_session(self):
+        self.job.set_config("access_token", "acces-ancien")
+        self.job.set_config("refresh_token", "renouvellement-ancien")
+        cancel = threading.Event()
+
+        def browser(url):
+            cancel.set()
+            return True
+
+        self.assertEqual(self._sign_in_without_boxes(browser, cancel_event=cancel),
+                         (None, "cancelled_by_user"))
+        self.assertEqual(self._session(), ("acces-ancien", "renouvellement-ancien"))
+
+    def test_02w_a_sign_in_that_cannot_start_says_what_is_missing(self):
+        incomplete, refused = t("msg.kc_incomplete_title"), t("msg.kc_invalid_title")
+        for setting, value, messages in (
+                ("keycloakClientId", "", [(incomplete, t("msg.kc_client_id_missing"))]),
+                ("keycloakIssuerUrl", "", [(incomplete, t("msg.kc_endpoints_missing"))]),
+                ("keycloak_redirect_uri", "http://localhost:1/ailleurs",
+                 [(refused, t("msg.kc_invalid_body")),
+                  (incomplete, t("msg.kc_redirect_missing"))])):
+            with self.subTest(setting=setting):
+                self._write_local_config()
+                seed_user_config(self.tmpdir, {**read_user_config(self.tmpdir), setting: value})
+                job = make_job(config_dir=self.tmpdir)
+                with patch.object(job, "_show_message") as shown:
+                    self.assertEqual(sign_in.client_of(job, {}), (None, messages))
+                    shown.assert_not_called()
+                    job._authorization_code_flow({})
+                self.assertEqual([call.args for call in shown.call_args_list], messages)
 
     def test_02b_callback_sent_as_the_browser_opens_is_received(self):
         """Avec une session SSO ouverte, Keycloak redirige aussitôt : le serveur
