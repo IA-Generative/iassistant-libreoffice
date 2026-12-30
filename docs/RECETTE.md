@@ -627,8 +627,17 @@ puis sur **Annuler**.
 
 **Vous devez voir :** une courte attente (« Contacte MIrAI... »), puis la fenêtre de
 réglages avec la liste des modèles et, sous **État de la connexion**, **« ● Connecté »**
-suivi de votre adresse. Le rechargement aboutit sans message d'erreur. **Annuler** ferme
-la fenêtre.
+suivi de votre adresse e-mail entre parenthèses, si elle est connue. « Vérification… »
+s'affiche un instant avant ce résultat. Le rechargement aboutit sans message d'erreur.
+**Annuler** ferme la fenêtre.
+
+☐ Conforme ☐ Non conforme · *observations :* ______________________________
+
+**Faites (connexion annulée) :** sur un poste connecté, rouvrez **⚙️ Paramètres**, cliquez
+sur **🔐 Login SSO**, puis sur **Annuler** dans la boîte « Connexion MIrAI requise ».
+
+**Vous devez voir :** après « Vérification… », l'état de la connexion revient à
+**« ● Connecté »** : annuler ne déconnecte pas.
 
 ☐ Conforme ☐ Non conforme · *observations :* ______________________________
 

@@ -405,6 +405,15 @@ Module de la coquille, sans UNO. `ShellRuntime.communications` garde une instanc
 - `ui/communications.py` : `show(shell, communications)` ouvre le dialogue modal (`dsfr.make_dialog`) sur le thread principal et rend les identifiants des pages affichées. Le texte passe par `core/text_filters.strip_markdown`.
 - Tests : `tests/unit/test_communications.py` (état, boîte d'envoi), `tests/unit/core/test_communications_dialog.py` (dialogue), `tests/unit/core/test_entry_open.py` (ordre avant la palette), fin de `tests/unit/test_dm_exchanges.py` (POST, en-têtes, schéma).
 
+## Connexion et état de la connexion : `shell/connection_state.py`
+
+`connection_state.check(station, service)` rend l'état affiché dans Paramètres, sans UNO. Quand le DM utilise Keycloak, la session passe d'abord : sans session, l'état dit si elle peut être renouvelée ou s'il faut se connecter. Puis une demande `/models` part au service d'IA avec le jeton de l'assistant : 401 ou 403 donnent `REFUSED`, un 2xx ou un 404/405 (service qui ne publie pas ses modèles) donnent `CONNECTED`, le reste `UNREACHABLE`. Une erreur n'est rendue qu'après une réparation de chaque sorte : relire `/config`, renouveler la session sans le jeton que le service vient de refuser, enrôler à nouveau si le DM répond et qu'aucun jeton n'est là.
+
+- `workstation(job)` relie ces étapes à `MainJob`. `Service` est relu à chaque demande, une réparation pouvant changer son adresse et son jeton.
+- `shell/status_line.py` : `StatusLine` lance la vérification dans le thread `mirai-connection` et rend son résultat sur le thread principal (`MainThreadDispatcher`). Seule la dernière demande s'affiche ; une fois la fenêtre fermée, les étapes restantes s'arrêtent sans rien afficher.
+- `settings_endpoint.service(typed, key)` : dans une version normale, la vérification porte sur le service de l'assistant, quoi qu'il y ait dans les champs ; dans une version développeur ou sans Device Management, sur l'adresse et la clé saisies.
+- `shell/sign_in.py` : la connexion Keycloak sans boîte de dialogue. `client_of` rend le client ou les messages à montrer ; `open_session` ouvre la page de connexion et attend le retour. C'est l'appelant (`MainJob._authorization_code_flow`) qui montre l'attente, la demande de confirmation et les messages, et qui peut annuler (`cancel_event`). La session courante n'est remplacée que par une connexion réussie.
+
 ## Fichiers locaux et secrets — modules partagés de `src/mirai/`
 
 - `local_config.py` : dossier `<UserConfig>/mirai/`, écritures atomiques, aucune valeur secrète
