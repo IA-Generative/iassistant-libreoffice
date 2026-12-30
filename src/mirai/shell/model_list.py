@@ -33,11 +33,9 @@ class ModelLists:
         rend `address_of()`, si la dernière tentative pour elle a plus de
         REFRESH_AFTER_SECONDS. Un `prepare()` qui lève n'empêche pas la demande.
         Une tentative qui lève garde la liste précédente ; une réponse, même
-        vide, la remplace. Rend le thread, à joindre pour attendre la liste."""
-        asking = threading.Thread(target=self._refresh, args=(address_of, fetch, prepare),
-                                  daemon=True)
-        asking.start()
-        return asking
+        vide, la remplace."""
+        threading.Thread(target=self._refresh, args=(address_of, fetch, prepare),
+                         daemon=True).start()
 
     def _refresh(self, address_of, fetch, prepare):
         try:

@@ -281,7 +281,7 @@ def test_a_short_model_name_from_the_device_management_counts(
 def _requested_model(job):
     """Le modèle que porte la demande de l'assistant."""
     request = MainJobShell(job).build_chat_request([{"role": "user", "content": "bonjour"}])
-    return json.loads(request.data)["model"]
+    return json.loads(request.data).get("model")
 
 
 @pytest.mark.parametrize("models", [["modele-premier", "modele-local"], [], 500],
@@ -305,6 +305,13 @@ def test_without_a_model_of_the_device_management_a_normal_version_asks_for_the_
     job = _refreshed(_warm(tmp_path, network, {"llm_base_urls": DM_LLM},
                            llm_default_models="modele-local"), network)
     assert _requested_model(job) == "modele-premier"
+
+
+def test_without_a_model_of_the_device_management_nor_a_list_the_request_names_none(
+        tmp_path, network):
+    """Le proxy du Device Management y met le sien."""
+    job = _warm(tmp_path, network, {"llm_base_urls": DM_LLM}, llm_default_models="modele-local")
+    assert _requested_model(job) is None
 
 
 @pytest.mark.usefixtures("developer_version")
@@ -613,25 +620,6 @@ def test_a_read_starts_no_thread_and_sends_nothing(
     network.settle()
     assert threads_started[started_before:] == []
     assert network.sent[sent_before:] == []
-
-
-def test_testing_the_model_takes_the_first_listed_when_the_device_management_gives_none(
-        tmp_path, network):
-    """La palette n'a pas encore été ouverte : personne n'a demandé la liste."""
-    _listing(network, ["modele-premier", "modele-local"])
-    network.on("POST", "/chat/completions", status=500)
-    job = _warm(tmp_path, network, {"llm_base_urls": DM_LLM},
-                llm_default_models="modele-local", **ENROLLED)
-    job.trigger("TestModel")
-    probes = network.requests("POST", "/chat/completions")
-    assert probes and {sent.json()["model"] for sent in probes} == {"modele-premier"}
-
-
-def test_without_a_device_management_testing_the_model_asks_no_list(tmp_path, network):
-    network.on("POST", "/chat/completions", status=500)
-    _job(tmp_path, enabled=False, llm_base_urls=LOCAL_LLM).trigger("TestModel")
-    assert network.requests("POST", "/chat/completions")
-    assert network.requests("GET", MODELS) == []
 
 
 def test_a_read_fetches_nothing_when_the_device_management_is_off(tmp_path, network):

@@ -139,9 +139,6 @@ class FakeShell:
     def refresh_models(self):
         pass
 
-    def load_models(self):
-        pass
-
     def wait_for_config(self, purpose):
         self.config_waits.append(
             (purpose, threading.current_thread().name, len(self.requests)))

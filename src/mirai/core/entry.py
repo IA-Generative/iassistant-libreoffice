@@ -23,9 +23,6 @@ def test_model_capabilities(job):
     shell = MainJobShell(job)
     endpoint = str(shell.get_config("llm_base_urls", "") or "")
     model_name = str(shell.get_config("llm_default_models", "") or "")
-    if not model_name:
-        shell.load_models()
-        model_name = str(shell.get_config("llm_default_models", "") or "")
 
     shell.log(f"[capabilities] sonde du modèle {model_name!r}")
     try:

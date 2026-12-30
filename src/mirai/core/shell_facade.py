@@ -69,11 +69,6 @@ class ShellServices(Protocol):
         minutes ; comme une demande, elle attend d'abord une configuration
         fraîche, dans son thread. Ne bloque pas."""
 
-    def load_models(self):
-        """Dans une version où le Device Management fixe le service d'IA, comme
-        `refresh_models`, mais rend la main une fois la liste reçue ou la demande
-        échouée."""
-
     def wait_for_config(self, purpose):
         """Attend, au plus 15 s, une configuration fraîche du Device Management
         quand celle en mémoire a plus de cinq minutes ou que son jeton expire dans
@@ -157,10 +152,6 @@ class MainJobShell:
             self._job._refresh_models()
         except Exception as exc:
             self.log(f"[models] rafraîchissement de la liste impossible : {exc}")
-
-    def load_models(self):
-        if not self._job._config_sources().user_sets_service():
-            self._job._refresh_models().join()
 
     def wait_for_config(self, purpose):
         try:
