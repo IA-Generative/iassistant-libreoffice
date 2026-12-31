@@ -12,6 +12,7 @@ from enum import Enum, auto
 from typing import Any, NamedTuple
 
 from .. import local_config
+from . import token_refresh
 
 # Une récupération de configuration ou un enrôlement déjà lancés par une autre tâche.
 RUNNING_TASK_WAIT_SECONDS = 60
@@ -148,7 +149,8 @@ def workstation(job):
 
     def keycloak():
         endpoints = job._keycloak_endpoints(config())
-        return endpoints if all(endpoints) else None
+        client = token_refresh.refresh_payload("", job._keycloak_config(config()), read)
+        return (endpoints, client) if all(endpoints) else None
 
     def gives_token():
         settings = local_config.select_settings(config()) or {}

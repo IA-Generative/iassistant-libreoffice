@@ -583,6 +583,22 @@ def test_a_change_of_keycloak_is_learnt_before_an_error_is_shown(
     assert state.startswith("Connecté")
 
 
+@pytest.mark.parametrize("change", [
+    {"keycloakClientId": "nouveau"}, {"keycloak_client_secret": "secret-corrige"}],
+    ids=["client", "secret"])
+def test_a_change_of_keycloak_client_is_learnt_before_an_error_is_shown(
+        tmp_path, network, monkeypatch, change):
+    # La fenêtre qui s'ouvre et la vérification essaient chacune l'ancien client.
+    for _ in range(2):
+        network.on("POST", TOKEN, status=401, body={"error": "invalid_client"})
+    network.on("POST", TOKEN, FRESH)
+    served = {"llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "ancien"}
+    job = _under_a_dm(tmp_path, network, served, then=[{**served, **change}], **ENDED)
+    assert _states(monkeypatch, job) == [CONNECTED]
+    [new_value] = change.values()
+    assert new_value in network.requests("POST", TOKEN)[-1].body.decode()
+
+
 def test_reloading_the_configuration_checks_the_connection_again(tmp_path, network, monkeypatch):
     network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
     job = _poste(tmp_path, network, served=KEYCLOAK)
