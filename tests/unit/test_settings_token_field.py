@@ -879,6 +879,16 @@ def test_a_fixed_key_forgotten_while_the_dm_is_down_is_not_a_refused_access(
     assert _states(monkeypatch, make_job(config_dir=str(tmp_path))) == [UNREACHABLE]
 
 
+def test_a_fixed_key_refused_while_the_dm_is_down_is_not_a_refused_access(
+        tmp_path, network, monkeypatch):
+    """Le DM en panne a pu changer la clé."""
+    network.on("GET", "/models", status=401)
+    network.on("POST", TOKEN, FRESH)
+    job = _served_by_the_dm(tmp_path, network, FIXED_KEY, None)
+    assert _states(monkeypatch, job) == [UNREACHABLE]
+    assert network.requests("GET", "/models")[-1].header("Authorization") == "Bearer cle-du-dm"
+
+
 def test_a_fixed_key_the_dm_confirms_and_the_service_refuses_is_a_refused_access(
         tmp_path, network, monkeypatch):
     network.on("GET", "/models", status=401)
