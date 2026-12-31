@@ -723,6 +723,21 @@ def test_a_version_without_device_management_checks_the_users_service(
     assert _presented(network, "ia.utilisateur") == {"Bearer cle-utilisateur"}
 
 
+def test_a_version_without_device_management_checks_the_address_and_key_typed(
+        tmp_path, network, monkeypatch):
+    network.on("GET", "ia.enregistre/v1/models", {"data": [{"id": "modele"}]})
+    network.on("GET", "ia.utilisateur/v1/health", {})
+    network.on("GET", "ia.utilisateur/v1/models", status=500)
+    seed_user_config(str(tmp_path), {
+        "enabled": False, "llm_base_urls": "https://ia.enregistre/v1",
+        "llm_api_tokens": "cle-enregistree", "telemetryEnabled": False})
+    job = make_job(config_dir=str(tmp_path))
+    assert _states(monkeypatch, job, _types("https://ia.utilisateur/v1", "cle-saisie")) == [
+        "Connecté", UNREACHABLE]
+    assert [sent.header("Authorization") for sent in network.requests("GET", "ia.utilisateur/v1/models")
+            if not sent.on_main_thread] == ["Bearer cle-saisie"]
+
+
 def test_a_version_without_device_management_forgets_the_session_of_the_former_one(
         tmp_path, network, monkeypatch):
     """L'instantané d'un ancien DM reste sur le poste : son Keycloak ne compte plus."""
