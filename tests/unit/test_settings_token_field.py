@@ -16,6 +16,7 @@ import pytest
 
 from src.mirai import credentials, entrypoint
 from src.mirai.core.shell_facade import MainJobShell
+from src.mirai.i18n import t
 from tests.stubs.fake_async_callback import FakeAsyncCallback
 from tests.stubs.fake_network import HeldAnswer
 from tests.stubs.uno_stubs import install, make_job, make_jwt, seed_user_config
@@ -134,10 +135,14 @@ def _click_test(monkeypatch, job, address=None, before=None, key=None,
 
 def _under_a_dm(tmp_path, network, served, then=(), held=None, **settings):
     """Un poste enrôlé qui vient de recevoir `served` du Device Management ; les
-    réponses suivantes sont `then`, en vol jusqu'à `held.set()` s'il est donné."""
+    réponses suivantes sont `then`, en vol jusqu'à `held.set()` s'il est donné. Une
+    réponse `None` est une panne du DM."""
     network.on("GET", "/config/config.json", {"config": served})
     for answer in then:
-        network.on("GET", "/config/config.json", {"config": answer}, hold=held)
+        if answer is None:
+            network.on("GET", "/config/config.json", status=503, hold=held)
+        else:
+            network.on("GET", "/config/config.json", {"config": answer}, hold=held)
     network.on("GET", "/health", {})
     network.on("GET", "/models", {"data": [{"id": "modele"}]})
     seed_user_config(str(tmp_path), {
@@ -275,6 +280,12 @@ def _enrolled_with_a_session(tmp_path, network, confirms=True, then=(), **served
 
 def _session_kept(job):
     return job.get_config("access_token", ""), job.get_config("refresh_token", "")
+
+
+def _message_boxes(job):
+    """(titre, texte) des boîtes de dialogue que LibreOffice a ouvertes pour `job`."""
+    toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    return [(args[-2], args[-1]) for args, _ in toolkit.createMessageBox.call_args_list]
 
 
 def _sign_in_during_a_renewal(tmp_path, network, monkeypatch, held, late, confirms=True,
@@ -462,9 +473,10 @@ def _states(monkeypatch, job, *actions):
     return seen
 
 
-def _poste(tmp_path, network, models=None, token=None, served=None, **settings):
+def _poste(tmp_path, network, models=None, token=None, served=None, then=(), **settings):
     """Un poste dont le service d'IA publie ses modèles à l'ouverture de la fenêtre
-    puis répond `models`, et dont Keycloak répond `token` à un renouvellement."""
+    puis répond `models`, et dont Keycloak répond `token` à un renouvellement. `then`
+    sont les réponses suivantes du DM, comme pour `_under_a_dm`."""
     network.on("GET", "ia-du-dm.example/v1/models", {"data": [{"id": "modele"}]})
     if models:
         network.on("GET", "ia-du-dm.example/v1/models", **models)
@@ -472,7 +484,7 @@ def _poste(tmp_path, network, models=None, token=None, served=None, **settings):
         network.on("POST", TOKEN, **token)
     return _under_a_dm(tmp_path, network, {
         "llm_base_urls": DM_LLM, **KEYCLOAK} if served is None else served,
-        **{**SIGNED_IN, **settings})
+        then=then, **{**SIGNED_IN, **settings})
 
 
 @pytest.mark.parametrize("answers, state", [
@@ -487,8 +499,10 @@ def _poste(tmp_path, network, models=None, token=None, served=None, **settings):
      "Service de connexion injoignable. Réessayez plus tard."),
     ({"token": {"body": FRESH}, **ENDED}, CONNECTED),
     ({"served": KEYCLOAK}, "Aucun service IA n'est configuré pour ce poste."),
+    ({"served": KEYCLOAK, "then": [None]}, UNREACHABLE),
 ], ids=["accepted", "no-list-of-models", "error-500", "no-answer", "refused", "session-ended",
-        "never-enrolled", "keycloak-in-error", "session-renewed", "no-service"])
+        "never-enrolled", "keycloak-in-error", "session-renewed", "no-service",
+        "dm-down-without-service"])
 def test_settings_shows_what_the_assistant_would_get(
         tmp_path, network, monkeypatch, answers, state):
     # L'adresse que la fenêtre affiche quand personne n'en donne.
@@ -647,6 +661,25 @@ def test_a_developer_version_checks_the_address_and_key_typed(tmp_path, network,
     assert "Bearer cle-saisie" in _presented(network, "ia.utilisateur")
 
 
+@pytest.mark.parametrize("models", [
+    {"status": 401}, {"status": 403}, {"error": OSError("réseau coupé")}],
+    ids=["refused", "forbidden", "no-answer"])
+@pytest.mark.usefixtures("developer_version")
+def test_refreshing_a_key_the_service_does_not_accept_keeps_the_saved_settings(
+        tmp_path, network, monkeypatch, models):
+    network.on("GET", "ia.enregistre/v1/models", {"data": [{"id": "modele"}]})
+    network.on("GET", "ia.utilisateur/v1/health", {})
+    network.on("GET", "ia.utilisateur/v1/models", **models)
+    seed_user_config(str(tmp_path), {
+        "enabled": False, "telemetryEnabled": False,
+        "llm_base_urls": "https://ia.enregistre/v1", "llm_api_tokens": "ancienne"})
+    job = make_job(config_dir=str(tmp_path))
+    _click_test(monkeypatch, job, "https://ia.utilisateur/v1", key="cle-saisie")
+    assert _message_boxes(job) == [(t("settings.models_failed_title"), t("settings.token_invalid"))]
+    assert job.get_config("llm_api_tokens", "") == "ancienne"
+    assert job.get_config("llm_base_urls", "") == "https://ia.enregistre/v1"
+
+
 def test_a_version_without_device_management_checks_the_users_service(
         tmp_path, network, monkeypatch):
     network.on("GET", "/health", {})
@@ -672,10 +705,10 @@ def test_a_version_without_device_management_forgets_the_session_of_the_former_o
 PROXY = {"llm_base_urls": "https://dm.example/llm/v1", **KEYCLOAK}
 
 
-def _behind_the_proxy_of_the_dm(tmp_path, network, *tokens, held=None):
+def _behind_the_proxy_of_the_dm(tmp_path, network, *tokens, held=None, **pair):
     """Un poste connecté à Keycloak dont le DM émet le jeton du service d'IA : un de
     `tokens` par réponse, None pour une panne du DM. La deuxième reste en vol jusqu'à
-    `held.set()`."""
+    `held.set()`. `pair` remplace des réglages de la paire d'enrôlement du poste."""
     for position, token in enumerate(tokens):
         answer = {"status": 503} if token is None else {
             "body": {"config": {**PROXY, "llmToken": token}}}
@@ -685,7 +718,8 @@ def _behind_the_proxy_of_the_dm(tmp_path, network, *tokens, held=None):
     seed_user_config(str(tmp_path), {
         "enabled": True, "bootstrap_urls": ["https://dm.example"], "telemetryEnabled": False,
         "enrolled": True, "relay_client_id": "poste-1", "relay_client_key": "cle-1",
-        "relay_dm_base": "https://dm.example", "relay_key_expires_at": 4102444800, **SIGNED_IN})
+        "relay_dm_base": "https://dm.example", "relay_key_expires_at": 4102444800,
+        **SIGNED_IN, **pair})
     job = make_job(config_dir=str(tmp_path))
     MainJobShell(job).build_chat_request([])
     return job
@@ -714,6 +748,24 @@ def test_a_workstation_whose_pair_was_revoked_enrolls_again_once(tmp_path, netwo
     assert job.get_config("relay_client_id", "") == "poste-2"
     # Sans jeton, le refus serait certain : le service n'est demandé qu'une fois le
     # poste enrôlé.
+    assert [sent.header("Authorization") for sent in network.requests("GET", "/llm/v1/models")
+            if not sent.on_main_thread] == ["Bearer jeton-de-la-paire-2"]
+
+
+@pytest.mark.parametrize("pair", [{}, {"relay_key_expires_at": 1}], ids=["revoked", "expired"])
+def test_a_pair_the_dm_no_longer_honours_is_replaced_after_a_failed_enrollment(
+        tmp_path, network, monkeypatch, pair):
+    """Le premier enrôlement échoue et la paire du poste n'a plus de jeton : la
+    vérification en lance un second, et ne demande le service qu'avec le jeton de la
+    paire neuve."""
+    network.on("POST", "/enroll", status=503)
+    network.on("GET", "/llm/v1/models", {"data": []})
+    job = _behind_the_proxy_of_the_dm(tmp_path, network, "", "", "jeton-de-la-paire-2", **pair)
+    network.settle()
+    assert _states(monkeypatch, job) == [CONNECTED]
+    network.settle()
+    assert len(network.requests("POST", "/enroll")) == 2
+    assert job.get_config("relay_client_id", "") == "poste-2"
     assert [sent.header("Authorization") for sent in network.requests("GET", "/llm/v1/models")
             if not sent.on_main_thread] == ["Bearer jeton-de-la-paire-2"]
 

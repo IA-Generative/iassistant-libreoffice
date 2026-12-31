@@ -36,6 +36,7 @@ from tests.stubs.uno_stubs import install, make_job, make_jwt, read_user_config,
 
 install()
 
+from src.mirai import entrypoint
 from src.mirai.i18n import t
 from src.mirai.shell import sign_in
 
@@ -512,6 +513,25 @@ class TestFullEnrollmentFlow(unittest.TestCase):
                     job._authorization_code_flow({})
                 self.assertEqual([call.args for call in shown.call_args_list], messages)
 
+    def _wait_for_a_browser_that_never_comes_back(self):
+        """Ce que rend la connexion, et les secondes qu'elle a attendues."""
+        slept = [0.0]
+        clock = MagicMock(wraps=time, time=lambda: slept[0],
+                          sleep=lambda duration: slept.append(slept.pop() + duration))
+        with patch.object(entrypoint, "time", clock):
+            outcome = self._sign_in_without_boxes(lambda url: True)
+        return outcome, slept[0]
+
+    def test_02x_the_wait_for_the_browser_lasts_what_the_configuration_says(self):
+        """Jamais moins d'une minute : le temps de saisir un mot de passe. Un réglage
+        illisible laisse les trois minutes par défaut."""
+        for configured, seconds in (("abc", 180), (5, 60), (600, 600)):
+            with self.subTest(configured=configured):
+                self.job.set_config("keycloak_auth_timeout_seconds", configured)
+                outcome, waited = self._wait_for_a_browser_that_never_comes_back()
+                self.assertEqual(outcome, (None, "timeout"))
+                self.assertAlmostEqual(waited, seconds, delta=1)
+
     def test_02b_callback_sent_as_the_browser_opens_is_received(self):
         """Avec une session SSO ouverte, Keycloak redirige aussitôt : le serveur
         de callback écoute déjà quand le navigateur s'ouvre."""
@@ -707,8 +727,9 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         self.assertFalse(self.router.called("POST", "/enroll"))
         self.assertTrue(read_user_config(self.tmpdir).get("enrolled"))
 
-    def _wizard_last_screen(self, dialog=None, browser=_send_callback):
-        """Titre, texte et bouton du dernier écran du wizard, après connexion SSO."""
+    def _wizard_last_screen(self, dialog=None, browser=_send_callback, clicks=()):
+        """Titre, texte et bouton du dernier écran du wizard, après connexion SSO.
+        `clicks` : clics de l'utilisateur en attente, que `browser` peut y ajouter."""
         state = {"step": 4, "cancelled": False}
         screens = []
         dialog = dialog or MagicMock()
@@ -718,6 +739,8 @@ class TestFullEnrollmentFlow(unittest.TestCase):
 
         def click():
             """Le clic arrive avec les événements que pompe l'extension."""
+            while clicks:
+                clicks.pop()()
             if screens and screens[-1][2]:
                 state["step"] += 1
                 dialog.click_on_the_button()
@@ -760,17 +783,25 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         titre affiché, le nombre de pages ouvertes et le dialogue."""
         self._token_endpoint_answers(_LONG_SESSION_NOT_ALLOWED)
         dialog = MagicMock()
-        pages = []
+        pages, clicks = [], []
+
+        def cancel():
+            cancel_button = dialog.getControl("wiz_btn_cancel")
+            cancel_button.addActionListener.call_args.args[0].actionPerformed(None)
 
         def browser(url):
             pages.append(url)
             if len(pages) < number:
                 _send_callback(url)
                 return
-            cancel_button = dialog.getControl("wiz_btn_cancel")
-            cancel_button.addActionListener.call_args.args[0].actionPerformed(None)
+            clicks.append(cancel)
+            # Un clic jamais reçu laisserait le test attendre tout le délai de connexion.
+            unheard = threading.Timer(5, _send_callback, [url], {"error": "access_denied"})
+            self.addCleanup(unheard.cancel)
+            unheard.daemon = True
+            unheard.start()
 
-        title, _, _ = self._wizard_last_screen(dialog, browser)
+        title, _, _ = self._wizard_last_screen(dialog, browser, clicks)
         return title, len(pages), dialog
 
     def test_03i_cancelling_the_sign_in_ends_it_on_either_page(self):
