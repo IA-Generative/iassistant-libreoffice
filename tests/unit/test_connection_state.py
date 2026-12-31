@@ -62,7 +62,7 @@ class _Poste:
             config_ready=lambda: self.calls.append("attendre"), keycloak=lambda: self.keycloak,
             session=self._session, renewable=lambda: self.renewable,
             enrolled=lambda: self.enrolled, reload=self._reload,
-            mints_token=lambda: self.proxy, enroll=self._enroll, ask=self._ask,
+            gives_token=lambda: self.proxy, enroll=self._enroll, ask=self._ask,
             email=lambda: MAIL if self.session else None)
 
     def token(self):
@@ -129,11 +129,6 @@ def test_a_fresh_token_still_refused_is_a_refused_access(make, status):
     assert poste.check() == Connection(State.REFUSED)
 
 
-def test_a_renewed_session_still_refused_is_a_refused_access_even_with_a_silent_dm():
-    poste = _keycloak_mode(statuses={}, renewed="session-neuve", reloaded=None)
-    assert poste.check() == Connection(State.REFUSED)
-
-
 @pytest.mark.parametrize("answered, state", [({}, State.NO_SERVICE), (None, State.UNREACHABLE)],
                          ids=["dm-answers", "dm-silent"])
 def test_no_address_means_no_service_only_when_the_dm_says_so(answered, state):
@@ -166,10 +161,13 @@ def test_each_repair_is_tried_only_once():
     assert poste.calls.count("recharger") == poste.calls.count("enrôler") == 1
 
 
-@pytest.mark.parametrize("dm_token", ["", "jeton-du-dm"], ids=["no-token", "old-token"])
-def test_a_refusal_the_silent_device_management_could_not_repair_is_unreachable(dm_token):
-    """Sans jeton neuf, le refus du service ne dit rien des droits de l'utilisateur."""
-    poste = _Poste(dm_token=dm_token, reloaded=None, statuses={})
+@pytest.mark.parametrize("poste", [
+    _Poste(dm_token="", reloaded=None, statuses={}), _Poste(reloaded=None, statuses={}),
+    _keycloak_mode(renewed="session-neuve", reloaded=None, statuses={})],
+    ids=["no-token", "old-token", "renewed-session"])
+def test_a_refusal_the_silent_device_management_could_not_repair_is_unreachable(poste):
+    """Il aurait pu donner un autre jeton : le refus du service ne dit rien des droits
+    de l'utilisateur."""
     assert poste.check().state is State.UNREACHABLE
     assert "enrôler" not in poste.calls
 

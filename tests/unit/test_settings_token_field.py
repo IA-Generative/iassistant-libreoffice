@@ -709,9 +709,14 @@ def _behind_the_proxy_of_the_dm(tmp_path, network, *tokens, held=None, **pair):
     """Un poste connecté à Keycloak dont le DM émet le jeton du service d'IA : un de
     `tokens` par réponse, None pour une panne du DM. La deuxième reste en vol jusqu'à
     `held.set()`. `pair` remplace des réglages de la paire d'enrôlement du poste."""
-    for position, token in enumerate(tokens):
-        answer = {"status": 503} if token is None else {
-            "body": {"config": {**PROXY, "llmToken": token}}}
+    return _served_by_the_dm(tmp_path, network, *(
+        None if token is None else {**PROXY, "llmToken": token} for token in tokens),
+        held=held, **pair)
+
+
+def _served_by_the_dm(tmp_path, network, *answers, held=None, **pair):
+    for position, answer in enumerate(answers):
+        answer = {"status": 503} if answer is None else {"body": {"config": answer}}
         network.on("GET", "/config/config.json", **answer, hold=held if position == 1 else None)
     network.on("POST", "/enroll", {"relayClientId": "poste-2", "relayClientKey": "cle-2",
                                    "relayKeyExpiresAt": 4102444800})
@@ -782,6 +787,57 @@ def test_a_token_the_dm_could_not_renew_is_not_a_refused_access(tmp_path, networ
     network.on("GET", "/llm/v1/models", status=401)
     job = _behind_the_proxy_of_the_dm(tmp_path, network, "jeton-un", None)
     assert _states(monkeypatch, job) == [UNREACHABLE]
+
+
+# Un DM qui donne la clé du service d'IA au lieu de relayer les demandes : il la retire
+# de sa réponse, et le dit, à un poste dont il n'honore pas la paire d'enrôlement.
+FIXED_KEY = {"llm_base_urls": DM_LLM, **KEYCLOAK, "llm_api_tokens": "cle-du-dm"}
+KEY_WITHHELD = {**FIXED_KEY, "llm_api_tokens": "", "_auth_notice": "authentification requise"}
+
+
+def test_a_workstation_whose_fixed_key_is_withheld_is_enrolled_again(
+        tmp_path, network, monkeypatch):
+    network.on("POST", "/enroll", status=503)
+    network.on("POST", TOKEN, FRESH)
+    network.on("GET", "ia-du-dm.example/v1/models", {"data": []})
+    network.on("GET", "ia-du-dm.example/v1/models", status=401)
+    network.on("GET", "ia-du-dm.example/v1/models", {"data": []})
+    job = _served_by_the_dm(tmp_path, network, KEY_WITHHELD, KEY_WITHHELD, FIXED_KEY)
+    network.settle()
+    assert _states(monkeypatch, job) == [CONNECTED]
+    assert len(network.requests("POST", "/enroll")) == 2
+    assert network.requests("GET", "/models")[-1].header("Authorization") == "Bearer cle-du-dm"
+
+
+def test_a_session_the_service_accepts_needs_no_enrollment(tmp_path, network, monkeypatch):
+    """Le DM retient un autre secret, la clé de télémétrie par exemple : l'assistant
+    marche avec la session, l'état ne touche pas à l'enrôlement."""
+    network.on("POST", "/enroll", status=503)
+    network.on("GET", "/models", {"data": []})
+    job = _served_by_the_dm(tmp_path, network, KEY_WITHHELD)
+    network.settle()
+    assert _states(monkeypatch, job) == [CONNECTED]
+    network.settle()
+    assert len(network.requests("POST", "/enroll")) == 1
+
+
+def test_a_fixed_key_forgotten_while_the_dm_is_down_is_not_a_refused_access(
+        tmp_path, network, monkeypatch):
+    """LibreOffice redémarré pendant une panne du DM : la clé, gardée en mémoire
+    seulement, est perdue, et la session présentée à sa place est refusée."""
+    network.on("GET", "/models", status=401)
+    network.on("POST", TOKEN, FRESH)
+    _served_by_the_dm(tmp_path, network, FIXED_KEY, None)
+    credentials.forget(credentials.DM_LLM_TOKEN)
+    assert _states(monkeypatch, make_job(config_dir=str(tmp_path))) == [UNREACHABLE]
+
+
+def test_a_fixed_key_the_dm_confirms_and_the_service_refuses_is_a_refused_access(
+        tmp_path, network, monkeypatch):
+    network.on("GET", "/models", status=401)
+    network.on("POST", TOKEN, FRESH)
+    job = _served_by_the_dm(tmp_path, network, FIXED_KEY)
+    assert _states(monkeypatch, job) == [REFUSED]
 
 
 def test_a_repair_waits_for_the_configuration_already_asked_for(tmp_path, network, monkeypatch):

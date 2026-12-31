@@ -11,6 +11,8 @@ from collections.abc import Callable
 from enum import Enum, auto
 from typing import Any, NamedTuple
 
+from .. import local_config
+
 # Une récupération de configuration ou un enrôlement déjà lancés par une autre tâche.
 RUNNING_TASK_WAIT_SECONDS = 60
 
@@ -49,7 +51,7 @@ class Workstation(NamedTuple):
     renewable: Callable[[], bool]
     enrolled: Callable[[], bool]
     reload: Callable[[], bool]
-    mints_token: Callable[[], bool]
+    gives_token: Callable[[], bool]
     enroll: Callable[[], Any]
     ask: Callable[[str, str], int | None]
     email: Callable[[], str | None]
@@ -82,7 +84,7 @@ def check(station, service):
 def _state_under_the_dm(station, service):
     keycloak, refused = station.keycloak(), ""
     lacking = _lacking_session(station)
-    if not lacking and not _lacks_token(station, service):
+    if not lacking and (service.token() or not station.gives_token()):
         state = _answer(station, service)
         if state is State.CONNECTED:
             return state
@@ -100,8 +102,9 @@ def _state_under_the_dm(station, service):
     state = _answer(station, service)
     if state is State.NO_SERVICE and not dm_answered:
         return State.UNREACHABLE
-    # Seul le refus d'un jeton que le DM vient de donner parle des droits de l'utilisateur.
-    if state is State.REFUSED and station.mints_token() and not (dm_answered and service.token()):
+    # Tant que le DM peut encore donner un autre jeton, un refus ne dit rien des droits
+    # de l'utilisateur.
+    if state is State.REFUSED and (not dm_answered or _lacks_token(station, service)):
         return State.UNREACHABLE
     return state
 
@@ -117,7 +120,9 @@ def _lacking_session(station, refused=""):
 
 
 def _lacks_token(station, service):
-    return station.mints_token() and not service.token()
+    """Le DM garde pour les postes enrôlés un jeton que celui-ci n'a pas : l'assistant
+    présente sa session à la place, ou rien."""
+    return station.gives_token() and service.token() in ("", station.session(""))
 
 
 def _answer(station, service):
@@ -144,6 +149,10 @@ def workstation(job):
     def keycloak():
         endpoints = job._keycloak_endpoints(config())
         return endpoints if all(endpoints) else None
+
+    def gives_token():
+        settings = local_config.select_settings(config()) or {}
+        return job._llm_proxy_mode() or bool(settings.get("_auth_notice"))
 
     def config_ready():
         job._wait_for_config("settings", span=None, ask=True)
@@ -175,7 +184,7 @@ def workstation(job):
         renewable=lambda: bool(str(read("refresh_token")).strip()),
         enrolled=lambda: job._as_bool(read("enrolled")),
         reload=reload,
-        mints_token=job._llm_proxy_mode,
+        gives_token=gives_token,
         enroll=enroll,
         ask=job._models_status,
         email=email)
