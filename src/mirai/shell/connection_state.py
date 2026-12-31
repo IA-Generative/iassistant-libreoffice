@@ -88,7 +88,7 @@ def _state_under_the_dm(station, service):
         state = _answer(station, service)
         if state is State.CONNECTED:
             return state
-        if state is State.REFUSED:
+        if state is State.REFUSED and station.renewable():
             refused = service.token()
 
     dm_answered = station.reload()

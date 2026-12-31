@@ -202,9 +202,10 @@ def test_a_session_ended_by_keycloak_shows_once_the_service_refuses_it():
     assert poste.check() == Connection(State.EXPIRED)
 
 
-def test_a_refused_session_that_cannot_be_renewed_has_expired():
+def test_a_session_keycloak_never_let_renew_is_still_a_session():
+    """Une connexion sans jeton de renouvellement : se reconnecter donnerait le même refus."""
     poste = _keycloak_mode(statuses={}, renewable=False)
-    assert poste.check() == Connection(State.EXPIRED)
+    assert poste.check() == Connection(State.REFUSED)
 
 
 def test_keycloak_learnt_from_the_reloaded_configuration_asks_for_a_session():

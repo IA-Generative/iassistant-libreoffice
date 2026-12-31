@@ -3199,7 +3199,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
     def _ensure_access_token(self, config_data, interactive=True, refused=""):
         """Jeton d'accès de la session, renouvelée au besoin, ou None. `refused` est
         un jeton que le service d'IA n'accepte plus : la session est renouvelée même
-        s'il n'a pas expiré."""
+        s'il n'a pas expiré, et il est effacé si Keycloak y a mis fin."""
         def read(key):
             return self._get_config_from_file(key, "")
 
@@ -3223,6 +3223,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     self._store_tokens(answer)
                 elif answer.get("error") == "invalid_grant":
                     self.set_config("refresh_token", "")
+                    if refused:
+                        self.set_config("access_token", "")
                     log_to_file("Keycloak session ended: refresh token erased, sign-in required")
             return answer.get("access_token")
 

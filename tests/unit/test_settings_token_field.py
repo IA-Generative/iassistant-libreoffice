@@ -634,6 +634,22 @@ def test_a_sign_in_reconnects_settings(tmp_path, network, monkeypatch):
             EXPIRED, CONNECTED]
 
 
+@pytest.mark.parametrize("answer", [FRESH, {"access_token": FRESH["access_token"]}],
+                         ids=["renewable", "without-renewal"])
+def test_a_user_the_service_refuses_right_after_signing_in_is_sent_to_support(
+        tmp_path, network, monkeypatch, answer):
+    network.on("GET", "ia-du-dm.example/v1/models", {"data": []})
+    network.on("GET", "ia-du-dm.example/v1/models", status=403)
+    network.on("POST", TOKEN, answer)
+    job = _enrolled_with_a_session(tmp_path, network)
+
+    def signs_in(dialog):
+        _click(dialog, *SIGN_IN)
+
+    with patch("webbrowser.open", side_effect=_signs_in):
+        assert _states(monkeypatch, job, signs_in, signs_in)[1:] == [REFUSED, REFUSED]
+
+
 def _types(address, key=""):
     def action(dialog):
         dialog.getControl("edit_endpoint").getModel().Text = address
