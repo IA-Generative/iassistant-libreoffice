@@ -917,6 +917,7 @@ def test_a_repair_waits_for_the_configuration_already_asked_for(tmp_path, networ
     network.on("GET", "/llm/v1/models", {"data": []})
     _behind_the_proxy_of_the_dm(
         tmp_path, network, "jeton-un", "jeton-un", "jeton-deux", held=held)
+    _other_tasks_start_late(monkeypatch)
     job = make_job(config_dir=str(tmp_path), background_refresh=True)
     status, seen = _Status(job), []
 

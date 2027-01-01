@@ -162,7 +162,7 @@ def workstation(job):
         job.runtime.background_enrollment_settled()
 
     def reload():
-        _wait_while(lambda: job._fetching_config)
+        _wait_while(lambda: job._config_refresh_in_progress or job._fetching_config)
         return job._fetch_config(force=True) is not None
 
     def enroll():
