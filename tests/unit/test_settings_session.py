@@ -231,6 +231,7 @@ def test_a_session_opened_as_the_user_cancels_is_checked():
     def user(poste):
         poste.until("Connexion expirée")
         poste.session.act()
+        _wait_for(lambda: "sign in" in poste.asked)
         poste.session.act()
         cancelled.set()
         poste.until("Connecté")
