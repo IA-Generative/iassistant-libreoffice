@@ -693,6 +693,10 @@ def test_in_a_normal_version_the_state_ignores_what_is_typed(tmp_path, network, 
     job = _poste(tmp_path, network)
     assert _states(monkeypatch, job, _types("https://ailleurs.example/v1", "cle-saisie")) == [
         CONNECTED, CONNECTED]
+    checks = [sent for sent in network.requests("GET", "ia-du-dm.example/v1/models")
+              if not sent.on_main_thread]
+    assert {sent.header("Authorization") for sent in checks} == {
+        f"Bearer {SIGNED_IN['access_token']}"}
 
 
 @pytest.mark.usefixtures("developer_version")
