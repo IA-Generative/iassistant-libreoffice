@@ -13,7 +13,10 @@ from src.mirai.shell import model_list
     ({"id": "m", "info": {"meta": {"description": "Précise"}}, "summary": "Vague"}, "Précise"),
     ({"id": "m", "name": "Modèle", "owned_by": "openai"}, ""),
     ({"id": "m", "info": None}, ""),
-], ids=["open-webui", "info", "item", "summary", "the-most-precise", "name-only", "none"])
+    ({"id": "m", "info": "vLLM", "summary": "Rapide"}, "Rapide"),
+    ({"id": "m", "info": {"meta": ["vLLM"], "description": "Rapide"}}, "Rapide"),
+], ids=["open-webui", "info", "item", "summary", "the-most-precise", "name-only", "none",
+        "info-is-a-text", "meta-is-a-list"])
 def test_a_description_is_what_the_service_says_of_the_model(item, description):
     assert model_list.description(item) == description
 

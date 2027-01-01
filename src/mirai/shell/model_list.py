@@ -14,10 +14,16 @@ import time
 REFRESH_AFTER_SECONDS = 300
 
 
+def _details(item, name):
+    """Les détails rangés sous `name` : chaque service d'IA remplit les siens à sa façon."""
+    found = item.get(name)
+    return found if isinstance(found, dict) else {}
+
+
 def description(item):
     """Ce que le service d'IA dit du modèle `item` de sa réponse /models, ou ""."""
-    info = item.get("info") or {}
-    meta = info.get("meta") or {}
+    info = _details(item, "info")
+    meta = _details(info, "meta")
     return str(meta.get("description") or info.get("description")
                or item.get("description") or item.get("summary") or "")
 
