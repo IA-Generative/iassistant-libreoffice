@@ -712,6 +712,24 @@ def test_a_sign_in_that_fails_is_told_in_the_window_and_keeps_the_session(
     assert list(_session_kept(job)) == before
 
 
+def test_a_sign_in_cancelled_before_its_page_opens_opens_no_browser(tmp_path, network):
+    job = _with_an_ended_session(tmp_path, network)
+    window = _Window(job)
+
+    def user(dialog):
+        window.read(dialog)
+        _signs_in_again(dialog)
+        _until(lambda: window.office.loop.queued)
+        dialog.click("Annuler")
+        window.office.loop.drain()
+        assert window.now(dialog) == EXPIRED
+
+    with patch("webbrowser.open") as page:
+        window.open(user)
+        network.settle()
+    assert not page.called
+
+
 @pytest.mark.parametrize("gives_up", [
     lambda dialog: dialog.click("Annuler"), lambda dialog: dialog.escape()],
     ids=["cancel", "close"])

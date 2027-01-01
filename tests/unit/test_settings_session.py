@@ -215,9 +215,11 @@ def test_cancelling_a_sign_in_brings_the_former_situation_back_at_once():
         poste.session.act()
         poste.session.act()
         assert poste.view == before
+        _wait_for(lambda: poste.loop.queued)
+        poste.loop.drain()
+        assert poste.view == before
 
     poste.open_settings(user)
-    assert poste.view.badge == "Connexion expirée" and not poste.view.error
     assert poste.asked.count("check") == 1
 
 
@@ -262,6 +264,29 @@ def test_a_sign_in_waits_for_the_one_just_cancelled_to_end():
 
     poste.open_settings(user)
     assert poste.asked.count("sign in") == 2
+
+
+def test_a_reload_waits_for_the_sign_in_just_cancelled_to_end():
+    """La session qu'elle a peut-être ouverte compte dans ce que le poste redemande."""
+    poste, cancelled = _Poste(EXPIRED, CONNECTED), threading.Event()
+
+    def browser(cancel):
+        cancelled.wait(2)
+        poste.asked.append("signed in")
+
+    poste.browser = browser
+
+    def user(poste):
+        poste.until("Connexion expirée")
+        poste.session.act()
+        _wait_for(lambda: "sign in" in poste.asked)
+        poste.session.act()
+        poste.session.reload()
+        threading.Timer(0.05, cancelled.set).start()
+        poste.until("Connecté")
+
+    poste.open_settings(user)
+    assert poste.asked[2:] == ["sign in", "signed in", "reload", "check", "model"]
 
 
 def _wait_for(happened):
