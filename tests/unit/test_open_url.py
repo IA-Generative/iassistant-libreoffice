@@ -34,6 +34,27 @@ def test_libreoffice_opens_the_url_when_python_finds_no_browser():
     shell.execute.assert_called_once_with(URL, "", URIS_ONLY_WITHOUT_SYSTEM_ERROR_BOX)
 
 
+def test_only_libreoffice_is_asked_through_the_main_thread():
+    """Python attend parfois le navigateur : il ne retient pas le thread principal."""
+    shell, done = MagicMock(), []
+
+    def on_main_thread(work):
+        done.append("main thread")
+        return work()
+
+    shell.execute.side_effect = lambda *_: done.append("LibreOffice")
+    with patch("webbrowser.open", side_effect=lambda url: done.append("Python")):
+        assert open_url(_ctx(shell), URL, on_main_thread) is True
+    assert done == ["Python", "main thread", "LibreOffice"]
+
+
+def test_a_main_thread_that_does_not_answer_opens_nothing():
+    shell = MagicMock()
+    with patch("webbrowser.open", return_value=False):
+        assert open_url(_ctx(shell), URL, MagicMock(side_effect=TimeoutError)) is False
+    shell.execute.assert_not_called()
+
+
 def test_libreoffice_opens_the_url_when_python_raises():
     shell = MagicMock()
     with patch("webbrowser.open", side_effect=OSError("no browser")):

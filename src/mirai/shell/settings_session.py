@@ -201,10 +201,14 @@ def services_of(job):
         client, _ = sign_in.client_of(job, job._fetch_config() or {})
         if not client:
             return "no_keycloak_client"
+
+        def browse(url):
+            return not cancel.is_set() and open_url(
+                job.ctx, url,
+                lambda opening: on_main_thread(lambda: cancel.is_set() or opening()))
+
         opened, error = sign_in.open_session(
-            job, client, cancel_event=cancel,
-            browse=lambda url: on_main_thread(
-                lambda: not cancel.is_set() and open_url(job.ctx, url)),
+            job, client, cancel_event=cancel, browse=browse,
             wanted=lambda: not cancel.is_set())
         if not opened:
             return error or "no_token"

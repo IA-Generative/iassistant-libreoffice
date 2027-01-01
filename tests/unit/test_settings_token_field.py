@@ -274,7 +274,7 @@ def _comes_back_with(answer):
 _signs_in = _comes_back_with("code=code-neuf")
 
 
-def _enrolled_with_a_session(tmp_path, network, confirms=True, then=(), **served):
+def _enrolled_with_a_session(tmp_path, network, confirms=True, then=(), held=None, **served):
     """Un poste enrôlé, connecté à Keycloak ; l'utilisateur confirme, ou non,
     l'ouverture du navigateur quand Paramètres la lui propose."""
     with socket.socket() as probe:
@@ -284,7 +284,7 @@ def _enrolled_with_a_session(tmp_path, network, confirms=True, then=(), **served
         "llm_base_urls": DM_LLM, **KEYCLOAK, "keycloakClientId": "bureautique",
         "keycloak_redirect_uri": callback, "keycloak_allowed_redirect_uri": callback, **served}
     job = _under_a_dm(tmp_path, network, served, then=[{**served, **answer} for answer in then],
-                      access_token=SESSION, refresh_token="renouvellement-1")
+                      held=held, access_token=SESSION, refresh_token="renouvellement-1")
     toolkit = job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
     toolkit.createMessageBox.return_value.execute.return_value = 1 if confirms else 0
     return job
@@ -670,19 +670,45 @@ def test_the_model_shown_is_the_one_the_assistant_uses(
     assert json.loads(request.data)["model"] == name
 
 
-def test_the_sign_in_page_opens_from_the_main_thread_without_another_box(tmp_path, network):
-    """LibreOffice ouvre la page quand Python ne trouve pas de navigateur : il ne
-    s'appelle que du thread principal."""
-    job, threads = _with_an_ended_session(tmp_path, network, FRESH), []
+def _shell(job):
+    """Le service par lequel LibreOffice ouvre une page."""
+    return job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+
+
+def test_the_window_answers_while_the_browser_starts(tmp_path, network):
+    """Python attend parfois plusieurs secondes un navigateur qui démarre."""
+    job, started = _with_an_ended_session(tmp_path, network, FRESH), threading.Event()
+    window, waited = _Window(job), []
 
     def browser(url):
-        threads.append(threading.current_thread())
+        waited.append(started.wait(2))
         return _signs_in(url)
 
-    with patch("webbrowser.open", side_effect=browser):
+    def user(dialog):
+        window.read(dialog)
+        _signs_in_again(dialog)
+        _until(lambda: page.called)
+        window.office.loop.drain()
+        started.set()
+        assert window.read(dialog) == CONNECTED
+
+    with patch("webbrowser.open", side_effect=browser) as page:
+        window.open(user)
+    assert waited == [True]
+    assert _message_boxes(job) == []
+
+
+def test_libreoffice_opens_the_page_from_the_main_thread(tmp_path, network):
+    job, threads = _with_an_ended_session(tmp_path, network, FRESH), []
+
+    def opens(url, *_):
+        threads.append(threading.current_thread())
+        _signs_in(url)
+
+    _shell(job).execute.side_effect = opens
+    with patch("webbrowser.open", return_value=False):
         assert _situations(job, _signs_in_again) == [EXPIRED, CONNECTED]
     assert threads == [threading.main_thread()]
-    assert _message_boxes(job) == []
 
 
 @pytest.mark.parametrize("browser, exchange, error", [
@@ -712,7 +738,34 @@ def test_a_sign_in_that_fails_is_told_in_the_window_and_keeps_the_session(
     assert list(_session_kept(job)) == before
 
 
-def test_a_sign_in_cancelled_before_its_page_opens_opens_no_browser(tmp_path, network):
+def test_a_sign_in_cancelled_while_the_configuration_is_read_opens_no_page(
+        tmp_path, network, later):
+    """Une configuration reçue il y a longtemps est redemandée avant la connexion."""
+    held = HeldAnswer()
+    held.set()
+    job = _with_an_ended_session(tmp_path, network, then=[{}], held=held)
+    window = _Window(job)
+
+    def user(dialog):
+        window.read(dialog)
+        later(3600)
+        held.clear()
+        network.sent.clear()
+        _signs_in_again(dialog)
+        _until(lambda: network.requests("GET", "/config"))
+        dialog.click("Annuler")
+        held.set()
+        network.settle()
+        window.office.loop.drain()
+        assert window.now(dialog) == EXPIRED
+
+    with patch("webbrowser.open") as page:
+        window.open(user)
+    assert not page.called
+    assert not _shell(job).execute.called
+
+
+def test_a_sign_in_cancelled_before_libreoffice_opens_the_page_opens_none(tmp_path, network):
     job = _with_an_ended_session(tmp_path, network)
     window = _Window(job)
 
@@ -722,12 +775,12 @@ def test_a_sign_in_cancelled_before_its_page_opens_opens_no_browser(tmp_path, ne
         _until(lambda: window.office.loop.queued)
         dialog.click("Annuler")
         window.office.loop.drain()
+        network.settle()
         assert window.now(dialog) == EXPIRED
 
-    with patch("webbrowser.open") as page:
+    with patch("webbrowser.open", return_value=False):
         window.open(user)
-        network.settle()
-    assert not page.called
+    assert not _shell(job).execute.called
 
 
 @pytest.mark.parametrize("gives_up", [
