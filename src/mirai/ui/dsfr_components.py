@@ -11,6 +11,7 @@ la fille du contrôle, pas sa voisine : LibreOffice range une nouvelle venue sou
 voisines déjà là.
 """
 
+from bisect import bisect_right
 from typing import NamedTuple
 
 import uno
@@ -184,9 +185,9 @@ class Page:
     def _cut(self, text, style, width):
         if self.measure(text, style) <= width:
             return text
-        while text and self.measure(text + "…", style) > width:
-            text = text[:-1]
-        return text.rstrip() + "…"
+        kept = bisect_right(range(1, len(text) + 1), width,
+                            key=lambda count: self.measure(text[:count] + "…", style))
+        return text[:kept].rstrip() + "…"
 
     def icon(self, path, size, colour):
         """Dessinée à la taille affichée : LibreOffice en fait une image."""

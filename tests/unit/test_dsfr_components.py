@@ -235,6 +235,16 @@ def test_a_long_text_goes_on_the_next_line_then_is_cut():
     assert page.wrap("", dsfr.BODY, 80) == []
 
 
+def test_an_endless_text_is_cut_in_a_few_measures():
+    """Mesurer un texte prend du temps au thread principal."""
+    page, measured = _page(), []
+    measure = page.measure
+    page.measure = lambda text, style: measured.append(text) or measure(text, style)
+    assert page.wrap("mot " * 5000, dsfr.BODY, 80, lines=2) == ["mot mot", "mot mot m…"]
+    assert page.wrap("m" * 20000, dsfr.BODY, 80) == ["mmmmmmmmm…"]
+    assert len(measured) < 50
+
+
 def test_a_screen_reader_gets_real_texts_and_buttons():
     """Le badge s'affiche en capitales et se lit en minuscules ; un texte coupé à
     l'écran se lit en entier."""
