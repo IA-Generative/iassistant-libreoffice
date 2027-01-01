@@ -204,7 +204,8 @@ def services_of(job):
         opened, error = sign_in.open_session(
             job, client, cancel_event=cancel,
             browse=lambda url: on_main_thread(
-                lambda: not cancel.is_set() and open_url(job.ctx, url)))
+                lambda: not cancel.is_set() and open_url(job.ctx, url)),
+            wanted=lambda: not cancel.is_set())
         if not opened:
             return error or "no_token"
         job._ensure_device_management_state_async()

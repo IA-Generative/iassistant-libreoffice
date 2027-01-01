@@ -46,12 +46,15 @@ def client_of(job, config_data):
     return Client(auth_endpoint, token_endpoint, client_id, redirect_uri), []
 
 
-def open_session(job, client, tick=None, cancel_event=None, browse=None):
+def open_session(job, client, tick=None, cancel_event=None, browse=None,
+                 wanted=lambda: True):
     """Ouvre la page de connexion et attend l'utilisateur. Rend le jeton d'accès de
     la session neuve, qui remplace alors l'ancienne, et le motif d'un échec, qui la
     laisse en place. `tick` est appelé pendant l'attente ; `cancel_event`, levé par
     l'appelant, y met fin ; `browse(url)` ouvre la page à la place de cette fonction,
-    qu'un thread de fond peut alors appeler, et dit si un navigateur l'a prise."""
+    qu'un thread de fond peut alors appeler, et dit si un navigateur l'a prise.
+    `wanted()`, demandé une fois les jetons reçus, est faux quand l'utilisateur a
+    renoncé entre-temps : ils ne sont pas gardés."""
     browse = browse or (lambda url: open_url(job.ctx, url))
     timeout = _timeout_seconds(job)
 
@@ -82,6 +85,8 @@ def open_session(job, client, tick=None, cancel_event=None, browse=None):
         return answer if isinstance(answer, dict) else {}
 
     answer = sso_session.sign_in(ask, log_to_file)
+    if not wanted():
+        return None, "cancelled_by_user"
     if answer.get("access_token"):
         job._store_tokens(answer, new_session=True)
     return answer.get("access_token"), answer.get("error")

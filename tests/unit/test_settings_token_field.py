@@ -756,6 +756,39 @@ def test_a_sign_in_given_up_keeps_the_session_and_frees_the_browser_port(
             ("127.0.0.1", urllib.parse.urlsplit(query["redirect_uri"]).port)) != 0
 
 
+@pytest.mark.parametrize("gives_up", [
+    lambda dialog: dialog.click("Annuler"), lambda dialog: dialog.escape()],
+    ids=["cancel", "close"])
+def test_a_sign_in_given_up_while_keycloak_answers_keeps_the_session(
+        tmp_path, network, gives_up):
+    """L'utilisateur est revenu du navigateur, et Keycloak tarde à donner les jetons."""
+    held, before = HeldAnswer(), []
+    job = _with_an_ended_session(tmp_path, network)
+    network.on("POST", TOKEN, FRESH, hold=held)
+    window = _Window(job)
+
+    def user(dialog):
+        window.read(dialog)
+        before.extend(_session_kept(job))
+        asked = len(network.requests("POST", TOKEN))
+        _signs_in_again(dialog)
+        _until(lambda: window.office.loop.drain()
+               or len(network.requests("POST", TOKEN)) > asked)
+        gives_up(dialog)
+        if not dialog.closed:
+            held.set()
+            network.settle()
+            window.office.loop.drain()
+            assert window.now(dialog) == EXPIRED
+
+    with patch("webbrowser.open", side_effect=_signs_in):
+        window.open(user)
+    held.set()
+    network.settle()
+    assert list(_session_kept(job)) == before
+    assert not network.requests("POST", "/enroll")
+
+
 def test_settings_opens_before_the_services_answer(tmp_path, network):
     held = HeldAnswer()
     job = _poste(tmp_path, network, models={"body": {"data": []}, "hold": held})
