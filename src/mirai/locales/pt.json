@@ -294,7 +294,7 @@
   "palette.how_rewritten": "reescrito",
   "palette.document_summary": "Documento {how}: {before} → {after} parágrafo(s){kept}. Ctrl+Z para desfazer.",
   "palette.document_composed": "Texto adicionado ao documento: {count} parágrafo(s). Ctrl+Z para desfazer.",
-  "palette.budget_starved": "\n⚠ Este modelo gastou todo o orçamento raciocinando sem produzir uma resposta. O documento não foi modificado. Experimente um modelo que raciocine menos (Configurações), ou uma solicitação sobre parte do documento.",
+  "palette.budget_starved": "\n⚠ Este modelo gastou todo o orçamento raciocinando sem produzir uma resposta. O documento não foi modificado. Experimente uma solicitação sobre parte do documento.",
   "palette.unusable": "\n⚠ Resposta inutilizável — o documento não foi modificado.",
   "palette.journal_budget_starved": "✗ Orçamento esgotado pelo raciocínio",
   "palette.journal_unusable": "✗ Resposta inutilizável",

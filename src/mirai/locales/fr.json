@@ -294,7 +294,7 @@
   "palette.how_rewritten": "réécrit",
   "palette.document_summary": "Document {how} : {before} → {after} paragraphe(s){kept}. Ctrl+Z pour annuler.",
   "palette.document_composed": "Texte ajouté au document : {count} paragraphe(s). Ctrl+Z pour annuler.",
-  "palette.budget_starved": "\n⚠ Ce modèle a consacré tout son budget à réfléchir sans produire de réponse. Le document n'a pas été modifié. Essayez un modèle qui raisonne moins (Paramètres), ou une demande portant sur une partie du document.",
+  "palette.budget_starved": "\n⚠ Ce modèle a consacré tout son budget à réfléchir sans produire de réponse. Le document n'a pas été modifié. Essayez une demande portant sur une partie du document.",
   "palette.unusable": "\n⚠ Réponse inexploitable — le document n'a pas été modifié.",
   "palette.journal_budget_starved": "✗ Budget épuisé par le raisonnement",
   "palette.journal_unusable": "✗ Réponse inexploitable",

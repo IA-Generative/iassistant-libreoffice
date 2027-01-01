@@ -294,7 +294,7 @@
   "palette.how_rewritten": "已重写",
   "palette.document_summary": "文档{how}：{before} → {after} 段{kept}。Ctrl+Z 可撤销。",
   "palette.document_composed": "已向文档添加文本：{count} 段。按 Ctrl+Z 撤销。",
-  "palette.budget_starved": "\n⚠ 该模型将全部额度用于推理，未产生任何回答。文档未被修改。请尝试推理较少的模型（设置），或针对文档局部的要求。",
+  "palette.budget_starved": "\n⚠ 该模型将全部额度用于推理，未产生任何回答。文档未被修改。请尝试针对文档局部的要求。",
   "palette.unusable": "\n⚠ 回答无法使用 — 文档未被修改。",
   "palette.journal_budget_starved": "✗ 额度被推理耗尽",
   "palette.journal_unusable": "✗ 回答无法使用",

@@ -294,7 +294,7 @@
   "palette.how_rewritten": "rewritten",
   "palette.document_summary": "Document {how}: {before} → {after} paragraph(s){kept}. Ctrl+Z to undo.",
   "palette.document_composed": "Text added to the document: {count} paragraph(s). Ctrl+Z to undo.",
-  "palette.budget_starved": "\n⚠ This model spent its entire budget reasoning without producing an answer. The document was not modified. Try a model that reasons less (Settings), or a request targeting part of the document.",
+  "palette.budget_starved": "\n⚠ This model spent its entire budget reasoning without producing an answer. The document was not modified. Try a request targeting part of the document.",
   "palette.unusable": "\n⚠ Unusable reply — the document was not modified.",
   "palette.journal_budget_starved": "✗ Budget exhausted by reasoning",
   "palette.journal_unusable": "✗ Unusable reply",
