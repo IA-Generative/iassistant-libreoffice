@@ -101,7 +101,8 @@ def _open_settings(monkeypatch, job, script):
     for module in ("awt.PosSize", "awt.PushButtonType", "util.MeasureUnit"):
         monkeypatch.setitem(sys.modules, "com.sun.star." + module, MagicMock())
     monkeypatch.setattr(entrypoint, "pump_events", lambda *args: None)
-    monkeypatch.setattr(entrypoint.time, "sleep", lambda seconds: None)
+    # Une attente brève, pas nulle : les tâches de fond ont besoin du processeur.
+    monkeypatch.setattr(entrypoint.time, "sleep", lambda seconds: threading.Event().wait(0.001))
     job.trigger("settings")
 
 
@@ -932,6 +933,29 @@ def test_a_repair_waits_for_the_configuration_already_asked_for(tmp_path, networ
     assert not held.timed_out
     assert network.requests("GET", "/llm/v1/models")[-1].header("Authorization") == (
         "Bearer jeton-deux")
+
+
+def test_the_configuration_can_be_reloaded_while_the_state_is_checked(
+        tmp_path, network, monkeypatch):
+    """La vérification redemande elle aussi la configuration après une erreur."""
+    held = HeldAnswer()
+    network.on("GET", "/llm/v1/models", {"data": [{"id": "modele"}]})
+    network.on("GET", "/llm/v1/models", status=500)
+    network.on("GET", "/llm/v1/models", {"data": [{"id": "modele"}]})
+    job = _behind_the_proxy_of_the_dm(
+        tmp_path, network, "jeton-un", "jeton-deux", "jeton-trois", held=held)
+    status, seen = _Status(job), []
+
+    def script(dialog):
+        _until(lambda: len(network.requests("GET", "/config/config.json")) == 2)
+        seen.append(status.now(dialog))
+        threading.Timer(0.1, held.set).start()
+        _click(dialog, "btn_reload_config", "reload_config")
+        seen.append(status.read(dialog))
+
+    _open_settings(monkeypatch, job, script)
+    assert _message_boxes(job) == []
+    assert seen == ["Vérification…", CONNECTED]
 
 
 def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(

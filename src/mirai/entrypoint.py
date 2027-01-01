@@ -3930,7 +3930,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if cancel_flag and cancel_flag.get("cancel"):
             log_to_file("Reload config: canceled before fetch")
             return {}
-        config_data = self._fetch_config(force=True)
+        config_data = connection_state.reload_config(self)
         if not config_data:
             log_to_file("Reload config: failed to fetch config_data")
             return {}

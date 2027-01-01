@@ -162,8 +162,7 @@ def workstation(job):
         job.runtime.background_enrollment_settled()
 
     def reload():
-        _wait_while(lambda: job._config_refresh_in_progress or job._fetching_config)
-        return job._fetch_config(force=True) is not None
+        return reload_config(job) is not None
 
     def enroll():
         # Le DM révoque une paire quand il émet la suivante : pas de second
@@ -190,6 +189,13 @@ def workstation(job):
         enroll=enroll,
         ask=job._models_status,
         email=email)
+
+
+def reload_config(job):
+    """La configuration redemandée au Device Management, ou None. Une récupération déjà
+    en route ferait échouer celle-ci : elle passe d'abord."""
+    _wait_while(lambda: job._config_refresh_in_progress or job._fetching_config)
+    return job._fetch_config(force=True)
 
 
 def _wait_while(running):
