@@ -29,6 +29,7 @@
   "settings.say_support": "Entre em contato com o seu suporte.",
   "settings.error_reload": "Não foi possível recarregar a configuração. Tente novamente mais tarde.",
   "settings.error_sign_in_timeout": "A conexão demorou demais. Tente novamente.",
+  "settings.error_sign_in_busy": "Outra conexão já está em andamento. Conclua-a ou cancele-a e tente novamente.",
   "settings.error_sign_in": "A conexão falhou. Entre em contato com o seu suporte.",
   "settings.status_checking": "Verificando…",
   "settings.status_connected": "Conectado",

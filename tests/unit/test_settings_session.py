@@ -316,9 +316,11 @@ def test_a_sign_in_cancelled_before_it_starts_opens_no_browser():
     ("timeout", "La connexion n'a pas abouti à temps. Réessayez."),
     ("browser_unavailable", "Aucun navigateur n'a pu être ouvert sur ce poste.\n\n"
                             "Définissez un navigateur par défaut, puis réessayez."),
+    ("callback_server_error",
+     "Une autre connexion est déjà en cours. Terminez-la ou annulez-la, puis réessayez."),
     ("access_denied", "La connexion a échoué. Contactez votre support."),
     (RuntimeError("motif technique"), "La connexion a échoué. Contactez votre support."),
-], ids=["timeout", "no-browser", "denied", "broken"])
+], ids=["timeout", "no-browser", "already-under-way", "denied", "broken"])
 def test_a_failed_sign_in_is_told_beside_the_former_situation(reason, text):
     poste = _Poste(EXPIRED)
 

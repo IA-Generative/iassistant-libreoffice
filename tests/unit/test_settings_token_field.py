@@ -389,6 +389,13 @@ def _no_browser(job, later):
     return lambda url: False
 
 
+def _another_sign_in_waits(job, later):
+    port = urllib.parse.urlsplit(job.get_config("keycloak_redirect_uri", "")).port
+    # Gardé par le poste, donc ouvert jusqu'à la fin du test.
+    job.other_sign_in = socket.create_server(("127.0.0.1", port))
+    return lambda url: pytest.fail("aucune page ne s'ouvre")
+
+
 def _user_never_comes_back(job, later):
     # Le délai court à partir de l'ouverture de la page.
     return lambda url: threading.Timer(0.1, later, [200]).start() or True
@@ -717,7 +724,8 @@ def test_libreoffice_opens_the_page_from_the_main_thread(tmp_path, network):
     (lambda *_: _comes_back_with("error=access_denied"), None, "settings.error_sign_in"),
     (lambda *_: _signs_in, {"status": 400, "body": {"error": "invalid_grant"}},
      "settings.error_sign_in"),
-], ids=["timed-out", "no-browser", "denied", "refused-code"])
+    (_another_sign_in_waits, None, "settings.error_sign_in_busy"),
+], ids=["timed-out", "no-browser", "denied", "refused-code", "already-under-way"])
 def test_a_sign_in_that_fails_is_told_in_the_window_and_keeps_the_session(
         tmp_path, network, later, browser, exchange, error):
     job = _with_an_ended_session(tmp_path, network)
