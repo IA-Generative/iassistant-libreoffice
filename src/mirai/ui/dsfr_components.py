@@ -404,6 +404,11 @@ class Button(_Component):
         self._place(x - _RING_ROOM, y - _RING_ROOM, self.width(label) + 2 * _RING_ROOM,
                     BUTTON_HEIGHT + 2 * _RING_ROOM)
 
+    def hide(self):
+        # Rien ne dira que la souris quitte un bouton qui disparaît sous elle.
+        self._hovered = self._pressed = False
+        super().hide()
+
     def enable(self, enabled):
         self._model.Enabled = self._enabled = enabled
         if not enabled:

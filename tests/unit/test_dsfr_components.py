@@ -86,6 +86,18 @@ def test_a_button_that_cannot_be_used(kind, background, border):
     assert pressed == []
 
 
+def test_a_button_taken_away_under_the_mouse_comes_back_at_rest():
+    """Aucun événement ne dit que la souris quitte un bouton qui disparaît."""
+    page = _page()
+    button = page.button("bouton", lambda: None)
+    page.open(None)
+    button.show("Se connecter", "primary", 0, 0)
+    page.dialog.controls["bouton"].drawing.mouse("mouseEntered")
+    button.hide()
+    button.show("Se connecter", "primary", 0, 0)
+    assert _rects(page.dialog.drawn("bouton"), BLUE) == [(0, 0, 128, 40)]
+
+
 def test_only_the_keyboard_shows_the_focus_ring():
     page = _page()
     control = _button(page)
