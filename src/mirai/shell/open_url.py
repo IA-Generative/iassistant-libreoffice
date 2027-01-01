@@ -1,8 +1,9 @@
 """Ouverture d'une URL dans le navigateur de l'utilisateur.
 
 Python d'abord : `webbrowser.open` rend False, sans lever, quand il ne trouve
-aucun navigateur, et attend parfois plusieurs secondes celui qu'il démarre. LibreOffice ensuite, par `SystemShellExecute`. Le journal ne
-reçoit jamais l'URL : LibreOffice la recopie dans le texte de ses exceptions.
+aucun navigateur, et attend parfois plusieurs secondes celui qu'il démarre.
+LibreOffice ensuite, par `SystemShellExecute`. Le journal ne reçoit jamais l'URL :
+LibreOffice la recopie dans le texte de ses exceptions.
 """
 
 import logging
