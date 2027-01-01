@@ -288,7 +288,8 @@ class FakeOffice:
             "com.sun.star.awt.AsyncCallback": lambda: self.loop,
             "com.sun.star.awt.UnoControlDialog": lambda: _Dialog(self),
             "com.sun.star.awt.UnoControlDialogModel": _DialogModel,
-            "com.sun.star.frame.Desktop": lambda: SimpleNamespace(getCurrentFrame=lambda: None),
+            "com.sun.star.frame.Desktop": lambda: SimpleNamespace(
+                getCurrentFrame=lambda: None, getCurrentComponent=lambda: None),
             "com.sun.star.graphic.GraphicProvider": lambda: SimpleNamespace(
                 queryGraphic=lambda media: media[0].Value.decode()),
         }
@@ -296,6 +297,9 @@ class FakeOffice:
 
     def getServiceManager(self):
         return self
+
+    def offers(self, name):
+        return name in self._services
 
     def createInstanceWithContext(self, name, _ctx):
         return self._services[name]()

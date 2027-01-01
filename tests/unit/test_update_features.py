@@ -375,7 +375,7 @@ def test_the_menu_actions_outside_the_assistant_ignore_the_flags(
     assert _open_assistant(new_job, network, _WriterDocument()) == [SWITCHED_OFF]
     job = new_job()
     ran = []
-    job.settings_box = lambda _title: ran.append("settings") or {}
+    monkeypatch.setattr(entrypoint, "open_settings", lambda _job: ran.append("settings"))
     job._show_about_dialog = lambda: ran.append("AboutDialog")
     monkeypatch.setattr(entrypoint, "open_url",
                         lambda _ctx, url: ran.append(("Documentation", url)) or True)

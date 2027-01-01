@@ -169,6 +169,7 @@ from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
 from .shell.settings_result import apply_settings_result
+from .shell.settings_session import open_settings
 from .shell.status_line import StatusLine
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
@@ -5517,7 +5518,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         try:
             if action == "settings":
                 self._send_telemetry("OpenSettings", {"action": "open_settings"})
-                apply_settings_result(self, self.settings_box("Settings"))
+                if config_store.user_sets_service(self._local_config()):
+                    apply_settings_result(self, self.settings_box("Settings"))
+                else:
+                    open_settings(self)
             elif action == "AboutDialog":
                 self._send_telemetry("AboutDialog", {"action": "about"})
                 self._show_about_dialog()
