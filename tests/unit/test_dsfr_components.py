@@ -124,6 +124,14 @@ def test_a_button_acts_once_per_gesture(act):
     assert pressed == [act]
 
 
+def test_a_double_click_acts_once():
+    """Un bouton qui change de rôle au premier clic ne reçoit pas le second."""
+    page, pressed = _page(), []
+    _button(page, press=lambda: pressed.append(1))
+    page.dialog.double_click("Se connecter")
+    assert pressed == [1]
+
+
 def test_releasing_the_mouse_elsewhere_gives_up():
     pressed = []
     drawing = _button(_page(), press=lambda: pressed.append(1)).drawing

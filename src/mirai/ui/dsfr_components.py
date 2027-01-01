@@ -491,7 +491,9 @@ class _Gestures(unohelper.Base, XActionListener, XFocusListener, XMouseListener)
         self._button.hover(False)
 
     def mousePressed(self, event):
-        if event.Buttons == _LEFT_BUTTON:
+        # Le second clic d'un double-clic tomberait sur un bouton qui vient peut-être de
+        # changer de rôle.
+        if event.Buttons == _LEFT_BUTTON and event.ClickCount == 1:
             self._button.hold(True)
             self._button.focus()
 

@@ -88,9 +88,10 @@ class _Drawing:
             painter.windowPaint(None)
         return self.graphics.drawn
 
-    def mouse(self, event, x=1, y=1, buttons=1):
+    def mouse(self, event, x=1, y=1, buttons=1, clicks=1):
         for listener in self.mice:
-            getattr(listener, event)(SimpleNamespace(X=x, Y=y, Buttons=buttons))
+            getattr(listener, event)(
+                SimpleNamespace(X=x, Y=y, Buttons=buttons, ClickCount=clicks))
 
 
 class _Control:
@@ -226,6 +227,13 @@ class _Dialog:
         if control.usable:
             for event in ("mouseEntered", "mousePressed", "mouseReleased"):
                 control.drawing.mouse(event)
+
+    def double_click(self, label):
+        """LibreOffice numérote les clics rapprochés au même endroit."""
+        drawing = self.button(label).drawing
+        for clicks in (1, 2):
+            for event in ("mousePressed", "mouseReleased"):
+                drawing.mouse(event, clicks=clicks)
 
     def press(self, label):
         """Espace ou Entrée sur le bouton `label`, une fois atteint par Tab."""
