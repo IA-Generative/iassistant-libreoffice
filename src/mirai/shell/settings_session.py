@@ -68,7 +68,8 @@ def _sign_in_error(reason):
     if reason == "browser_unavailable":
         return _t("msg.no_browser")
     if reason == "callback_server_error":
-        # Le port du retour est pris : la connexion demandée au démarrage attend encore.
+        # Le port du retour est pris ou refusé, le plus souvent par une connexion
+        # demandée ailleurs, comme celle du démarrage.
         return _t("settings.error_sign_in_busy")
     return _t("settings.error_sign_in")
 

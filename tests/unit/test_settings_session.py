@@ -317,7 +317,8 @@ def test_a_sign_in_cancelled_before_it_starts_opens_no_browser():
     ("browser_unavailable", "Aucun navigateur n'a pu être ouvert sur ce poste.\n\n"
                             "Définissez un navigateur par défaut, puis réessayez."),
     ("callback_server_error",
-     "Une autre connexion est déjà en cours. Terminez-la ou annulez-la, puis réessayez."),
+     "Une autre connexion est peut-être déjà en cours. Terminez-la ou annulez-la, puis "
+     "réessayez. Si le problème persiste, contactez votre support."),
     ("access_denied", "La connexion a échoué. Contactez votre support."),
     (RuntimeError("motif technique"), "La connexion a échoué. Contactez votre support."),
 ], ids=["timeout", "no-browser", "already-under-way", "denied", "broken"])

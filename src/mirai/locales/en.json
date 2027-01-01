@@ -29,7 +29,7 @@
   "settings.say_support": "Contact your support team.",
   "settings.error_reload": "Unable to reload the configuration. Try again later.",
   "settings.error_sign_in_timeout": "Signing in took too long. Try again.",
-  "settings.error_sign_in_busy": "Another sign-in is already under way. Finish it or cancel it, then try again.",
+  "settings.error_sign_in_busy": "Another sign-in may already be under way. Finish it or cancel it, then try again. If the problem persists, contact your support team.",
   "settings.error_sign_in": "Sign-in failed. Contact your support team.",
   "settings.status_checking": "Checking…",
   "settings.status_connected": "Connected",

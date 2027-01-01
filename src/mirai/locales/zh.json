@@ -29,7 +29,7 @@
   "settings.say_support": "请联系技术支持。",
   "settings.error_reload": "无法重新加载配置。请稍后重试。",
   "settings.error_sign_in_timeout": "登录超时。请重试。",
-  "settings.error_sign_in_busy": "另一个登录正在进行中。请先完成或取消它，然后重试。",
+  "settings.error_sign_in_busy": "可能已有登录正在进行。请完成或取消后重试，仍有问题请联系技术支持。",
   "settings.error_sign_in": "登录失败。请联系技术支持。",
   "settings.status_checking": "正在检查…",
   "settings.status_connected": "已连接",
