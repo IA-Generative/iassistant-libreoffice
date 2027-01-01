@@ -27,7 +27,8 @@ class _Poste:
         self.loop = FakeAsyncCallback()
         self.session = SettingsSession(
             FakeUnoContext(self.loop),
-            Services(self._check, self._model, self._reload, self._sign_in), self.logged.append)
+            Services(self._check, self._model, self._reload, self._sign_in), self.logged.append,
+            browser=threading.Lock())
 
     def open_settings(self, user):
         self.user = user
@@ -288,6 +289,22 @@ def test_a_reload_waits_for_the_sign_in_just_cancelled_to_end():
 
     poste.open_settings(user)
     assert poste.asked[2:] == ["sign in", "signed in", "reload", "check", "model"]
+
+
+def test_a_reload_still_waiting_when_the_window_closes_asks_nothing():
+    poste, ended = _Poste(EXPIRED), threading.Event()
+    poste.browser = lambda cancel: ended.wait(2) and "cancelled_by_user"
+
+    def user(poste):
+        poste.until("Connexion expirée")
+        poste.session.act()
+        _wait_for(lambda: "sign in" in poste.asked)
+        poste.session.act()
+        poste.session.reload()
+        threading.Timer(0.05, ended.set).start()
+
+    poste.open_settings(user)
+    assert "reload" not in poste.asked
 
 
 def _wait_for(happened):

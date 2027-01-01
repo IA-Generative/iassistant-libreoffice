@@ -901,6 +901,35 @@ def test_a_sign_in_given_up_while_keycloak_answers_keeps_the_session(
     assert not network.requests("POST", "/enroll")
 
 
+def test_a_sign_in_waits_for_the_one_given_up_by_closing_settings(tmp_path, network):
+    """Un navigateur qui démarre retient Python, et avec lui le port du retour."""
+    job, started = _with_an_ended_session(tmp_path, network, FRESH), threading.Event()
+    window, pages = _Window(job), []
+
+    def browser(url):
+        pages.append(url)
+        return _signs_in(url) if len(pages) > 1 else started.wait(2)
+
+    def gives_up(dialog):
+        window.read(dialog)
+        _signs_in_again(dialog)
+        _until(lambda: window.office.loop.drain() or pages)
+        dialog.escape()
+
+    def comes_back(dialog):
+        assert window.read(dialog) == EXPIRED
+        _signs_in_again(dialog)
+        threading.Timer(0.1, started.set).start()
+        assert window.read(dialog) == CONNECTED
+        assert not window.says(dialog, "error")
+
+    with patch("webbrowser.open", side_effect=browser):
+        window.open(gives_up)
+        window.open(comes_back)
+    network.settle()
+    assert len(pages) == 2
+
+
 def test_settings_opens_before_the_services_answer(tmp_path, network):
     held = HeldAnswer()
     job = _poste(tmp_path, network, models={"body": {"data": []}, "hold": held})

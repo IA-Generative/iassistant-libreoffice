@@ -75,9 +75,10 @@ def _sign_in_error(reason):
 
 
 class SettingsSession:
-    """De l'ouverture de la fenêtre à sa fermeture."""
+    """De l'ouverture de la fenêtre à sa fermeture. `browser`, un verrou du processus,
+    est tenu le temps d'une connexion : le retour du navigateur n'a qu'un port."""
 
-    def __init__(self, ctx, services, log):
+    def __init__(self, ctx, services, log, browser):
         self._services = services
         self._log = log
         self._task = LatestTask(ctx, log)
@@ -87,8 +88,7 @@ class SettingsSession:
         self._settled = View(checking, "info", model=checking, model_known=False)
         self._cancel = None
         self._reloading = False
-        # Une connexion tient le port du retour jusqu'à sa fin, même annulée.
-        self._browser = threading.Lock()
+        self._browser = browser
 
     def run(self, window, parent):
         self._window = window
@@ -168,7 +168,7 @@ class SettingsSession:
     def _reload(self, wanted):
         # Une connexion annulée à l'instant a pu aboutir : la vérification la verra.
         with self._browser:
-            answered = self._services.reload()
+            answered = wanted() and self._services.reload()
         return answered, *self._look(wanted)
 
     def _reloaded(self, found):
@@ -227,7 +227,8 @@ def open_settings(job):
     def create(service):
         return job.ctx.getServiceManager().createInstanceWithContext(service, job.ctx)
 
-    session = SettingsSession(job.ctx, services_of(job), log_to_file)
+    session = SettingsSession(
+        job.ctx, services_of(job), log_to_file, job.runtime.settings_browser)
     frame = create("com.sun.star.frame.Desktop").getCurrentFrame()
     session.run(
         SettingsWindow(job.ctx, create("com.sun.star.awt.Toolkit"), session.act, session.reload),
