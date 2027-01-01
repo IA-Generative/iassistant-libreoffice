@@ -3908,7 +3908,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             items = data
 
         for item in items:
-            if isinstance(item, str) and not include_info:
+            if isinstance(item, str):
                 models.append(item)
             else:
                 _add_model(item)

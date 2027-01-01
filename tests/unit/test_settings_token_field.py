@@ -686,6 +686,25 @@ def test_the_model_shown_is_the_one_the_assistant_uses(
     assert json.loads(request.data)["model"] == name
 
 
+@pytest.mark.parametrize("published", [
+    ["premier", "second"], {"data": ["premier", "second"]}, {"models": ["premier", "second"]}],
+    ids=["bare-list", "data", "models"])
+def test_a_service_that_only_names_its_models_shows_the_one_the_assistant_uses(
+        tmp_path, network, published):
+    job = _poste(tmp_path, network, models={"body": published}, served={
+        "llm_base_urls": DM_LLM, **KEYCLOAK, "llm_default_models": ""})
+    window, seen = _Window(job), []
+
+    def user(dialog):
+        window.read(dialog)
+        seen.append((window.says(dialog, "model"), window.says(dialog, "description")))
+
+    window.open(user)
+    assert seen == [("premier", "")]
+    request = MainJobShell(job).build_chat_request([])
+    assert json.loads(request.data)["model"] == "premier"
+
+
 def _shell(job):
     """Le service par lequel LibreOffice ouvre une page."""
     return job.ctx.getServiceManager.return_value.createInstanceWithContext.return_value
