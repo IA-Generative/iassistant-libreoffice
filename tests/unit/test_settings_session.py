@@ -23,6 +23,7 @@ class _Poste:
         self.states, self.model = list(states), model
         self.reloads, self.browser = lambda: True, lambda cancel: None
         self.views, self.logged, self.asked = [], [], []
+        self.shown_after_close = []
         self.disposed = False
         self.loop = FakeAsyncCallback()
         self.session = SettingsSession(
@@ -72,8 +73,7 @@ class _Poste:
 
     def show(self, view):
         assert threading.current_thread() is threading.main_thread()
-        assert not self.disposed
-        self.views.append(view)
+        (self.shown_after_close if self.disposed else self.views).append(view)
 
     def execute(self):
         self.user(self)
@@ -134,13 +134,107 @@ def test_each_situation_has_its_badge_sentence_and_button(
     assert view.reloads and not view.error
 
 
-@pytest.mark.parametrize("code", i18n.SUPPORTED)
-def test_the_situations_can_be_told_apart_in_every_language(code):
+def _reading(view):
+    return (view.badge, view.sentence, view.action)
+
+
+def _checking():
+    """La première vue, celle d'avant la fin de la vérification."""
+    released, seen = threading.Event(), []
+    poste = _Poste(lambda: released.wait(2) and CONNECTED)
+
+    def user(poste):
+        seen.append(_reading(poste.view))
+        released.set()
+
+    poste.open_settings(user)
+    return seen[0]
+
+
+def _signing_in():
+    """La situation pendant une connexion, avec son bouton Annuler."""
+    poste, seen = _Poste(EXPIRED), []
+    poste.browser = _waits_for_the_user
+
+    def user(poste):
+        _until_checked(poste)
+        poste.session.act()
+        seen.append(_reading(poste.view))
+        poste.session.act()
+
+    poste.open_settings(user)
+    return seen[0]
+
+
+def _settled(connection):
+    return _reading(_shown(_Poste(connection)))
+
+
+def _every_situation():
+    before = [Connection(State.CONNECTED), Connection(State.SIGNED_OUT), EXPIRED]
+    after = [Connection(State.SIGN_IN_UNREACHABLE), Connection(State.REFUSED),
+             Connection(State.UNREACHABLE), Connection(State.NO_SERVICE)]
+    return [_checking(), *(_settled(connection) for connection in before), _signing_in(),
+            *(_settled(connection) for connection in after)]
+
+
+SHOWN = {
+    "en": [
+        ("Checking…", "", ""),
+        ("Connected", "", ""),
+        ("This workstation is not signed in", "Sign in to use the assistant.", "Sign in"),
+        ("Sign-in expired", "Sign in again to use the assistant.", "Sign in again"),
+        ("Signing in…", "Finish in your browser.", "Cancel"),
+        ("Sign-in service unreachable", "Try again later.", ""),
+        ("Access denied by the AI service", "Contact your support team.", ""),
+        ("AI service unreachable", "Try again later.", ""),
+        ("No AI service", "No AI service is configured for this workstation.", ""),
+    ],
+    "es": [
+        ("Comprobando…", "", ""),
+        ("Conectado", "", ""),
+        ("Equipo no conectado", "Conéctese para usar el asistente.", "Conectarse"),
+        ("Conexión caducada", "Vuelva a conectarse para usar el asistente.",
+         "Volver a conectarse"),
+        ("Conexión en curso…", "Termínela en su navegador.", "Cancelar"),
+        ("Servicio de inicio de sesión inaccesible", "Inténtelo de nuevo más tarde.", ""),
+        ("Acceso denegado por el servicio de IA", "Contacte con su soporte.", ""),
+        ("Servicio de IA inaccesible", "Inténtelo de nuevo más tarde.", ""),
+        ("Ningún servicio de IA",
+         "No hay ningún servicio de IA configurado para este equipo.", ""),
+    ],
+    "pt": [
+        ("Verificando…", "", ""),
+        ("Conectado", "", ""),
+        ("Estação não conectada", "Conecte-se para usar o assistente.", "Conectar-se"),
+        ("Conexão expirada", "Conecte-se novamente para usar o assistente.",
+         "Conectar-se novamente"),
+        ("Conexão em andamento…", "Conclua-a no seu navegador.", "Cancelar"),
+        ("Serviço de login inacessível", "Tente novamente mais tarde.", ""),
+        ("Acesso recusado pelo serviço de IA", "Entre em contato com o seu suporte.", ""),
+        ("Serviço de IA inacessível", "Tente novamente mais tarde.", ""),
+        ("Nenhum serviço de IA", "Nenhum serviço de IA está configurado para esta estação.", ""),
+    ],
+    "zh": [
+        ("正在检查…", "", ""),
+        ("已连接", "", ""),
+        ("此工作站未登录", "请登录以使用助手。", "登录"),
+        ("登录已过期", "请重新登录以使用助手。", "重新登录"),
+        ("正在登录…", "请在浏览器中完成登录。", "取消"),
+        ("无法访问登录服务", "请稍后重试。", ""),
+        ("AI 服务拒绝访问", "请联系技术支持。", ""),
+        ("无法访问 AI 服务", "请稍后重试。", ""),
+        ("没有 AI 服务", "此工作站未配置 AI 服务。", ""),
+    ],
+}
+
+
+@pytest.mark.parametrize("code", ["en", "es", "pt", "zh"])
+def test_each_situation_is_shown_in_its_language(code):
     i18n.set_locale(code)
-    views = [_shown(_Poste(Connection(state))) for state in State]
-    assert len({view.badge for view in views}) == len(State)
-    assert not [text for view in views for text in (view.badge, view.sentence, view.action)
-                if text.startswith("settings.")]
+    shown = _every_situation()
+    assert shown == SHOWN[code]
+    assert len({badge for badge, _, _ in shown}) == len(shown)
 
 
 def test_the_window_opens_before_the_check_ends():
@@ -179,6 +273,7 @@ def test_a_closed_window_shows_nothing_more():
     poste = _Poste(lambda: released.wait(2) and CONNECTED)
     poste.open_settings(lambda poste: threading.Timer(0.05, released.set).start())
     assert [view.badge for view in poste.views] == ["Vérification…"]
+    assert poste.shown_after_close == []
     assert poste.disposed
 
 

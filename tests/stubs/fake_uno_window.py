@@ -253,7 +253,8 @@ class _Dialog:
             self.closed = True
 
     def tab_order(self):
-        buttons = [control for control in self.shown("Button") if control.usable]
+        buttons = [control for control in self.shown("Button")
+                   if control.usable and getattr(control.model, "Tabstop", False)]
         return [control.model.Label
                 for control in sorted(buttons, key=lambda control: control.model.TabIndex)]
 

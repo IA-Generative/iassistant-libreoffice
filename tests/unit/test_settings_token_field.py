@@ -1091,6 +1091,21 @@ def test_a_developer_version_checks_the_address_and_key_typed(tmp_path, network,
     assert "Bearer cle-saisie" in _presented(network, "ia.utilisateur")
 
 
+@pytest.mark.usefixtures("developer_version")
+def test_reloading_the_configuration_checks_the_connection_again_in_a_developer_version(
+        tmp_path, network, monkeypatch):
+    network.on("GET", "127.0.0.1:5000", error=OSError("aucun service"))
+    job = _poste(tmp_path, network, served=KEYCLOAK,
+                 then=[{"llm_base_urls": DM_LLM, **KEYCLOAK}])
+
+    def reload(dialog):
+        _click(dialog, "btn_reload_config", "reload_config")
+
+    assert _states(monkeypatch, job, reload) == [
+        "Service IA injoignable. Réessayez plus tard.",
+        "Connecté (agent@ministere.example)"]
+
+
 @pytest.mark.parametrize("models", [
     {"status": 401}, {"status": 403}, {"error": OSError("réseau coupé")}],
     ids=["refused", "forbidden", "no-answer"])

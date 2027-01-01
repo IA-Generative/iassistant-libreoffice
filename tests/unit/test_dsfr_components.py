@@ -12,6 +12,19 @@ from tests.stubs.fake_uno_window import NOT_THE_KEYBOARD, TAB, FakeOffice  # noq
 
 BLUE, WHITE, RING = 0x000091, 0xF5F5FE, 0x0A76F6
 
+SUCCESS_ICON = (
+    "M12 22C6.477 22 2 17.523 2 12S6.477 2 12 2s10 4.477 10 10-4.477 10-10 10zm-.997-6l7."
+    "07-7.071-1.414-1.414-5.656 5.657-2.829-2.829-1.414 1.414L11.003 16z")
+WARNING_ICON = (
+    "m12.866 3 9.526 16.5a1 1 0 0 1-.866 1.5H2.474a1 1 0 0 1-.866-1.5L11.134 3a1 1 0 0 1 "
+    "1.732 0ZM11 16v2h2v-2h-2Zm0-7v5h2V9h-2Z")
+ERROR_ICON = (
+    "M17.5,2.5h-11L1,12l5.5,9.5h11L23,12L17.5,2.5z M16.2,14.8l-1.4,1.4L12,13.4l-2.8,2.8l-"
+    "1.4-1.4l2.8-2.8L7.8,9.2l1.4-1.4l2.8,2.8l2.8-2.8l1.4,1.4L13.4,12L16.2,14.8z")
+REFRESH_ICON = (
+    "M5.46 4.43a10 10 0 0 1 14.73 13.3L17 12.01h3A8 8 0 0 0 6.46 6.23l-1-1.8zm13.08 15.14"
+    "A10 10 0 0 1 3.8 6.27L7 11.99H4a8 8 0 0 0 13.54 5.77l1 1.8z")
+
 
 def _page(**office):
     office = FakeOffice(**office)
@@ -121,11 +134,15 @@ def test_the_ring_leaves_with_the_focus():
 
 
 def test_an_icon_precedes_the_label():
-    drawn = _button(_page(), "tertiary", icon=dsfr.REFRESH).drawing.content()
+    drawn = _button(_page(), "tertiary", icon=REFRESH_ICON).drawing.content()
     [icon] = [item for item in drawn if item.what == "image"]
     assert (icon.x, icon.y, icon.width, icon.height) == (18, 16, 16, 16)
-    assert dsfr.REFRESH in icon.svg and "#000091" in icon.svg
+    assert REFRESH_ICON in icon.svg and "#000091" in icon.svg
     assert _text(drawn).x == 42
+
+
+def test_the_refresh_icon_of_the_settings_window_is_the_dsfr_one():
+    assert dsfr.REFRESH == REFRESH_ICON
 
 
 @pytest.mark.parametrize("act", ["click", "press"])
@@ -173,10 +190,10 @@ def test_the_closing_button_ends_the_dialog(gesture):
 
 
 @pytest.mark.parametrize("level, background, text, icon", [
-    ("success", 0xB8FEC9, 0x18753C, dsfr.SUCCESS),
+    ("success", 0xB8FEC9, 0x18753C, SUCCESS_ICON),
     ("info", 0xE8EDFF, 0x0063CB, None),
-    ("warning", 0xFFE9E6, 0xB34000, dsfr.WARNING),
-    ("error", 0xFFE9E9, 0xCE0500, dsfr.ERROR),
+    ("warning", 0xFFE9E6, 0xB34000, WARNING_ICON),
+    ("error", 0xFFE9E9, 0xCE0500, ERROR_ICON),
 ])
 def test_a_badge_has_the_colours_and_the_icon_of_its_level(level, background, text, icon):
     page = _page()
@@ -234,7 +251,7 @@ def test_an_error_message_has_its_icon_before_the_text():
     label = _text(drawn)
     assert (label.x, label.size, label.colour) == (20, 12, 0xCE0500)
     [icon] = [item for item in drawn if item.what == "image"]
-    assert (icon.x, icon.y, icon.width) == (0, 2, 16) and dsfr.ERROR in icon.svg
+    assert (icon.x, icon.y, icon.width) == (0, 2, 16) and ERROR_ICON in icon.svg
 
 
 def test_a_long_text_goes_on_the_next_line_then_is_cut():

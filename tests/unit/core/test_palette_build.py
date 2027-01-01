@@ -1143,6 +1143,26 @@ def test_a_model_that_only_reasons_leaves_the_user_something_to_try(
     assert "Paramètres" not in shown
 
 
+@pytest.mark.parametrize("code, settings_names", [
+    ("fr", ["Paramètres"]), ("en", ["Settings"]), ("es", ["Configuración", "Ajustes"]),
+    ("pt", ["Configurações"]), ("zh", ["设置"])], ids=["fr", "en", "es", "pt", "zh"])
+def test_an_exhausted_budget_never_names_settings(
+        palette_module, monkeypatch, code, settings_names):
+    """Dans chaque langue, le conseil ne renvoie pas vers les Paramètres."""
+    from tests.stubs.fake_shell import reasoning_chunks
+    from tests.stubs.fake_writer_body import FakeBodyDoc
+
+    i18n.set_locale(code)
+    doc = FakeBodyDoc(ARTICLE, ARTICLE_STYLES)
+    palette, _, summary = _rewrite_document(
+        palette_module, monkeypatch, doc, [reasoning_chunks("hmm"), reasoning_chunks("hmm")])
+
+    assert _issue(summary) == {"ok": False, "reason": "reasoning_starved"}
+    shown = palette._models["response"].Text
+    assert i18n.t("palette.budget_starved") in shown
+    assert not any(name in shown for name in settings_names)
+
+
 def test_a_question_from_the_model_leaves_the_document_alone(palette_module, monkeypatch):
     from tests.stubs.fake_writer_body import FakeBodyDoc
 
