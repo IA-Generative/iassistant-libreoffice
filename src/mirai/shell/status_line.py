@@ -1,12 +1,10 @@
 """L'état de la connexion à l'écran : une vérification en tâche de fond, son
 résultat montré sur le thread principal."""
 
-import threading
-
-from ..core.ui_thread import MainThreadDispatcher
 from ..i18n import t as _t
 from . import connection_state
 from .connection_state import Connection, State
+from .latest_task import LatestTask
 
 
 def described(connection):
@@ -29,33 +27,20 @@ class StatusLine:
     dernière vérification demandée, et plus aucune une fois la fenêtre fermée."""
 
     def __init__(self, ctx, show, log):
-        self._dispatcher = MainThreadDispatcher(ctx, log)
+        self._task = LatestTask(ctx, log)
         self._show = show
         self._log = log
-        self._wanted = None
 
     def check(self, station, service):
         self._show(_t("settings.status_checking"), "neutral")
-        self._wanted = request = object()
-        threading.Thread(target=self._run, args=(request, station, service),
-                         name="mirai-connection", daemon=True).start()
+        self._task.start(
+            lambda wanted: connection_state.check(
+                connection_state.while_wanted(station, wanted), service),
+            self._conclude, broken=Connection(State.UNREACHABLE))
 
     def close(self):
-        self._wanted = None
-        self._dispatcher.close()
+        self._task.close()
 
-    def _run(self, request, station, service):
-        try:
-            connection = connection_state.check(
-                connection_state.while_wanted(station, lambda: self._wanted is request), service)
-        except connection_state.NoLongerWanted:
-            return
-        except Exception as exc:
-            self._log(f"Connection check failed: {type(exc).__name__}: {exc}")
-            connection = Connection(State.UNREACHABLE)
+    def _conclude(self, connection):
         self._log(f"Connection state: {connection.state.name}")
-        self._dispatcher.post(lambda: self._conclude(request, connection))
-
-    def _conclude(self, request, connection):
-        if self._wanted is request:
-            self._show(*described(connection))
+        self._show(*described(connection))
