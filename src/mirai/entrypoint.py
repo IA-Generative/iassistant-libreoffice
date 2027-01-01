@@ -158,6 +158,7 @@ from .shell import (
     config_fetch,
     connection_state,
     dm_bases,
+    model_list,
     sign_in,
     sso_session,
     token_refresh,
@@ -3850,12 +3851,14 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             headers[header_name] = f"{header_prefix}{api_key}"
         return headers
 
-    def _fetch_models(self, endpoint, api_key, include_info=False, raise_on_failure=False):
+    def _fetch_models(self, endpoint, api_key, include_info=False, raise_on_failure=False,
+                      describe=model_list.label):
         """
         Fetch models from the API endpoint.
 
         Returns a list of model IDs when include_info=False,
-        or a (list, dict) tuple of (model_ids, descriptions) when include_info=True.
+        or a (list, dict) tuple of (model_ids, descriptions) when include_info=True,
+        each description being what `describe` reads in the item of the answer.
         """
         endpoint, api_path = self._split_endpoint_api_path(endpoint)
         api_key = self._effective_api_token(api_key)
@@ -3893,18 +3896,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             model_id = str(model_id)
             models.append(model_id)
             if include_info:
-                info = item.get("info") or {}
-                meta = info.get("meta") or {}
-                description = (
-                    meta.get("description")
-                    or info.get("description")
-                    or item.get("description")
-                    or item.get("summary")
-                    or item.get("name")
-                    or item.get("owned_by")
-                )
+                description = describe(item)
                 if description:
-                    descriptions[model_id] = str(description)
+                    descriptions[model_id] = description
 
         items = []
         if isinstance(data, dict):

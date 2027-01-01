@@ -14,6 +14,19 @@ import time
 REFRESH_AFTER_SECONDS = 300
 
 
+def description(item):
+    """Ce que le service d'IA dit du modèle `item` de sa réponse /models, ou ""."""
+    info = item.get("info") or {}
+    meta = info.get("meta") or {}
+    return str(meta.get("description") or info.get("description")
+               or item.get("description") or item.get("summary") or "")
+
+
+def label(item):
+    """Sa description, à défaut son nom ou son propriétaire."""
+    return description(item) or str(item.get("name") or item.get("owned_by") or "")
+
+
 class ModelLists:
     """Une liste par adresse du service d'IA ; le jeton n'en fait pas partie,
     le Device Management en délivre un neuf à chaque /config."""
@@ -27,6 +40,11 @@ class ModelLists:
         """Dernière liste reçue pour `address` ; vide tant qu'aucune n'est arrivée."""
         with self._lock:
             return list(self._lists.get(address, []))
+
+    def remember(self, address, models):
+        """Retient une liste que l'appelant vient de recevoir."""
+        with self._lock:
+            self._lists[address] = list(models)
 
     def refresh(self, address_of, fetch, prepare=lambda: None):
         """Dans un thread : `prepare()`, puis `fetch(adresse)` pour l'adresse que
@@ -57,5 +75,4 @@ class ModelLists:
             models = list(fetch(address))
         except Exception:
             return
-        with self._lock:
-            self._lists[address] = models
+        self.remember(address, models)
