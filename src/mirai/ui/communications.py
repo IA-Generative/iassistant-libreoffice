@@ -88,16 +88,6 @@ def _build(dialog, model, font):
     return controls, models
 
 
-def _centre_on_document(dialog, parent_window):
-    try:
-        area = parent_window.getPosSize()
-        if area.Width > 0 and area.Height > 0:
-            dialog.setPosSize(area.X + max(0, (area.Width - WIDTH) // 2),
-                              area.Y + max(0, (area.Height - HEIGHT) // 3), 0, 0, dsfr.POS)
-    except Exception:
-        pass          # fenêtre sans géométrie exploitable : le toolkit place le dialogue
-
-
 def show(shell, communications):
     """Affiche `communications` ([{id, title, body}]), une par page, et rend à
     la fermeture du dialogue les identifiants de celles dont la page a été
@@ -122,7 +112,7 @@ def show(shell, communications):
     try:
         dialog.createPeer(toolkit, parent_window)
         if parent_window is not None:
-            _centre_on_document(dialog, parent_window)
+            dsfr.centre_on_document(dialog, parent_window, WIDTH, HEIGHT)
         pages.display(0)
         dialog.execute()
     finally:

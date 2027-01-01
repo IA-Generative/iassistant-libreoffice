@@ -83,6 +83,17 @@ def make_dialog(uno_ctx, title, width, height):
     return dialog, model
 
 
+def centre_on_document(dialog, parent_window, width, height):
+    """Place un dialogue de `width` sur `height` pixels au-dessus du document."""
+    try:
+        area = parent_window.getPosSize()
+        if area.Width > 0 and area.Height > 0:
+            dialog.setPosSize(area.X + max(0, (area.Width - width) // 2),
+                              area.Y + max(0, (area.Height - height) // 3), 0, 0, POS)
+    except Exception:
+        pass          # fenêtre sans géométrie exploitable : le toolkit place le dialogue
+
+
 def add_control(dialog, model, name, kind, x, y, w, h, props=None):
     """Ajoute un contrôle (kind ∈ FixedText, Edit, Button, FixedLine…)."""
     control_model = model.createInstance(f"com.sun.star.awt.UnoControl{kind}Model")
