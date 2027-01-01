@@ -159,7 +159,7 @@ def workstation(job):
     def config_ready():
         job._wait_for_config("settings", span=None, ask=True)
         # Une connexion vient peut-être de lancer l'enrôlement qui donnera le jeton.
-        job.runtime.enrollment_settled()
+        job.runtime.background_enrollment_settled()
 
     def reload():
         _wait_while(lambda: job._fetching_config)

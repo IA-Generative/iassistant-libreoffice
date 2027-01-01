@@ -3261,7 +3261,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception as exc:
                 log_to_file(f"Failed to initialize device management (async): {str(exc)}")
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self.runtime.enroll_in_background(_worker)
 
     def _ensure_device_management_state(self, force_enroll=False):
         """Synchronise l'état DM et enrôle le poste si nécessaire.

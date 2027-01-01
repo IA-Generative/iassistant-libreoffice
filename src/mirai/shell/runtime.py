@@ -29,6 +29,7 @@ class ShellRuntime:
         # autre a abouti entre-temps.
         self.enrollment_lock = threading.Lock()
         self.enrollment_generation = 0
+        self.background_enrollment = None
         # Bases DM (normalisées) qui n'ont répondu à aucune récupération de config
         # dans ce processus : essayées en dernier et ignorées par la passation,
         # sinon chaque récupération paierait leur délai ; une base redevient saine
@@ -111,6 +112,18 @@ class ShellRuntime:
         self.communications.acknowledge(
             job._local_config(), job._active_bootstrap_url(), identifiers,
             lambda base: communications.ack_sender(job, base))
+
+    def enroll_in_background(self, enroll):
+        task = threading.Thread(target=enroll, daemon=True)
+        task.start()
+        self.background_enrollment = task
+
+    def background_enrollment_settled(self):
+        """Comme `enrollment_settled`, après avoir attendu aussi longtemps la dernière
+        tâche de fond : à peine lancée, elle n'a pas encore pris le verrou."""
+        if self.background_enrollment:
+            self.background_enrollment.join(ENROLLMENT_WAIT_SECONDS)
+        return self.enrollment_settled()
 
     def enrollment_settled(self):
         """Attend la fin de l'enrôlement en cours, au plus ENROLLMENT_WAIT_SECONDS ;

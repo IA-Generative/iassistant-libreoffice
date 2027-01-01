@@ -458,6 +458,19 @@ class _Status:
         return self.now(dialog)
 
 
+def _other_tasks_start_late(monkeypatch):
+    """Un poste chargé : la vérification commence avant les tâches de fond lancées
+    juste avant elle."""
+    run = threading.Thread.run
+
+    def late(thread):
+        if thread.name != "mirai-connection":
+            threading.Event().wait(0.1)
+        run(thread)
+
+    monkeypatch.setattr(threading.Thread, "run", late)
+
+
 def _states(monkeypatch, job, *actions):
     """Les états qu'affiche Paramètres à son ouverture puis après chaque action."""
     status, seen = _Status(job), []
@@ -932,6 +945,7 @@ def test_after_a_sign_in_the_check_waits_for_the_enrollment_it_starts(
     network.settle()
     job.set_config("relay_client_key", "")
     job.set_config("access_token", ENDED["access_token"])
+    _other_tasks_start_late(monkeypatch)
     status, seen, before = _Status(job), [], []
 
     def script(dialog):
