@@ -18,7 +18,7 @@
   "settings.sign_in": "Sign in",
   "settings.sign_in_again": "Sign in again",
   "settings.badge_signing_in": "Signing in…",
-  "settings.say_signing_in": "Finish signing in in your browser.",
+  "settings.say_signing_in": "Finish in your browser.",
   "settings.say_sign_in": "Sign in to use the assistant.",
   "settings.say_sign_in_again": "Sign in again to use the assistant.",
   "settings.badge_sign_in_unreachable": "Sign-in service unreachable",
