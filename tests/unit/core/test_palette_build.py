@@ -1127,8 +1127,8 @@ def test_a_reply_cut_at_the_token_cap_leaves_the_document_alone(palette_module, 
 
 def test_a_model_that_only_reasons_leaves_the_user_something_to_try(
         palette_module, monkeypatch):
-    """L'utilisateur ne choisit pas son modèle : le conseil porte sur sa demande, et ne
-    l'envoie pas dans Paramètres."""
+    """Une version normale ne laisse pas choisir le modèle : le conseil porte sur la
+    demande, et n'envoie pas l'utilisateur dans Paramètres."""
     from tests.stubs.fake_shell import reasoning_chunks
     from tests.stubs.fake_writer_body import FakeBodyDoc
 

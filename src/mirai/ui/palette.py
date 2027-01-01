@@ -2355,7 +2355,8 @@ class AssistantPalette:
         # Dire CE QUI s'est passé : « inexploitable » n'oriente vers aucune
         # action. Si le modèle a consommé son budget en raisonnement sans
         # rien répondre — et que la reprise élargie du client n'a pas suffi —
-        # le remède est un autre modèle, pas un autre prompt.
+        # il reste à lui en demander moins : une version normale ne laisse pas
+        # choisir un autre modèle.
         step = result.step
         if step.starved_by_reasoning:
             self.journal_line(
