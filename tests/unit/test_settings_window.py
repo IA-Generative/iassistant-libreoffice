@@ -161,10 +161,19 @@ def test_reloading_is_one_gesture():
 
 @pytest.mark.parametrize("code", i18n.SUPPORTED)
 def test_the_bottom_buttons_never_meet(code):
-    """La fenêtre s'élargit si une langue a des libellés trop longs pour elle."""
     i18n.set_locale(code)
     _, dialog = _open()
     reload, close = [control for control in dialog.shown("Button")]
+    assert reload.area[0] + reload.area[2] < close.area[0]
+    assert close.area[0] + close.area[2] - 4 == dialog.size[0] - 24
+
+
+def test_a_long_reload_label_widens_the_window_and_keeps_the_buttons_apart(monkeypatch):
+    long_label = "Recharger la configuration, puis vérifier de nouveau la connexion au service"
+    monkeypatch.setitem(i18n.CATALOG, "settings.reload", {"fr": long_label})
+    _, dialog = _open()
+    reload, close = dialog.button(long_label), dialog.button("Fermer")
+    assert dialog.size[0] > 520
     assert reload.area[0] + reload.area[2] < close.area[0]
     assert close.area[0] + close.area[2] - 4 == dialog.size[0] - 24
 

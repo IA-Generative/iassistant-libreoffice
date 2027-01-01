@@ -287,17 +287,20 @@ class _Toolkit:
 
 
 class FakeOffice:
-    def __init__(self, dpi=96, fonts=("Arial",), user=lambda dialog: None):
+    def __init__(self, dpi=96, fonts=("Arial",), user=lambda dialog: None, document_window=None):
         self.user, self.dialog = user, None
         self.loop = FakeAsyncCallback()
         self.toolkit = _Toolkit(_Device(dpi, fonts))
+        # Sans fenêtre de document, il n'y a pas de cadre courant.
+        frame = (None if document_window is None
+                 else SimpleNamespace(getContainerWindow=lambda: document_window))
         self._services = {
             "com.sun.star.awt.Toolkit": lambda: self.toolkit,
             "com.sun.star.awt.AsyncCallback": lambda: self.loop,
             "com.sun.star.awt.UnoControlDialog": lambda: _Dialog(self),
             "com.sun.star.awt.UnoControlDialogModel": _DialogModel,
             "com.sun.star.frame.Desktop": lambda: SimpleNamespace(
-                getCurrentFrame=lambda: None, getCurrentComponent=lambda: None),
+                getCurrentFrame=lambda: frame, getCurrentComponent=lambda: None),
             "com.sun.star.graphic.GraphicProvider": lambda: SimpleNamespace(
                 queryGraphic=lambda media: media[0].Value.decode()),
         }

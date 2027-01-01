@@ -286,6 +286,22 @@ def test_everything_grows_with_the_density_of_the_screen():
     assert (_text(drawn).x, _text(drawn).size) == (30, 24)
 
 
+def test_on_a_dense_screen_a_focused_icon_button_doubles_its_border_ring_and_icon():
+    """À 192 dpi, la bordure fait 2 pixels, l'anneau 4 et l'icône 32 : le double du 96."""
+    page = _page(dpi=192)
+    control = _button(page, "tertiary", icon=dsfr.REFRESH)
+    page.dialog.focus_on(control, TAB)
+    drawn = control.drawing.content()
+    assert _rects(drawn, 0xDDDDDD) == [
+        (8, 8, 300, 2), (8, 86, 300, 2), (8, 8, 2, 80), (306, 8, 2, 80)]
+    assert _rects(drawn, RING) == [(0, 0, 316, 4), (0, 92, 316, 4), (0, 0, 4, 96), (312, 0, 4, 96)]
+    [icon] = [item for item in drawn if item.what == "image"]
+    assert (icon.x, icon.y, icon.width, icon.height) == (36, 32, 32, 32)
+    assert 'width="32" height="32"' in icon.svg
+    # Le texte est centré dans sa ligne de 48 pixels : 15 pixels CSS, doublés.
+    assert _text(drawn).y == 30
+
+
 @pytest.mark.parametrize("fonts, text, button", [
     (("Arial",), ("Arial", 100.0), ("Arial", 100.0)),
     (("Arial", "Marianne", "Marianne Medium"), ("Marianne", 100.0), ("Marianne Medium", 100.0)),

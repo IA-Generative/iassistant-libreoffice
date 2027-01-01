@@ -516,8 +516,8 @@ class _Window:
     et la phrase de la situation, une fois la boucle d'événements jouée jusqu'à ce
     qu'elle soit établie."""
 
-    def __init__(self, job):
-        self._job, self.office = job, FakeOffice()
+    def __init__(self, job, document=None):
+        self._job, self.office = job, FakeOffice(document_window=document)
         services = job.ctx.getServiceManager.return_value
         others = services.createInstanceWithContext.return_value
         self.office.toolkit.createMessageBox = others.createMessageBox
@@ -650,6 +650,15 @@ def test_the_window_stores_no_setting_of_the_ai_service(tmp_path, network):
         key: before.get(key) for key in config_store.USER_SERVICE_KEYS}
 
 
+def test_settings_opens_centred_on_the_document(tmp_path, network):
+    job = _poste(tmp_path, network)
+    document = SimpleNamespace(
+        getPosSize=lambda: SimpleNamespace(X=100, Y=50, Width=1520, Height=922))
+    window = _Window(job, document=document)
+    window.open(lambda dialog: window.read(dialog))
+    assert window.office.dialog.position == (600, 250)
+
+
 PUBLISHED = {"body": {"data": [
     {"id": "premier", "name": "Premier", "owned_by": "openai"},
     {"id": "second", "info": {"meta": {"description": "Pour la rédaction"}}}]}}
@@ -724,8 +733,10 @@ def test_libreoffice_opens_the_page_from_the_main_thread(tmp_path, network):
     (lambda *_: _comes_back_with("error=access_denied"), None, "settings.error_sign_in"),
     (lambda *_: _signs_in, {"status": 400, "body": {"error": "invalid_grant"}},
      "settings.error_sign_in"),
+    (lambda *_: _signs_in, {"error": OSError("réseau coupé")}, "settings.error_sign_in"),
     (_another_sign_in_waits, None, "settings.error_sign_in_busy"),
-], ids=["timed-out", "no-browser", "denied", "refused-code", "already-under-way"])
+], ids=["timed-out", "no-browser", "denied", "refused-code", "keycloak-silent",
+        "already-under-way"])
 def test_a_sign_in_that_fails_is_told_in_the_window_and_keeps_the_session(
         tmp_path, network, later, browser, exchange, error):
     job = _with_an_ended_session(tmp_path, network)
@@ -744,6 +755,27 @@ def test_a_sign_in_that_fails_is_told_in_the_window_and_keeps_the_session(
     assert seen == [EXPIRED, t(error)]
     assert _message_boxes(job) == []
     assert list(_session_kept(job)) == before
+
+
+@pytest.mark.parametrize("served", [
+    {"keycloakClientId": ""}, {"keycloak_allowed_redirect_uri": "http://localhost:1/autre"}],
+    ids=["no-client-id", "other-redirect-uri"])
+def test_a_keycloak_client_the_dm_describes_incompletely_opens_no_page(
+        tmp_path, network, served):
+    """Sans client complet, la fenêtre le dit : aucune page ne s'ouvre."""
+    job = _with_an_ended_session(tmp_path, network, **served)
+    window, seen = _Window(job), []
+
+    def user(dialog):
+        seen.append(window.read(dialog))
+        _signs_in_again(dialog)
+        seen.extend([window.read(dialog), window.says(dialog, "error")])
+
+    with patch("webbrowser.open") as page:
+        window.open(user)
+    assert seen == [EXPIRED, EXPIRED, t("settings.error_sign_in")]
+    assert not page.called
+    assert _message_boxes(job) == []
 
 
 def test_a_sign_in_cancelled_while_the_configuration_is_read_opens_no_page(
@@ -936,6 +968,19 @@ def test_reloading_the_configuration_checks_the_connection_again(tmp_path, netwo
         _reloads(dialog)
 
     assert _situations(job, the_dm_gets_a_service) == [NO_SERVICE, CONNECTED]
+
+
+def test_a_reload_the_dm_cannot_answer_keeps_the_view_and_says_so(tmp_path, network):
+    job = _poste(tmp_path, network, then=[None])
+    window, seen = _Window(job), []
+
+    def user(dialog):
+        seen.append(window.read(dialog))
+        _reloads(dialog)
+        seen.extend([window.read(dialog), window.says(dialog, "error")])
+
+    window.open(user)
+    assert seen == [CONNECTED, CONNECTED, t("settings.error_reload")]
 
 
 def test_the_check_waits_for_the_configuration_on_its_way(tmp_path, network):
