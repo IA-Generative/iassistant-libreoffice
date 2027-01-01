@@ -278,6 +278,20 @@ Accessible depuis le menu **🤖 MIrAI 🤖 → ⚙️ Paramètres**. Dans une v
 
 Avec une version gérée par votre administration, ces trois réglages viennent de l'administrateur via le Device Management, et ce que vous saisissez dans cette fenêtre n'est pas conservé.
 
+**État de la connexion** : la fenêtre indique si l'assistant peut utiliser le service IA maintenant. Cet état est vérifié à l'ouverture de la fenêtre, et à nouveau quand vous vous connectez avec **🔐 Login SSO**, rafraîchissez le token ou rechargez la configuration.
+
+| Ce que vous voyez | Ce que cela veut dire | Que faire |
+|---|---|---|
+| ● Connecté, suivi de votre adresse e-mail quand elle est connue | L'assistant fonctionne. | Rien. |
+| Poste non connecté | Ce poste n'est pas encore connecté à MIrAI. | Cliquez sur **🔐 Login SSO**. |
+| Connexion expirée | Votre connexion n'est plus valable. | Cliquez sur **🔐 Login SSO**. |
+| Service de connexion injoignable. Réessayez plus tard. | Le service qui gère la connexion ne répond pas. | Réessayez plus tard. |
+| Service IA injoignable. Réessayez plus tard. | Le service IA ne répond pas. | Réessayez plus tard. |
+| Accès refusé par le service IA. Contactez votre support. | Le service IA refuse l'accès, même après une tentative de renouvellement. | Contactez votre support. |
+| Aucun service IA n'est configuré pour ce poste. | L'assistant ne sait pas à quel service IA s'adresser. | Contactez votre support. |
+
+**Se connecter** : cliquez sur **🔐 Login SSO**. Votre navigateur ouvre la page de connexion MIrAI ; une fois connecté, revenez à LibreOffice. Si ce poste a déjà été connecté, LibreOffice demande d'abord une confirmation : si vous annulez, votre connexion actuelle reste en place.
+
 ### 5.2 🔵 Fichiers de configuration et profils
 
 | Fichier | Rôle |
@@ -367,7 +381,7 @@ Sans sélection, la demande libre et les actions rapides de Writer portent sur t
 
 **"Rien ne se passe quand je clique"**
 - Vérifiez que du texte est sélectionné
-- Vérifiez la connexion au backend via MIrAI → Paramètres
+- Vérifiez l'état de la connexion via MIrAI → Paramètres (voir [5.1](#51--via-le-menu-mirai--paramètres))
 - Redémarrez LibreOffice
 
 **"Le texte généré est en anglais"**
@@ -382,7 +396,7 @@ Sans sélection, la demande libre et les actions rapides de Writer portent sur t
 - Si vous êtes derrière un proxy, réglez-le dans `mirai/settings.json` (voir [Proxy et certificats SSL](#53--proxy-et-certificats-ssl))
 
 **"Votre poste n'est pas authentifié auprès du service IA"**
-- La fenêtre de l'assistant affiche ce message quand le service IA refuse votre jeton, après une tentative de renouvellement. Ouvrez MIrAI → Paramètres pour vous reconnecter.
+- La fenêtre de l'assistant affiche ce message quand le service IA refuse votre jeton, après une tentative de renouvellement. Ouvrez MIrAI → Paramètres pour vous reconnecter (voir [5.1](#51--via-le-menu-mirai--paramètres)).
 
 > 🔵 **Expert** — Diagnostic avancé :
 >

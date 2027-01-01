@@ -154,11 +154,21 @@ from .i18n import (
     get_locale as _i18n_get_locale,
     set_locale as _i18n_set_locale,
 )
-from .shell import config_fetch, dm_bases, sso_session, token_refresh, update_directive, user_service
+from .shell import (
+    config_fetch,
+    connection_state,
+    dm_bases,
+    sign_in,
+    sso_session,
+    token_refresh,
+    update_directive,
+    user_service,
+)
 from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
 from .shell.settings_result import apply_settings_result
+from .shell.status_line import StatusLine
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
 
@@ -177,9 +187,9 @@ _UI = {
     "error":           0xCE0500,   # DSFR error red
     "info":            0x0063CB,   # DSFR info blue
     "status_ok":       0x18753C,   # connected
-    "status_warn":     0xB34000,   # anonymous ok
-    "status_neutral":  0x929292,   # not tested
-    "status_fail":     0xCE0500,   # not accessible
+    "status_warn":     0xB34000,   # sign-in needed
+    "status_neutral":  0x929292,   # being checked
+    "status_fail":     0xCE0500,   # refused or unreachable
     "btn_primary_bg":  0x000091,   # primary button bg
     "btn_primary_fg":  0xFFFFFF,   # primary button text
     "btn_secondary_bg": 0xF6F6F6,  # secondary button bg
@@ -2741,7 +2751,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Token request failed: {str(e)}")
             return None
 
-    def _store_tokens(self, token_response):
+    def _store_tokens(self, token_response, new_session=False):
+        """Garde les jetons d'un renouvellement ou d'une session neuve. Keycloak
+        peut taire le jeton de renouvellement : l'ancien sert encore à la session
+        renouvelée, jamais à une autre (`new_session`)."""
         if not isinstance(token_response, dict):
             return
         access_token = token_response.get("access_token", "")
@@ -2749,20 +2762,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         with self.runtime.session_refresh.tokens_lock:
             if access_token:
                 self.set_config("access_token", access_token)
-            if refresh_token:
+            if refresh_token or new_session:
                 self.set_config("refresh_token", refresh_token)
         if refresh_token:
             log_to_file("Keycloak refresh token type: "
                         f"{self._jwt_payload(refresh_token).get('typ') or 'unknown'}")
-
-    def _clear_tokens(self):
-        try:
-            with self.runtime.session_refresh.tokens_lock:
-                self.set_config("access_token", "")
-                self.set_config("refresh_token", "")
-            log_to_file("Keycloak tokens cleared")
-        except Exception:
-            pass
 
     def _token_email(self, access_token, userinfo_endpoint=None, allow_network=True):
         payload = self._jwt_payload(access_token)
@@ -2906,6 +2910,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         return f"http://{host}:{port}{path}"
 
     def _select_redirect_uri(self, config_data=None):
+        """L'URI de retour, ou None ; et si elle manque parce qu'elle n'est pas
+        dans la liste des URI autorisées."""
         inner = None
         if isinstance(config_data, dict):
             inner = config_data.get("config", {}) if isinstance(config_data.get("config"), dict) else config_data
@@ -2920,7 +2926,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             if redirect_uri:
                 log_to_file(f"redirect_uri resolved from DM config_data: {redirect_uri}")
         if not redirect_uri:
-            return None
+            return None, False
         allowed = self._get_config_from_file("keycloak_allowed_redirect_uri", [])
         if not allowed and inner is not None:
             allowed = (
@@ -2933,41 +2939,16 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             allowed = [u.strip() for u in allowed.split(",") if u.strip()]
         if isinstance(allowed, list) and allowed:
             if redirect_uri not in allowed:
-                self._show_message(
-                    _t("msg.kc_invalid_title"),
-                    _t("msg.kc_invalid_body")
-                )
-                return None
+                return None, True
         valid = self._validate_redirect_uri(redirect_uri)
         log_to_file(f"Keycloak redirect_uri selected: {valid}")
-        return valid
+        return valid, False
 
     def _authorization_code_flow(self, config_data):
-        auth_endpoint, token_endpoint = self._keycloak_endpoints(config_data)
-        if not auth_endpoint or not token_endpoint:
-            log_to_file("Keycloak auth endpoints missing; cannot open browser")
-            self._show_message(
-                _t("msg.kc_incomplete_title"),
-                _t("msg.kc_endpoints_missing")
-            )
-            return None
-
-        client_id = self._get_config_from_file("keycloakClientId", "")
-        if not client_id:
-            log_to_file("Keycloak client_id missing; cannot open browser")
-            self._show_message(
-                _t("msg.kc_incomplete_title"),
-                _t("msg.kc_client_id_missing")
-            )
-            return None
-
-        redirect_uri = self._select_redirect_uri(config_data)
-        if not redirect_uri:
-            log_to_file("Keycloak redirect_uri missing; cannot open browser")
-            self._show_message(
-                _t("msg.kc_incomplete_title"),
-                _t("msg.kc_redirect_missing")
-            )
+        client, problems = sign_in.client_of(self, config_data)
+        if not client:
+            for title, text in problems:
+                self._show_message(title, text)
             return None
 
         is_first_enrollment = not self._as_bool(self._get_config_from_file("enrolled", False))
@@ -3089,47 +3070,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                 except Exception:
                     pass
 
-        auth_timeout_seconds = 180
-        try:
-            auth_timeout_seconds = int(self._get_config_from_file("keycloak_auth_timeout_seconds", 180))
-        except Exception:
-            auth_timeout_seconds = 180
-        if auth_timeout_seconds < 60:
-            auth_timeout_seconds = 60
-
-        def _ask(scope):
-            code_verifier = self._pkce_code_verifier()
-            state = uuid.uuid4().hex
-            query = sso_session.authorization_query(
-                client_id, redirect_uri, self._pkce_code_challenge(code_verifier), state, scope)
-            log_to_file(
-                "Keycloak auth URL built: "
-                f"auth_endpoint={auth_endpoint} client_id={client_id} redirect_uri={redirect_uri}"
-            )
-            # Ouvert une fois le serveur de callback à l'écoute : avec une session SSO
-            # déjà ouverte, Keycloak redirige aussitôt vers le callback.
-            code, error = self._wait_for_auth_code(
-                redirect_uri, state,
-                timeout_seconds=auth_timeout_seconds,
-                tick=_tick,
-                cancel_event=auth_cancel_event,
-                on_listening=lambda: open_url(self.ctx, f"{auth_endpoint}?{query}"),
-            )
-            if not code:
-                return {"error": error}
-            log_to_file("Authorization code received, exchanging for token")
-            answer = self._request_token(token_endpoint, {
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": redirect_uri,
-                "client_id": client_id,
-                "code_verifier": code_verifier
-            })
-            return answer if isinstance(answer, dict) else {}
-
-        token_response = sso_session.sign_in(_ask, log_to_file)
-        access_token = token_response.get("access_token")
-        error = token_response.get("error")
+        access_token, error = sign_in.open_session(
+            self, client, tick=_tick, cancel_event=auth_cancel_event)
 
         if wait_dialog:
             try:
@@ -3178,12 +3120,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             elif error == "timeout":
                 self._show_message(
                     _t("msg.kc_expired_title"),
-                    _t("msg.kc_expired_body", redirect_uri=redirect_uri),
+                    _t("msg.kc_expired_body", redirect_uri=client.redirect_uri),
                 )
             else:
                 self._show_message(_t("enroll.failed_conn_title"), err_txt)
             return None
-        self._store_tokens(token_response)
         try:
             if wiz_dialog and wiz_update and wiz_toolkit and wiz_state:
                 wiz_update(
@@ -3255,13 +3196,16 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Post-SSO enroll scheduling failed: {str(exc)}")
         return access_token
 
-    def _ensure_access_token(self, config_data, interactive=True):
+    def _ensure_access_token(self, config_data, interactive=True, refused=""):
+        """Jeton d'accès de la session, renouvelée au besoin, ou None. `refused` est
+        un jeton que le service d'IA n'accepte plus : la session est renouvelée même
+        s'il n'a pas expiré, et il est effacé si Keycloak y a mis fin."""
         def read(key):
             return self._get_config_from_file(key, "")
 
         def current():
             token = str(read("access_token")).strip()
-            return "" if self._token_is_expired(token) else token
+            return "" if token == refused or self._token_is_expired(token) else token
 
         def renewable():
             return str(read("refresh_token")).strip()
@@ -3279,6 +3223,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     self._store_tokens(answer)
                 elif answer.get("error") == "invalid_grant":
                     self.set_config("refresh_token", "")
+                    if refused:
+                        self.set_config("access_token", "")
                     log_to_file("Keycloak session ended: refresh token erased, sign-in required")
             return answer.get("access_token")
 
@@ -3315,7 +3261,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception as exc:
                 log_to_file(f"Failed to initialize device management (async): {str(exc)}")
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self.runtime.enroll_in_background(_worker)
 
     def _ensure_device_management_state(self, force_enroll=False):
         """Synchronise l'état DM et enrôle le poste si nécessaire.
@@ -3984,7 +3930,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         if cancel_flag and cancel_flag.get("cancel"):
             log_to_file("Reload config: canceled before fetch")
             return {}
-        config_data = self._fetch_config(force=True)
+        config_data = connection_state.reload_config(self)
         if not config_data:
             log_to_file("Reload config: failed to fetch config_data")
             return {}
@@ -4210,28 +4156,14 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             last_detail = detail
         return False, last_detail
 
-    def _api_status(self, endpoint, api_key):
-        anon_ok, _ = self._endpoint_connectivity_status(endpoint)
-
-        auth_headers = self._build_auth_headers(api_key)
-
-        auth_ok = False
-        if api_key:
-            endpoint_base, api_path = self._split_endpoint_api_path(endpoint)
-            models_path = (api_path + "/models") if api_path else "/models"
-            _, detail = self._api_probe(endpoint_base, auth_headers, models_path)
-            status = detail.get("status")
-            if status in (401, 403):
-                auth_ok = False
-                log_to_file(f"API auth probe rejected: status={status} url={detail.get('url')}")
-            elif status is not None:
-                # Accept non-auth errors (e.g. 404) as "auth reachable":
-                # some providers do not expose /models despite valid credentials.
-                auth_ok = True
-            else:
-                auth_ok = False
-
-        return anon_ok, auth_ok
+    def _models_status(self, endpoint, api_key):
+        """Statut HTTP que rend le service d'IA à la demande de ses modèles avec ce
+        jeton, ou None sans réponse."""
+        base, api_path = self._split_endpoint_api_path(endpoint)
+        _, detail = self._api_probe(base, self._build_auth_headers(api_key), f"{api_path}/models")
+        log_to_file(f"Models request: status={detail['status']} url={detail['url']} "
+                    f"error={detail['error']}")
+        return detail["status"]
 
     def make_chat_request(self, messages, max_tokens=2000):
         """Construit une requête de chat en flux à partir d'un messages[] complet.
@@ -4973,22 +4905,6 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             WIDTH - HORI_MARGIN * 2, 2, {})
         current_y += VERT_SEP
 
-        access_token = str(self._get_config_from_file("access_token", "")).strip()
-        email = self._token_email(access_token, allow_network=False) if access_token else None
-        anon_ok, auth_ok = self._api_status(endpoint_value, self._effective_api_token(request_token))
-
-        def _status_style(anon_ok, auth_ok, email_value):
-            if auth_ok:
-                return (_t("settings.status_connected"), _UI["status_ok"])
-            if anon_ok and not auth_ok:
-                return (_t("settings.status_anonymous"), _UI["status_warn"])
-            if not anon_ok and not auth_ok and email_value is None:
-                return (_t("settings.status_untested"), _UI["status_neutral"])
-            return (_t("settings.status_unreachable"), _UI["status_fail"])
-
-        status_label, status_color = _status_style(anon_ok, auth_ok, email)
-        status_text = f"{status_label}" + (f" ({email})" if email else "")
-
         # Status section header
         add("section_status", "FixedText", HORI_MARGIN, current_y,
             WIDTH - HORI_MARGIN * 2, LABEL_HEIGHT, {
@@ -5000,11 +4916,11 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         current_y += LABEL_HEIGHT + VERT_SEP
 
         add("label_status_dot", "FixedText", HORI_MARGIN + 4, current_y,
-            16, LABEL_HEIGHT, {"Label": "●", "NoLabel": True, "TextColor": status_color,
+            16, LABEL_HEIGHT, {"Label": "●", "NoLabel": True, "TextColor": _UI["status_neutral"],
                                "FontHeight": 12})
         add("label_status_text", "FixedText", HORI_MARGIN + 24, current_y,
             WIDTH - HORI_MARGIN * 2 - 24, LABEL_HEIGHT, {
-                "Label": status_text, "NoLabel": True,
+                "Label": _t("settings.status_checking"), "NoLabel": True,
                 "FontHeight": _UI["font_label"],
                 "TextColor": _UI["text"],
             })
@@ -5093,21 +5009,15 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         def _token_to_present(endpoint_val):
             return (_read_api_key_value() or endpoint.token_for(endpoint_val)).strip()
 
-        def _update_api_status_label(endpoint_val, api_key_val, email_value=None):
-            anon_ok, auth_ok = self._api_status(endpoint_val, api_key_val)
-            label, color = _status_style(anon_ok, auth_ok, email_value)
-            status_text = label + (f" ({email_value})" if email_value else "")
-            if status_dot_label:
-                try:
-                    status_dot_label.getModel().TextColor = color
-                except Exception:
-                    pass
-            if status_text_label:
-                try:
-                    status_text_label.getModel().Label = status_text
-                except Exception:
-                    pass
-            return anon_ok, auth_ok
+        def _show_status(text, level):
+            status_dot_label.getModel().TextColor = _UI["status_" + level]
+            status_text_label.getModel().Label = text
+
+        status_line = StatusLine(self.ctx, _show_status, log_to_file)
+
+        def _check_connection():
+            status_line.check(connection_state.workstation(self), endpoint.service(
+                str(field_controls["endpoint"].getModel().Text), _read_api_key_value()))
 
         def _test_token_and_refresh():
             nonlocal model_descriptions
@@ -5135,8 +5045,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     )
                 log_to_file(f"Token test: connectivity failed url={url} err={err}")
                 return
-            anon_ok, auth_ok = _update_api_status_label(endpoint_val, effective_api_key)
-            if not auth_ok:
+            refused = (not effective_api_key
+                       or self._models_status(endpoint_val, effective_api_key) in (None, 401, 403))
+            if refused:
                 self._show_message(
                     _t("settings.models_failed_title"),
                     _t("settings.token_invalid")
@@ -5188,9 +5099,8 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             log_to_file(f"Token test: ok, models={len(models)}")
 
         class SettingsActionListener(unohelper.Base, XActionListener):
-            def __init__(self, outer, endpoint_control, api_key_control, api_key_plain_control, toggle_control):
+            def __init__(self, outer, api_key_control, api_key_plain_control, toggle_control):
                 self.outer = outer
-                self.endpoint_control = endpoint_control
                 self.api_key_control = api_key_control
                 self.api_key_plain_control = api_key_plain_control
                 self.toggle_control = toggle_control
@@ -5243,17 +5153,15 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
                     config_data = self.outer._fetch_config() or {}
                     if not config_data:
                         log_to_file("Keycloak login: DM config unavailable, using local Keycloak settings fallback")
-                    self.outer._clear_tokens()
                     access_token = self.outer._authorization_code_flow(config_data)
                     if access_token:
                         try:
                             self.outer._ensure_device_management_state_async()
                         except Exception as exc:
                             log_to_file(f"Post-login enroll scheduling failed: {str(exc)}")
-                    email = self.outer._token_email(access_token, allow_network=False) if access_token else None
-                    typed = str(self.endpoint_control.getModel().Text) if self.endpoint_control else ""
-                    _update_api_status_label(typed, _token_to_present(typed), email_value=email)
+                    _check_connection()
                 elif command == "test_token":
+                    _check_connection()
                     _test_token_and_refresh()
 
         def _do_reload_config():
@@ -5410,13 +5318,13 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         class ReloadActionListener(unohelper.Base, XActionListener):
             def actionPerformed(self, event):
                 _do_reload_config()
+                _check_connection()
 
             def disposing(self, event):
                 return
 
         listener = SettingsActionListener(
             self,
-            field_controls.get("endpoint"),
             field_controls.get("api_key"),
             api_key_plain_control,
             toggle_api_key,
@@ -5511,7 +5419,12 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             except Exception:
                 pass
 
-        if dialog.execute():
+        _check_connection()
+        try:
+            accepted = dialog.execute()
+        finally:
+            status_line.close()
+        if accepted:
             result = {}
             for field in field_specs:
                 control = field_controls[field["name"]]

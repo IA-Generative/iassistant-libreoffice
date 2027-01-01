@@ -3,6 +3,7 @@
 import urllib.parse
 
 from .. import config_store
+from .connection_state import Service
 
 
 class SettingsEndpoint:
@@ -28,9 +29,27 @@ class SettingsEndpoint:
         self._announced()
         if not self._dm_hosts:
             return self._or_session(config_store.value("llm_api_tokens", "", self._sources))
-        if _host(typed) in self._dm_hosts:
+        if self._of_the_dm(typed):
             return self._or_session(config_store.dm_token(self._sources))
         return str(self._sources.local("llm_api_tokens", "") or "").strip()
+
+    def service(self, typed, key):
+        """Le service d'IA dont l'état s'affiche : celui de l'assistant, sauf dans une
+        version où l'utilisateur règle le sien (`typed`, et `key` si elle est saisie)."""
+        if not self._sources.user_sets_service():
+            return Service(
+                address=lambda: self.shown(""),
+                token=lambda: self._or_session(
+                    config_store.value("llm_api_tokens", "", self._sources)),
+                of_the_dm=lambda: True)
+        return Service(
+            address=lambda: typed.strip(),
+            token=lambda: (key or self.token_for(typed)).strip(),
+            of_the_dm=lambda: self._of_the_dm(typed))
+
+    def _of_the_dm(self, address):
+        self._announced()
+        return _host(address) in self._dm_hosts
 
     def _announced(self):
         address = config_store.announced_address(self._sources)
