@@ -386,7 +386,7 @@ def test_a_reload_waits_for_the_sign_in_just_cancelled_to_end():
     assert poste.asked[2:] == ["sign in", "signed in", "reload", "check", "model"]
 
 
-def test_a_reload_still_waiting_when_the_window_closes_asks_nothing():
+def test_a_reload_still_waiting_when_the_window_closes_is_given_up():
     poste, ended = _Poste(EXPIRED), threading.Event()
     poste.browser = lambda cancel: ended.wait(2) and "cancelled_by_user"
 
@@ -396,8 +396,8 @@ def test_a_reload_still_waiting_when_the_window_closes_asks_nothing():
         _wait_for(lambda: "sign in" in poste.asked)
         poste.session.act()
         poste.session.reload()
-        threading.Timer(0.05, ended.set).start()
 
+    poste.dispose = ended.set
     poste.open_settings(user)
     assert "reload" not in poste.asked
 

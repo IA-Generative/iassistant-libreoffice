@@ -18,6 +18,14 @@ CONNECTED = View("Connecté", "success", "prenom.nom@exemple.fr", model="nom-du-
 EXPIRED = CONNECTED._replace(badge="Connexion expirée", level="warning",
                              sentence="Reconnectez-vous pour utiliser l'assistant.",
                              action="Se reconnecter")
+SIGNING_IN = EXPIRED._replace(badge="Connexion en cours…", level="info",
+                              sentence="Terminez-la dans votre navigateur.",
+                              action="Annuler", cancels=True, reloads=False)
+
+BLUE, GREY, WHITE = 0x000091, 0xDDDDDD, 0xF5F5FE
+REFRESH_ICON = (
+    "M5.46 4.43a10 10 0 0 1 14.73 13.3L17 12.01h3A8 8 0 0 0 6.46 6.23l-1-1.8zm13.08 15.14"
+    "A10 10 0 0 1 3.8 6.27L7 11.99H4a8 8 0 0 0 13.54 5.77l1 1.8z")
 
 
 def _open(view=CONNECTED, on_action=None, on_reload=None, **office):
@@ -55,6 +63,22 @@ def test_an_expired_session_has_its_button_under_the_sentence():
         ("Modèle", 198), ("nom-du-modele", 234), ("Description du modèle", 258),
         ("Recharger la configuration", 314), ("Fermer", 314)]
     assert dialog.size == (520, 378)
+
+
+@pytest.mark.parametrize("view, button, text, border", [
+    (EXPIRED, "action", WHITE, BLUE), (SIGNING_IN, "action", BLUE, BLUE),
+    (CONNECTED, "close", BLUE, BLUE), (CONNECTED, "reload", BLUE, GREY)],
+    ids=["sign-in", "cancel", "close", "reload"])
+def test_only_signing_in_stands_out(view, button, text, border):
+    drawn = _open(view)[1].drawn(button)
+    assert [item.colour for item in drawn if item.what == "text"] == [text]
+    assert border in {item.colour for item in drawn if item.what == "rect"}
+
+
+def test_the_reload_button_has_the_refresh_icon():
+    drawn = _open()[1].drawn("reload")
+    [icon] = [item for item in drawn if item.what == "image"]
+    assert REFRESH_ICON in icon.svg
 
 
 def test_the_bottom_buttons_sit_at_both_ends():

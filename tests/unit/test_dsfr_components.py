@@ -21,9 +21,6 @@ WARNING_ICON = (
 ERROR_ICON = (
     "M17.5,2.5h-11L1,12l5.5,9.5h11L23,12L17.5,2.5z M16.2,14.8l-1.4,1.4L12,13.4l-2.8,2.8l-"
     "1.4-1.4l2.8-2.8L7.8,9.2l1.4-1.4l2.8,2.8l2.8-2.8l1.4,1.4L13.4,12L16.2,14.8z")
-REFRESH_ICON = (
-    "M5.46 4.43a10 10 0 0 1 14.73 13.3L17 12.01h3A8 8 0 0 0 6.46 6.23l-1-1.8zm13.08 15.14"
-    "A10 10 0 0 1 3.8 6.27L7 11.99H4a8 8 0 0 0 13.54 5.77l1 1.8z")
 
 
 def _page(**office):
@@ -134,15 +131,11 @@ def test_the_ring_leaves_with_the_focus():
 
 
 def test_an_icon_precedes_the_label():
-    drawn = _button(_page(), "tertiary", icon=REFRESH_ICON).drawing.content()
+    drawn = _button(_page(), "tertiary", icon=dsfr.REFRESH).drawing.content()
     [icon] = [item for item in drawn if item.what == "image"]
     assert (icon.x, icon.y, icon.width, icon.height) == (18, 16, 16, 16)
-    assert REFRESH_ICON in icon.svg and "#000091" in icon.svg
+    assert dsfr.REFRESH in icon.svg and "#000091" in icon.svg
     assert _text(drawn).x == 42
-
-
-def test_the_refresh_icon_of_the_settings_window_is_the_dsfr_one():
-    assert dsfr.REFRESH == REFRESH_ICON
 
 
 @pytest.mark.parametrize("act", ["click", "press"])
