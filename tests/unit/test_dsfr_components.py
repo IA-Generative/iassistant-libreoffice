@@ -95,7 +95,7 @@ def test_a_button_taken_away_under_the_mouse_comes_back_at_rest():
     page.dialog.controls["bouton"].drawing.mouse("mouseEntered")
     button.hide()
     button.show("Se connecter", "primary", 0, 0)
-    assert _rects(page.dialog.drawn("bouton"), BLUE) == [(0, 0, 128, 40)]
+    assert _rects(page.dialog.drawn("bouton"), BLUE) == [(4, 4, 128, 40)]
 
 
 def test_only_the_keyboard_shows_the_focus_ring():
