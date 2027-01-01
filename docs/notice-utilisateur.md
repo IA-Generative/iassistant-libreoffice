@@ -270,27 +270,38 @@ Analyse une plage de cellules et produit un résumé des tendances, anomalies et
 
 ### 5.1 🟢 Via le menu MIrAI → Paramètres
 
-Accessible depuis le menu **🤖 MIrAI 🤖 → ⚙️ Paramètres**. Dans une version sans Device Management ou développeur, vous pouvez y configurer :
+Accessible depuis le menu **🤖 MIrAI 🤖 → ⚙️ Paramètres**.
+
+Dans une version gérée par votre administration, la fenêtre **MIrAI — Paramètres** ne demande rien à saisir et n'enregistre rien. Elle montre :
+
+- **État de la connexion** : un badge, une phrase, et un bouton quand vous pouvez agir. La fenêtre s'ouvre sur « Vérification… » le temps de vérifier.
+- **Modèle** : le modèle de langage que l'assistant utilise, et sa description quand le service IA en donne une. « Non disponible » quand aucun modèle n'est connu. Vous ne le changez pas depuis cette fenêtre.
+- En bas, **Recharger la configuration** et **Fermer**.
+
+| Ce que vous voyez | Ce que cela veut dire | Que faire |
+|---|---|---|
+| **CONNECTÉ**, suivi de votre adresse e-mail quand elle est connue | L'assistant fonctionne. | Rien. |
+| **POSTE NON CONNECTÉ** : Connectez-vous pour utiliser l'assistant. | Ce poste n'est pas encore connecté à MIrAI. | Cliquez sur **Se connecter**. |
+| **CONNEXION EXPIRÉE** : Reconnectez-vous pour utiliser l'assistant. | Votre connexion n'est plus valable. | Cliquez sur **Se reconnecter**. |
+| **CONNEXION EN COURS…** : Terminez-la dans votre navigateur. | Une connexion est en cours. | Terminez-la dans le navigateur, ou cliquez sur **Annuler**. |
+| **SERVICE DE CONNEXION INJOIGNABLE** : Réessayez plus tard. | Le service qui gère la connexion ne répond pas. | Réessayez plus tard. |
+| **SERVICE IA INJOIGNABLE** : Réessayez plus tard. | Le service IA ne répond pas. | Réessayez plus tard. |
+| **ACCÈS REFUSÉ PAR LE SERVICE IA** : Contactez votre support. | Le service IA refuse l'accès, même après une tentative de renouvellement. | Contactez votre support. |
+| **AUCUN SERVICE IA** : Aucun service IA n'est configuré pour ce poste. | L'assistant ne sait pas à quel service IA s'adresser. | Contactez votre support. |
+
+**Se connecter** et **Se reconnecter** ouvrent directement votre navigateur sur la page de connexion MIrAI, sans boîte de confirmation. Une fois connecté, la fenêtre se met à jour toute seule. **Annuler**, ou la fermeture de la fenêtre, abandonne la connexion et laisse la situation d'avant en place. Si la connexion échoue, une ligne en rouge au-dessus des boutons le dit.
+
+**Recharger la configuration** redemande la configuration à votre administration et met la fenêtre à jour. Le bouton est grisé pendant une connexion. Si le rechargement échoue, la ligne en rouge le dit : « Impossible de recharger la configuration. Réessayez plus tard. »
+
+Dans une version développeur, ou dans une version sans Device Management, la fenêtre garde ses champs :
 
 - **URL du backend** — L'adresse du serveur IA
 - **Modèle par défaut** — Le modèle de langage à utiliser
 - **Token API** — Votre clé d'authentification
 
-Avec une version gérée par votre administration, ces trois réglages viennent de l'administrateur via le Device Management, et ce que vous saisissez dans cette fenêtre n'est pas conservé.
+Vous enregistrez avec **Enregistrer**, ou annulez avec **Annuler**. L'état de la connexion y est une ligne, par exemple « ● Connecté (adresse e-mail) » ou « Poste non connecté », avec les mêmes situations que dans le tableau ci-dessus. Cet état est vérifié à l'ouverture de la fenêtre, et à nouveau quand vous vous connectez avec **🔐 Login SSO**, rafraîchissez le token ou rechargez la configuration.
 
-**État de la connexion** : la fenêtre indique si l'assistant peut utiliser le service IA maintenant. Cet état est vérifié à l'ouverture de la fenêtre, et à nouveau quand vous vous connectez avec **🔐 Login SSO**, rafraîchissez le token ou rechargez la configuration.
-
-| Ce que vous voyez | Ce que cela veut dire | Que faire |
-|---|---|---|
-| ● Connecté, suivi de votre adresse e-mail quand elle est connue | L'assistant fonctionne. | Rien. |
-| Poste non connecté | Ce poste n'est pas encore connecté à MIrAI. | Cliquez sur **🔐 Login SSO**. |
-| Connexion expirée | Votre connexion n'est plus valable. | Cliquez sur **🔐 Login SSO**. |
-| Service de connexion injoignable. Réessayez plus tard. | Le service qui gère la connexion ne répond pas. | Réessayez plus tard. |
-| Service IA injoignable. Réessayez plus tard. | Le service IA ne répond pas. | Réessayez plus tard. |
-| Accès refusé par le service IA. Contactez votre support. | Le service IA refuse l'accès, même après une tentative de renouvellement. | Contactez votre support. |
-| Aucun service IA n'est configuré pour ce poste. | L'assistant ne sait pas à quel service IA s'adresser. | Contactez votre support. |
-
-**Se connecter** : cliquez sur **🔐 Login SSO**. Votre navigateur ouvre la page de connexion MIrAI ; une fois connecté, revenez à LibreOffice. Si ce poste a déjà été connecté, LibreOffice demande d'abord une confirmation : si vous annulez, votre connexion actuelle reste en place.
+Pour vous connecter dans ces versions, cliquez sur **🔐 Login SSO**. Votre navigateur ouvre la page de connexion MIrAI ; une fois connecté, revenez à LibreOffice. Si ce poste a déjà été connecté, LibreOffice demande d'abord une confirmation : si vous annulez, votre connexion actuelle reste en place.
 
 ### 5.2 🔵 Fichiers de configuration et profils
 
@@ -392,7 +403,7 @@ Sans sélection, la demande libre et les actions rapides de Writer portent sur t
 
 **"Erreur de connexion"**
 - Vérifiez votre accès réseau
-- Vérifiez l'URL du backend dans Paramètres
+- Vérifiez l'état de la connexion dans MIrAI → Paramètres (voir [5.1](#51--via-le-menu-mirai--paramètres)). Dans une version développeur, ou sans Device Management, vérifiez aussi l'URL du backend dans cette fenêtre.
 - Si vous êtes derrière un proxy, réglez-le dans `mirai/settings.json` (voir [Proxy et certificats SSL](#53--proxy-et-certificats-ssl))
 
 **"Votre poste n'est pas authentifié auprès du service IA"**

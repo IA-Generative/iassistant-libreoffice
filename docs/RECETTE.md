@@ -622,22 +622,26 @@ Calc**, au moins une fois **sans rien avoir sélectionné**.
 
 ### 8.2 Paramètres
 
-**Faites :** **🤖 MIrAI ▸ ⚙️ Paramètres**. Cliquez sur **🔄 Recharger la configuration**,
-puis sur **Annuler**.
+**Faites :** ouvrez **🤖 MIrAI ▸ ⚙️ Paramètres**. Cliquez sur **Recharger la configuration**,
+puis sur **Fermer**. Rouvrez **⚙️ Paramètres**, et fermez-la avec la touche **Échap**.
 
-**Vous devez voir :** une courte attente (« Contacte MIrAI... »), puis la fenêtre de
-réglages avec la liste des modèles et, sous **État de la connexion**, **« ● Connecté »**
-suivi de votre adresse e-mail entre parenthèses, si elle est connue. « Vérification… »
-s'affiche un instant avant ce résultat. Le rechargement aboutit sans message d'erreur.
-**Annuler** ferme la fenêtre.
+**Vous devez voir :** la fenêtre **« MIrAI — Paramètres »** s'ouvre tout de suite sur
+« Vérification… », puis affiche, sous **État de la connexion**, le badge **« CONNECTÉ »** en
+vert, avec votre adresse e-mail sur la ligne du dessous si elle est connue. Sous **Modèle**,
+le nom du modèle que l'assistant utilise, et sa description s'il y en a une ; **« Non
+disponible »** si aucun modèle n'est connu. Le rechargement aboutit sans message en rouge.
+**Fermer** et **Échap** ferment la fenêtre.
 
 ☐ Conforme ☐ Non conforme · *observations :* ______________________________
 
-**Faites (connexion annulée) :** sur un poste connecté, rouvrez **⚙️ Paramètres**, cliquez
-sur **🔐 Login SSO**, puis sur **Annuler** dans la boîte « Connexion MIrAI requise ».
+**Faites (connexion abandonnée) :** si la fenêtre propose **Se connecter** ou **Se reconnecter**
+(sous Linux, la connexion n'est pas gardée d'un démarrage à l'autre, voir 1.3), cliquez sur ce
+bouton, puis sur **Annuler** pendant que la fenêtre affiche « Connexion en cours… ». Si elle
+ne propose ni l'un ni l'autre, ce bloc ne se fait pas sur ce poste : notez-le en observations.
 
-**Vous devez voir :** après « Vérification… », l'état de la connexion revient à
-**« ● Connecté »** : annuler ne déconnecte pas.
+**Vous devez voir :** pendant la connexion, le badge **« CONNEXION EN COURS… »**, la phrase
+« Terminez-la dans votre navigateur. » et le bouton **Annuler**. Après **Annuler**, la fenêtre
+revient à la situation d'avant, avec le même bouton, et sans message en rouge.
 
 ☐ Conforme ☐ Non conforme · *observations :* ______________________________
 
@@ -756,8 +760,6 @@ Mac).
 
 ### Déjà connus, inutile de les signaler
 
-- **Paramètres** : le titre de la fenêtre (« Settings ») et deux libellés (« OWUI
-  Endpoint: », « Model: ») sont en anglais.
 - **Connexion** : la numérotation passe de l'étape 2/5 à l'étape 4/5, et l'écran de fin
   cite des fonctions qui n'existent plus.
 - **À propos** : la description et la liste « Derniers ajouts » sont anciennes.
