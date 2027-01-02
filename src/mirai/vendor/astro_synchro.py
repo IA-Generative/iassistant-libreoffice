@@ -6,8 +6,8 @@
 # copie » est la source, octet pour octet : tests/unit/core/test_astro_synchro_vendor.py le
 # vérifie.
 #
-# Source : astree-tr-dn, commit 5ee0b2921e815f4983e47679905b1f4742971df5
-# sha256 de la source : 79073b087299a107165f7ffda25c004aca4ff0a0c91a193dbca01d65638727e8
+# Source : astree-tr-dn, commit e647ed06279c5d082a76699c84b98900a7e2054a
+# sha256 de la source : 69742306f38c01e8f13313f70f5c5c4b61758e571167b9029d849a447200f01f
 #
 # Le plug-in ne l'appelle que par core/astro_synchro.py, core/astro_run.py et
 # core/astro_agent.py.
@@ -637,6 +637,8 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
     def finir(message: str, reussie: bool, motif: str | None = None) -> dict:
         bilan["message"] = message
         bilan["motif"] = motif
+        # À part du message aussi : le panneau du plug-in MIrAI compose sa propre phrase.
+        bilan["remarques"] = list(tableur.remarques)
         if reussie:
             bilan["etat"] = "terminee"
         rendre_le_temoin()
@@ -679,10 +681,12 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
             if lu is not None and not lu["en_cours"]:
                 lues = lu["valeurs"]
                 memoire = lire_memoire(lu["memoire"])
+                if memoire is not None and tableur.relit_tout:
+                    memoire["n"] = -1
                 changement_en_place = lu["changement"]
             # La ligne telle que ce tableau l'écrit (section 6 du contrat) ; la même, dans le
             # tableau d'Astro.
-            ligne = tableur.recevoir(ligne, lues)
+            ligne = tableur.recevoir(ligne, lues, memoire)
             if lues is not None:
                 en_place = dater_en_place(lues, ligne, memoire)
             r = fusionner(
@@ -695,6 +699,7 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
                 jour=jour,
             )
             suivi["lues"] += 1
+            tableur.garder_les_absentes(r, memoire)
             if r["action"] == "ignoree":
                 continue
             if lu is not None and lu["en_cours"]:
@@ -787,6 +792,7 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
                 remonter("debut")
                 empreinte = tableur.empreinte()
             tableur.ecrire_empreinte(empreinte)
+            tableur.rattrapage_fini()
 
         return finir(
             f"{pluriel(bilan['nouvelles'], 'nouvelle')}, {pluriel(bilan['modifiees'], 'modifiée')}"
@@ -932,14 +938,20 @@ LIBELLES = (
 # avant d'écrire, puis ce que la macro note pour reconnaître un tableau ou un Astro qui a changé.
 SIMULATION, COPIE = (3, 4), (4, 4)
 COLONNES_NOTEES, COLONNES_TENUES, RATTRAPAGE = (10, 4), (11, 4), (12, 4)
+COLONNES_SUIVIES = (13, 4)
 LIBELLES_DE_SURETE = (
     (3, "Simulation (oui : rien ne s'écrit dans le tableau)"),
     (4, "Copie du classeur avant d'écrire (oui / non)"),
     (10, "Colonnes d'Astro"),
     (11, "Colonnes tenues"),
     (12, "Rattrapage"),
+    (13, "Colonnes suivies"),
 )
 APERCU = "Astro · simulation"
+# L'historique des synchros, à droite des réglages (G2), la plus récente en haut.
+HISTORIQUE, SYNCHROS_GARDEES = (2, 6), 20
+TITRES_DE_L_HISTORIQUE = ("Date", "Type", "Nouvelles", "Modifiées", "À arbitrer", "Retirées",
+                          "Durée (s)", "Copie du classeur", "Résultat")  # fmt: skip
 # Ce que porte « Astro · changement » tant qu'une ligne nouvelle n'est pas écrite en entier.
 CREATION_EN_COURS = "Nouvelle · écriture en cours"
 ANNULATION = "Synchronisation avec Astro"
@@ -1175,6 +1187,40 @@ def _liste_notee(texte) -> list[str] | None:
     return lue
 
 
+# Ce qu'il faut pour reconnaître une colonne renommée à ses valeurs (les seuils de Resana) : tant
+# de cellules qu'Astro avait remplies, tant de valeurs différentes, cette part encore en place.
+TEMOINS_AU_MOINS, VALEURS_AU_MOINS, PART_RETROUVEE = 5, 3, 0.8
+
+
+def lire_les_suivies(texte) -> dict:
+    """Ce que la macro a noté de ses colonnes : ``absentes``, celles d'Astro laissées de côté
+    depuis qu'elles ont disparu ; ``intitules``, l'intitulé du tableau suivi pour chacune."""
+    try:
+        lu = json.loads(texte) if not est_vide(texte) else {}
+    except ValueError:
+        lu = {}
+    lu = lu if isinstance(lu, dict) else {}
+    absentes, intitules = lu.get("absentes"), lu.get("intitules")
+    return {
+        "absentes": [n for n in absentes if isinstance(n, str)]
+        if isinstance(absentes, list)
+        else [],
+        "intitules": {n: i for n, i in intitules.items() if isinstance(i, str)}
+        if isinstance(intitules, dict)
+        else {},
+    }
+
+
+def porte_la_valeur(en_place, rendue) -> bool:
+    """La cellule porte la valeur qu'Astro y avait mise, à l'écriture près (une date se garde en
+    n° de série)."""
+    return not est_vide(en_place) and (
+        egal(en_place, rendue)
+        or proches(en_place, rendue)
+        or (est_nombre(rendue) and date_ecrite(en_place) == rendue)
+    )
+
+
 def lire_les_traductions(texte) -> list[tuple[str, Any]]:
     """« Pas de frais = 0 ; X = Y » : des paires (valeur d'Astro, valeur du tableau). Un nombre
     s'écrit en nombre ; rien après « = » vide la cellule."""
@@ -1265,6 +1311,11 @@ class Tableur:
         self.journal: list[dict] | None = None
         # Une mémoire écartée : sa ligne est relue comme au premier jour, par la remontée.
         self.a_rattraper = False
+        # Les colonnes qui bougent : ce que la macro en a noté, celles qui reviennent (leurs lignes
+        # sont à relire même sans numéro nouveau), et les mémoires lues pour les reconnaître.
+        self._suivies: dict = {"absentes": [], "intitules": {}}
+        self._revenues: set[str] = set()
+        self._memoires_lues: list[dict] | None = None
 
     # -- l'onglet « Astro » --
 
@@ -1332,8 +1383,10 @@ class Tableur:
             if self._feuille is None:
                 raise Arret("Aucun onglet où écrire les lignes.")
             if not self._est_le_tableau_d_astro():
+                self._refuser_une_cle_perdue()
                 self._proposer_la_correspondance(nom_de_la_feuille, lignes)
             self._refuser_une_feuille_protegee()
+            self._suivies = lire_les_suivies(self.texte(COLONNES_SUIVIES))
             self._placer_par_intitule()
             self._verifier_les_colonnes_tenues()
             self._retrouver_les_colonnes()
@@ -1386,6 +1439,20 @@ class Tableur:
         if notees != recues:
             self._reglages.ecrire(*COLONNES_NOTEES, json.dumps(recues, ensure_ascii=False))
 
+    def _refuser_une_cle_perdue(self) -> None:
+        """Un tableau d'Astro déjà tenu, dont la juridiction ou le n° de dossier a changé de nom :
+        sans eux, la macro se tromperait d'affaire. Ce n'est pas un tableau à découvrir."""
+        if _liste_notee(self.texte(COLONNES_TENUES)) is None:
+            return
+        intitules = self._feuille.rangee(1, COLONNES_LUES)
+        for nom in ("N° dossier TR", "Juridiction"):
+            if _rang_de_l_intitule(intitules, nom) < 0:
+                raise Arret(
+                    f"La colonne « {nom} » n'est plus en ligne 1 du tableau : la remettre sous ce "
+                    "nom, puis relancer. Rien n'a été écrit.",
+                    "COLONNES",
+                )
+
     def _placer_par_intitule(self) -> None:
         """La colonne de la feuille de chaque colonne d'Astro, par son intitulé en ligne 1 : une
         colonne que l'agent insère, déplace ou supprime ne décale jamais les autres. Une feuille
@@ -1398,9 +1465,15 @@ class Tableur:
         debuts = {self._juridiction: "Juridiction", self._numero: "N° dossier TR"}
         if self._etranger >= 0:
             debuts[self._etranger] = "N° étrangers"
+        self._place = [-1] * len(self._colonnes)
+        en_double: list[tuple[int, list[int]]] = []
         for c, intitule in enumerate(self._colonnes):
             forme = forme_d_intitule(nettoyer(intitule))
             trouvees = [j for j, la_forme in enumerate(formes) if forme and la_forme == forme]
+            if not trouvees:
+                # L'intitulé que l'agent lui a donné depuis, reconnu à une synchro précédente.
+                donne = forme_d_intitule(self._suivies["intitules"].get(nettoyer(intitule)))
+                trouvees = [j for j, la_forme in enumerate(formes) if donne and la_forme == donne]
             if not trouvees and c in debuts:
                 # La préfecture retouche parfois la fin de ces trois intitulés.
                 debut = forme_d_intitule(debuts[c])
@@ -1408,37 +1481,157 @@ class Tableur:
                     j for j, f in enumerate(formes) if f == debut or f.startswith(debut + " ")
                 ]
             if len(trouvees) > 1:
-                raise Arret(
-                    f"L'intitulé « {nettoyer(intitule)} » est en ligne 1 de deux colonnes "
-                    f"({lettre(trouvees[0])} et {lettre(trouvees[1])}) : en renommer une, puis "
-                    "relancer. Rien n'a été écrit.",
-                    "COLONNES",
-                )
-            self._place[c] = trouvees[0] if trouvees else -1
+                en_double.append((c, trouvees))
+            self._place[c] = trouvees[0] if len(trouvees) == 1 else -1
+        for c, trouvees in en_double:
+            self._place[c] = self._celle_deja_suivie(c, self._colonnes[c], trouvees)
 
     def _verifier_les_colonnes_tenues(self) -> None:
-        """Une colonne que la macro tenait et qui n'est plus en ligne 1 (supprimée, renommée)
-        arrête la synchro : la continuer sans elle doit être un choix de l'agent."""
-        tenues = [nettoyer(i) for c, i in enumerate(self._colonnes) if self._place[c] >= 0]
+        """Une colonne que la macro tenait et qui n'est plus en ligne 1 : renommée, elle se
+        retrouve à ses valeurs ; supprimée, la synchro continue sans elle et le dit à chaque fois,
+        jusqu'à ce qu'elle revienne ou que l'agent vide E11."""
+        noms = [nettoyer(intitule) for intitule in self._colonnes]
         notees = _liste_notee(self.texte(COLONNES_TENUES))
-        if notees is not None:
-            connues = {nettoyer(intitule) for intitule in self._colonnes}
-            perdues = [nom for nom in notees if nom in connues and nom not in tenues]
-            if perdues:
-                raise Arret(
-                    f"La colonne « {perdues[0]} » n'est plus en ligne 1 du tableau : la remettre "
-                    "sous ce nom, ou vider E11 de l'onglet « Astro » pour continuer sans elle. "
-                    "Rien n'a été écrit.",
-                    "COLONNES",
-                )
-        else:
-            absentes = len(self._colonnes) - len(tenues)
+        perdues = [c for c, nom in enumerate(noms) if self._place[c] < 0 and nom in (notees or [])]
+        self._reprendre_les_perdues(perdues)
+        if notees is None:
+            absentes = self._place.count(-1)
             if absentes:
                 self.remarques.append(
                     f"{pluriel(absentes, 'colonne')} d'Astro sans colonne dans ce tableau"
                 )
-        if notees != tenues:
-            self._reglages.ecrire(*COLONNES_TENUES, json.dumps(tenues, ensure_ascii=False))
+        attendues = [nom for c, nom in enumerate(noms) if self._place[c] >= 0 or c in perdues]
+        if notees != attendues:
+            self._reglages.ecrire(*COLONNES_TENUES, json.dumps(attendues, ensure_ascii=False))
+        intitules = self._feuille.rangee(1, COLONNES_LUES)
+        self._noter_les_suivies(
+            perdues,
+            {
+                nom: nettoyer(intitules[self._place[c]])
+                for c, nom in enumerate(noms)
+                if self._place[c] >= 0
+                and intitules[self._place[c]] is not None
+                and forme_d_intitule(nettoyer(intitules[self._place[c]])) != forme_d_intitule(nom)
+            },
+        )
+
+    # -- les colonnes que l'agent renomme, supprime ou double (section 7) --
+
+    def _temoins(self, c: int) -> list[tuple[int, Any]]:
+        """Les valeurs qu'Astro avait mises dans cette colonne, par rang dans la liste des lignes,
+        telles que les mémoires les gardent."""
+        if self._memoires_lues is None:
+            intitules = self._feuille.rangee(self._entete, COLONNES_LUES)
+            places = [j for j, i in enumerate(intitules) if texte_de(i).strip() == MEMOIRE]
+            textes = self._valeurs_de(places[0]) if places else []
+            self._memoires_lues = [(lire_memoire(texte) or {}).get("v") or {} for texte in textes]
+        rang = str(c)
+        return [(i, v[rang]) for i, v in enumerate(self._memoires_lues) if rang in v]
+
+    def _valeurs_de(self, colonne: int) -> list:
+        return self._feuille.colonne(colonne, self._entete + 1, self._feuille.derniere_ligne())
+
+    def _porte_les_temoins(self, colonne: int, temoins: list[tuple[int, Any]]) -> bool:
+        valeurs = self._valeurs_de(colonne)
+        portees = sum(1 for i, rendue in temoins if porte_la_valeur(valeurs[i], rendue))
+        return portees >= PART_RETROUVEE * len(temoins)
+
+    def _celle_deja_suivie(self, c: int, intitule, trouvees: list[int]) -> int:
+        """De deux colonnes au même intitulé, celle qui porte ce qu'Astro y avait mis. Jamais pour
+        la clé, ni quand rien ne les départage : la macro ne choisit pas au hasard."""
+        temoins = self._temoins(c) if c not in (self._juridiction, self._numero) else []
+        bonnes = [j for j in trouvees if temoins and self._porte_les_temoins(j, temoins)]
+        if len(bonnes) != 1:
+            raise Arret(
+                f"L'intitulé « {nettoyer(intitule)} » est en ligne {self._entete} de deux colonnes "
+                f"({lettre(trouvees[0])} et {lettre(trouvees[1])}) : en renommer une, puis "
+                "relancer. Rien n'a été écrit.",
+                "COLONNES",
+            )
+        self.remarques.append(
+            f"l'intitulé « {nettoyer(intitule)} » est sur plusieurs colonnes : Astro continue de "
+            f"remplir la colonne {lettre(bonnes[0])}"
+        )
+        return bonnes[0]
+
+    def _reprendre_les_perdues(self, perdues: list[int]) -> None:
+        """Place celles des colonnes perdues qu'une seule colonne du tableau, et pour elle seule,
+        permet de reconnaître ; les retire de ``perdues``. Les autres restent sans place, dites
+        dans le bilan."""
+        if not perdues:
+            return
+        intitules = self._feuille.rangee(self._entete, COLONNES_LUES)
+        attendus = {forme_d_intitule(nettoyer(i)) for i in (*self._colonnes, *self._intitules)}
+        candidates = [
+            j
+            for j, intitule in enumerate(intitules)
+            if intitule is not None
+            and j not in self._place
+            and texte_de(intitule).strip() not in (CHANGEMENT, MEMOIRE)
+            and forme_d_intitule(nettoyer(intitule)) not in attendus
+        ]
+        reconnues: dict[int, list[int]] = {}
+        for c in perdues:
+            temoins = self._temoins(c)
+            valeurs = {forme_d_intitule(valeur) for _, valeur in temoins}
+            if len(temoins) < TEMOINS_AU_MOINS or len(valeurs) < VALEURS_AU_MOINS:
+                continue
+            reconnues[c] = [j for j in candidates if self._porte_les_temoins(j, temoins)]
+        prises = [j for trouvees in reconnues.values() for j in trouvees]
+        for c in list(perdues):
+            nom = nettoyer(self._intitules[c] if self._correspondance else self._colonnes[c])
+            trouvees = reconnues.get(c, [])
+            if len(trouvees) == 1 and prises.count(trouvees[0]) == 1:
+                self._place[c] = trouvees[0]
+                perdues.remove(c)
+                self.remarques.append(
+                    f"la colonne « {nom} » s'appelle maintenant « "
+                    f"{nettoyer(intitules[trouvees[0]])} » : reconnue à ses valeurs, Astro "
+                    "continue de la remplir"
+                )
+            else:
+                self.remarques.append(
+                    f"la colonne « {nom} » n'est plus dans le tableau : Astro ne la remplit plus. "
+                    "Pour la reprendre, la remettre sous ce nom"
+                )
+
+    def _noter_les_suivies(self, perdues: list[int], intitules: dict[str, str]) -> None:
+        """Une colonne laissée de côté reste notée jusqu'à la fin du rattrapage qui suit son
+        retour : coupé au milieu, il reprend à la synchro suivante."""
+        presentes = {nettoyer(i) for c, i in enumerate(self._colonnes) if self._place[c] >= 0}
+        self._revenues = presentes & set(self._suivies["absentes"])
+        if self._revenues:
+            self.a_rattraper = True
+        absentes = {nettoyer(self._colonnes[c]) for c in perdues} | set(self._suivies["absentes"])
+        self._suivies = {"absentes": sorted(absentes), "intitules": intitules}
+        self._ecrire_les_suivies()
+
+    def _ecrire_les_suivies(self) -> None:
+        texte = json.dumps(self._suivies, ensure_ascii=False) if any(self._suivies.values()) else ""
+        if texte != self.texte(COLONNES_SUIVIES):
+            self._reglages.ecrire(*COLONNES_SUIVIES, texte)
+
+    @property
+    def relit_tout(self) -> bool:
+        """Une colonne est revenue : ce qu'Astro a changé en son absence se relit, même sur une
+        ligne dont le numéro n'a pas bougé."""
+        return bool(self._revenues)
+
+    def rattrapage_fini(self) -> None:
+        if self._revenues:
+            restent = [n for n in self._suivies["absentes"] if n not in self._revenues]
+            self._suivies["absentes"] = restent
+            self._revenues = set()
+            self._ecrire_les_suivies()
+
+    def garder_les_absentes(self, r: dict, memoire: dict | None) -> None:
+        """La mémoire d'une colonne sans place garde la dernière valeur écrite : à son retour, une
+        cellule que l'agent n'a pas touchée se met à jour sans arbitrage."""
+        if not r["memoire"] or memoire is None:
+            return
+        for rang, valeur in memoire["v"].items():
+            if int(rang) < len(self._place) and self._place[int(rang)] < 0:
+                r["memoire"]["v"].setdefault(rang, valeur)
 
     def _retrouver_les_colonnes(self) -> None:
         """« Astro · changement » et « Astro · mémoire » dans la ligne des intitulés, où qu'elles
@@ -1588,6 +1781,9 @@ class Tableur:
         formes = [forme_d_intitule(intitule) for intitule in intitules]
         self._place = [-1] * len(self._colonnes)
         self._intitules = list(self._colonnes)
+        self._suivies = lire_les_suivies(self.texte(COLONNES_SUIVIES))
+        perdues: list[int] = []
+        lignes_de: dict[int, int] = {}
         fin = ENTETE_DE_LA_CORRESPONDANCE + len(self._colonnes) + 20
         for rang in range(ENTETE_DE_LA_CORRESPONDANCE + 1, fin):
             astro, tableau, traductions = reglages.rangee(rang, 3)
@@ -1597,34 +1793,53 @@ class Tableur:
             if c < 0 or est_vide(tableau):
                 continue
             forme = forme_d_intitule(tableau)
-            if forme not in formes:
-                raise Arret(
-                    f"La colonne « {nettoyer(tableau)} » (onglet « Astro », B{rang}) n'est pas "
-                    f"en ligne {self._entete} de l'onglet « {nom} ». Rien n'a été écrit."
-                )
-            if formes.count(forme) > 1:
-                raise Arret(
-                    f"L'intitulé « {nettoyer(tableau)} » est en ligne {self._entete} de plusieurs "
-                    f"colonnes de l'onglet « {nom} » : en renommer une, puis relancer. Rien n'a "
-                    "été écrit.",
-                    "COLONNES",
-                )
-            if formes.index(forme) in self._place:
+            self._intitules[c] = nettoyer(tableau)
+            self._traductions[c] = lire_les_traductions(traductions)
+            lignes_de[c] = rang
+            trouvees = [j for j, la_forme in enumerate(formes) if la_forme == forme]
+            if not trouvees:
+                if not self._etait_suivie(c, forme):
+                    raise Arret(
+                        f"La colonne « {nettoyer(tableau)} » (onglet « Astro », B{rang}) n'est pas "
+                        f"en ligne {self._entete} de l'onglet « {nom} ». Rien n'a été écrit."
+                    )
+                perdues.append(c)
+                continue
+            if trouvees[0] in self._place:
                 raise Arret(
                     f"La colonne « {nettoyer(tableau)} » sert deux fois dans la correspondance "
                     f"(onglet « Astro », B{rang}) : n'en garder qu'une. Rien n'a été écrit.",
                     "COLONNES",
                 )
-            self._place[c] = formes.index(forme)
-            self._intitules[c] = nettoyer(tableau)
-            self._traductions[c] = lire_les_traductions(traductions)
+            self._place[c] = (
+                trouvees[0] if len(trouvees) == 1 else self._celle_deja_suivie(c, tableau, trouvees)
+            )
+        manquantes = list(perdues)
+        self._reprendre_les_perdues(perdues)
         if self._place[self._numero] < 0:
             raise Arret(
                 "La correspondance ne dit pas quelle colonne porte le n° de dossier : la "
                 "compléter dans l'onglet « Astro »."
             )
         self._refuser_une_feuille_protegee()
+        for c in manquantes:
+            if self._place[c] >= 0:
+                # La correspondance suit le nouvel intitulé.
+                self._intitules[c] = nettoyer(intitules[self._place[c]])
+                reglages.ecrire(lignes_de[c], 1, self._intitules[c])
+        self._noter_les_suivies(
+            perdues, {nettoyer(self._colonnes[c]): self._intitules[c] for c in lignes_de}
+        )
         self._retrouver_les_colonnes()
+
+    def _etait_suivie(self, c: int, forme: str) -> bool:
+        """Une synchro a déjà rempli cette colonne sous cet intitulé : elle a disparu depuis. Sinon
+        c'est la correspondance qui se trompe. La clé, elle, arrête toujours la synchro."""
+        if c in (self._juridiction, self._numero):
+            return False
+        suivie = self._suivies["intitules"].get(nettoyer(self._colonnes[c]))
+        # Rien de noté : une macro d'avant, dont les mémoires disent ce qu'elle remplissait.
+        return forme_d_intitule(suivie) == forme if suivie else bool(self._temoins(c))
 
     def intitules_de_fusion(self) -> list[str]:
         """Les noms que le texte du changement donne aux colonnes : ceux du tableau. La colonne
@@ -1636,7 +1851,7 @@ class Tableur:
             for astro, tableau in zip(self._colonnes, self._intitules, strict=True)
         ]
 
-    def recevoir(self, ligne: dict, en_place) -> dict:
+    def recevoir(self, ligne: dict, en_place, memoire=None) -> dict:
         """La ligne d'Astro telle que ce tableau l'écrirait, et ``en_place`` rapprochée d'elle.
 
         Rien pour une colonne sans place. Une formule seulement dans le tableau d'Astro dont les
@@ -1647,7 +1862,9 @@ class Tableur:
 
         ``en_place`` (les valeurs lues, ou ``None`` pour une ligne absente) est retouchée là où
         la fusion ne doit rien voir (section 7 du contrat) : une cellule qui porte une formule de
-        l'agent, et une saisie qui dit la même chose que la valeur reçue sous une autre écriture.
+        l'agent, une saisie qui dit la même chose que la valeur reçue sous une autre écriture, et
+        une saisie là où Astro n'a jamais rien rendu (``memoire`` n'y garde rien) : les
+        observations de l'agent ne contredisent personne.
         """
         cellules = ligne.get("cellules") or []
         en_ordre = not self._correspondance and self._place == list(range(len(self._colonnes)))
@@ -1665,11 +1882,13 @@ class Tableur:
                 vues.append(self._ecriture_des_juridictions.get(code, cellule))
             else:
                 vues.append(self._traduire(c, cellule))
-        if en_place is not None:
+        if en_place is not None and not ligne.get("supprimee"):
+            deja_rendues = (memoire or {}).get("v") or {}
             for c, cellule in enumerate(vues):
                 if c >= len(en_place) or est_formule(cellule):
                     continue
-                if c in self._formules or proches(en_place[c], cellule):
+                jamais_remplie = normer(cellule) is None and str(c) not in deja_rendues
+                if jamais_remplie or c in self._formules or proches(en_place[c], cellule):
                     en_place[c] = normer(cellule)
         return {**ligne, "cellules": vues}
 
@@ -2104,8 +2323,11 @@ class Calque:
         connus = [reel for reel in reels if reel]
         lues: dict[int, Any] = {}
         if connus:
-            valeurs = self._feuille.colonne(colonne, min(connus), max(connus))
-            lues = {min(connus) + i: valeur for i, valeur in enumerate(valeurs)}
+            # Le premier rang se calcule une fois : refait à chaque ligne, il figeait Calc près de
+            # trois minutes sur le tableau du 83 (49 971 lignes utilisées, mesuré le 02/01/2027).
+            debut = min(connus)
+            valeurs = self._feuille.colonne(colonne, debut, max(connus))
+            lues = dict(enumerate(valeurs, start=debut))
         return [
             self._ecrites.get((rang, colonne), lues.get(reel))
             for rang, reel in zip(range(premier, dernier + 1), reels, strict=True)
@@ -2273,20 +2495,55 @@ def _simuler(classeur, reglages, client, maintenant, attendre) -> dict:
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 
 
-def _copier_avant_d_ecrire(classeur, tableur, maintenant) -> None:
+def _noter_dans_l_historique(reglages, bilan: dict, copie: str, debut, fin) -> None:
+    """Une ligne de plus en haut de l'historique de l'onglet « Astro » ; au-delà de vingt, la plus
+    ancienne s'en va."""
+    titre, premiere = HISTORIQUE
+    nouvelle = [
+        f"{debut:%d/%m/%Y %H:%M}",
+        "Simulation" if bilan.get("simulation") else "Synchro",
+        *(bilan[compte] for compte in ("nouvelles", "modifiees", "a_arbitrer", "retirees")),
+        max(0, round((fin - debut).total_seconds())),
+        copie,
+        bilan["message"],
+    ]
+    largeur = premiere + len(nouvelle)
+    rang = titre + 2
+    if est_vide(reglages.rangee(titre, premiere + 1)[premiere]):
+        reglages.ecrire(titre, premiere, "Dernières synchros")
+        for c, intitule in enumerate(TITRES_DE_L_HISTORIQUE, start=premiere):
+            reglages.ecrire(titre + 1, c, intitule)
+        for c, caracteres in ((0, 17), (1, 12), (7, 42), (8, 90)):
+            reglages.elargir(premiere + c, caracteres)
+    anciennes = []
+    for r in range(rang, rang + SYNCHROS_GARDEES - 1):
+        ancienne = reglages.rangee(r, largeur)[premiere:]
+        if est_vide(ancienne[0]):
+            break
+        anciennes.append(ancienne)
+    for r, ligne in enumerate([nouvelle, *anciennes], start=rang):
+        for c, valeur in enumerate(ligne, start=premiere):
+            reglages.ecrire(r, c, "" if valeur is None else valeur)
+
+
+def _copier_avant_d_ecrire(classeur, tableur, maintenant) -> str:
     """Une copie du classeur tel qu'il est avant la synchro, à côté de lui, une par jour de la
-    semaine : de quoi revenir en arrière même après avoir enregistré et fermé."""
+    semaine : de quoi revenir en arrière même après avoir enregistré et fermé. Rend ce que
+    l'historique en dit : le nom du fichier, ou pourquoi il n'y en a pas."""
     if forme_d_intitule(tableur.texte(COPIE)) == "non":
-        return
+        return "non demandée (E4)"
     aujourd_hui = maintenant().date()
     try:
-        classeur.copier("avant-astro-" + JOURS[aujourd_hui.weekday()], aujourd_hui)
+        copie = classeur.copier("avant-astro-" + JOURS[aujourd_hui.weekday()], aujourd_hui)
     except Exception:
         raise Arret(
             "La copie du classeur avant la synchro a échoué (dossier en lecture seule ?) : "
             "mettre E4 à non dans l'onglet « Astro » pour s'en passer. Rien n'a été écrit.",
             "COPIE",
         ) from None
+    if not copie:
+        return "aucune : classeur jamais enregistré"
+    return urllib.parse.unquote(copie.rsplit("/", 1)[-1])
 
 
 def _refus_d_ecrire(classeur) -> dict | None:
@@ -2353,14 +2610,23 @@ def _lancer(classeur, creer_client, maintenant, attendre) -> dict | None:
             tableur.dire("Adresse d'Astro absente : la saisir en B4 (https://…).", False)
             return None
         client = creer_client(adresse, jeton)
+        debut = maintenant()
         if forme_d_intitule(tableur.texte(SIMULATION)) == "oui":
             bilan = _simuler(classeur, reglages, client, maintenant, attendre)
             # Une correspondance à proposer s'écrit pour de bon : c'est le déroulé qui le fait,
             # et il s'arrête là, sans toucher au tableau.
             if bilan["motif"] != "CORRESPONDANCE":
+                _noter_dans_l_historique(
+                    reglages, bilan, "aucune : simulation", debut, maintenant()
+                )
                 return bilan
-        _copier_avant_d_ecrire(classeur, tableur, maintenant)
-        return derouler(tableur, client, maintenant=maintenant, attendre=attendre)
+        copie = _copier_avant_d_ecrire(classeur, tableur, maintenant)
+        bilan = derouler(tableur, client, maintenant=maintenant, attendre=attendre)
+        # Une autre synchro tient le tableau : l'onglet est à elle. Une correspondance proposée
+        # n'est pas une synchro.
+        if bilan["motif"] not in ("CORRESPONDANCE", "CONCURRENTE"):
+            _noter_dans_l_historique(reglages, bilan, copie, debut, maintenant())
+        return bilan
     except Exception as erreur:
         tableur.dire(message_de(erreur, tableur), False)
         return None
@@ -2549,8 +2815,8 @@ class ClasseurUno:
 
     def copier(self, suffixe: str, aujourd_hui: datetime.date) -> str | None:
         """Enregistre une copie du classeur à côté de lui, « nom.<suffixe>.ext », dans son
-        format ; rien si le classeur n'a jamais été enregistré, ou si la copie est déjà celle du
-        jour. Rend l'adresse de la copie écrite."""
+        format ; rien si le classeur n'a jamais été enregistré. Une copie déjà prise
+        dans la journée reste. Rend l'adresse de la copie du jour."""
         import uno  # ty: ignore[unresolved-import]
 
         adresse = self._document.getURL()
@@ -2565,7 +2831,7 @@ class ClasseurUno:
         if fichiers.exists(cible):
             ecrite = fichiers.getDateTimeModified(cible)
             if (ecrite.Year, ecrite.Month, ecrite.Day) == aujourd_hui.timetuple()[:3]:
-                return None
+                return cible
         filtre = next((a.Value for a in self._document.getArgs() if a.Name == "FilterName"), None)
         reglages = []
         if filtre:
