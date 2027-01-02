@@ -165,6 +165,12 @@ def test_the_outcome_counts_what_the_macro_did_and_what_it_cost(monkeypatch, wor
     assert outcome.duration_ms > 0
 
 
+def test_what_the_macro_noticed_in_the_table_reaches_the_panel(monkeypatch, workbook):
+    remark = "la colonne « Avocat » n'est plus dans le tableau"
+    monkeypatch.setattr(vendor, "lancer", a_macro(summary={**SUMMARY, "remarques": [remark]}))
+    assert play(workbook).remarks == (remark,)
+
+
 def test_a_macro_that_did_not_start_says_why_from_the_astro_tab(monkeypatch, workbook):
     def lancer(classeur, creer_client=None):
         classeur.feuille("Astro").ecrire(8, 1, "Jeton absent : le saisir en B3.")

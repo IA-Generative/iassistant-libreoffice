@@ -307,7 +307,7 @@ def _conclude(outcome, summary, workbook):
     outcome.motif = str(summary.get("motif") or "")
     outcome.message = str(summary.get("message") or "")
     outcome.counts = {name: int(summary[name]) for name in _COUNTS if name in summary}
-    outcome.remarks = tuple(getattr(workbook, "remarques", ()))
+    outcome.remarks = tuple(summary.get("remarques") or ())
 
 
 def diagnostic(outcome, state, versions, *, session=False):
