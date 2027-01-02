@@ -482,6 +482,23 @@ class TestFullEnrollmentFlow(unittest.TestCase):
         self.assertEqual(self._session(), (FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN))
         self.assertTrue(ticks)
 
+    def test_02y_the_page_is_opened_by_the_caller_that_asks_to(self):
+        opened = []
+
+        def browse(url):
+            opened.append(url)
+            _pkce_auto_callback(url)
+            return True
+
+        outcome = self._sign_in_without_boxes(
+            lambda url: self.fail("la page est ouverte deux fois"), browse=browse)
+        self.assertEqual(outcome, (FAKE_ACCESS_TOKEN, None))
+        self.assertEqual(len(opened), 1)
+
+    def test_02z_a_page_its_caller_could_not_open_ends_the_sign_in(self):
+        outcome = self._sign_in_without_boxes(lambda url: True, browse=lambda url: False)
+        self.assertEqual(outcome, (None, "browser_unavailable"))
+
     def test_02v_a_sign_in_cancelled_by_its_caller_keeps_the_session(self):
         self.job.set_config("access_token", "acces-ancien")
         self.job.set_config("refresh_token", "renouvellement-ancien")

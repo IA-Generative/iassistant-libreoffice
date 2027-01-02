@@ -12,7 +12,7 @@ import webbrowser
 
 import pytest
 
-from src.mirai import credentials
+from src.mirai import credentials, entrypoint
 from src.mirai.core.shell_facade import MainJobShell
 from src.mirai.shell.model_list import ModelLists
 from tests.stubs.fake_network import HeldAnswer
@@ -742,7 +742,7 @@ def test_settings_about_and_documentation_open_while_the_configuration_is_on_its
     MainJobShell(_job(tmp_path)).recover_llm_auth()
     credentials.forget_all()
     job = make_job(config_dir=str(tmp_path), background_refresh=True)
-    monkeypatch.setattr(job, "settings_box", lambda _title: None)
+    monkeypatch.setattr(entrypoint, "open_settings", lambda _job: None)
     job.trigger(action)
     on_its_way.set()
     network.settle()

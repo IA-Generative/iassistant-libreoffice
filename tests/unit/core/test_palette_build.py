@@ -914,14 +914,15 @@ def _rewrite_document(palette_module, monkeypatch, doc, replies, append=False,
                       finish="stop"):
     """Lance une demande libre sur tout le document, « en majuscules » par
     défaut ; `during_request(doc)` s'exécute à chaque appel au modèle, et
-    chaque réponse se termine sur `finish`."""
+    chaque réponse, un texte ou ses chunks, se termine sur `finish`."""
     from src.mirai.core import whole_document
     from src.mirai.core.context import ToolContext
     from src.mirai.core.llm_client import LLMClient
     from tests.stubs.fake_shell import FakeShell, FakeSSEResponse, text_chunks
 
-    relay = FakeShell(responses=[FakeSSEResponse(text_chunks(r, finish=finish))
-                                 for r in replies])
+    relay = FakeShell(responses=[
+        FakeSSEResponse(text_chunks(r, finish=finish) if isinstance(r, str) else r)
+        for r in replies])
     urlopen = relay.urlopen
 
     def _urlopen(request, timeout=None):
@@ -1122,6 +1123,44 @@ def test_a_reply_cut_at_the_token_cap_leaves_the_document_alone(palette_module, 
     assert doc.paragraphs == ARTICLE
     assert doc.writes == 0
     assert error_message("truncated") in palette._models["response"].Text
+
+
+def test_a_model_that_only_reasons_leaves_the_user_something_to_try(
+        palette_module, monkeypatch):
+    """Une version normale ne laisse pas choisir le modèle : le conseil porte sur la
+    demande, et n'envoie pas l'utilisateur dans Paramètres."""
+    from tests.stubs.fake_shell import reasoning_chunks
+    from tests.stubs.fake_writer_body import FakeBodyDoc
+
+    doc = FakeBodyDoc(ARTICLE, ARTICLE_STYLES)
+    palette, _, summary = _rewrite_document(
+        palette_module, monkeypatch, doc, [reasoning_chunks("hmm"), reasoning_chunks("hmm")])
+
+    assert _issue(summary) == {"ok": False, "reason": "reasoning_starved"}
+    assert doc.writes == 0
+    shown = palette._models["response"].Text
+    assert "Essayez une demande portant sur une partie du document." in shown
+    assert "Paramètres" not in shown
+
+
+@pytest.mark.parametrize("code, settings_names", [
+    ("fr", ["Paramètres"]), ("en", ["Settings"]), ("es", ["Configuración", "Ajustes"]),
+    ("pt", ["Configurações"]), ("zh", ["设置"])], ids=["fr", "en", "es", "pt", "zh"])
+def test_an_exhausted_budget_never_names_settings(
+        palette_module, monkeypatch, code, settings_names):
+    """Dans chaque langue, le conseil ne renvoie pas vers les Paramètres."""
+    from tests.stubs.fake_shell import reasoning_chunks
+    from tests.stubs.fake_writer_body import FakeBodyDoc
+
+    i18n.set_locale(code)
+    doc = FakeBodyDoc(ARTICLE, ARTICLE_STYLES)
+    palette, _, summary = _rewrite_document(
+        palette_module, monkeypatch, doc, [reasoning_chunks("hmm"), reasoning_chunks("hmm")])
+
+    assert _issue(summary) == {"ok": False, "reason": "reasoning_starved"}
+    shown = palette._models["response"].Text
+    assert i18n.t("palette.budget_starved") in shown
+    assert not any(name in shown for name in settings_names)
 
 
 def test_a_question_from_the_model_leaves_the_document_alone(palette_module, monkeypatch):

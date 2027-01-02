@@ -13,6 +13,8 @@ import json
 import os
 import sys
 import time
+from collections import namedtuple
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 
@@ -33,6 +35,8 @@ class _XInteractionHandler: pass
 class _XCallback:        pass
 class _XTerminateListener: pass
 class _XModifyListener:  pass
+class _XPaintListener:   pass
+class _XFocusListener:   pass
 
 
 def install():
@@ -45,6 +49,7 @@ def install():
     uno.fileUrlToSystemPath = lambda url: url.replace("file://", "")
     uno.systemPathToFileUrl = lambda path: "file://" + path
     uno.createUnoStruct = MagicMock(return_value=MagicMock())
+    uno.ByteSequence = bytes
 
     unohelper = MagicMock()
     unohelper.Base = _UnoBase          # real class, not object
@@ -69,6 +74,11 @@ def install():
     com_sun_star_awt.XWindowListener  = _XWindowListener
     com_sun_star_awt.XTopWindowListener = _XTopWindowListener
     com_sun_star_awt.XCallback         = _XCallback
+    com_sun_star_awt.XPaintListener    = _XPaintListener
+    com_sun_star_awt.XFocusListener    = _XFocusListener
+    com_sun_star_awt.FontDescriptor    = SimpleNamespace
+    com_sun_star_awt.WindowDescriptor  = SimpleNamespace
+    com_sun_star_awt.Rectangle         = namedtuple("Rectangle", "X Y Width Height")
 
     com_sun_star_awt_msgtype = MagicMock()
     com_sun_star_awt_msgtype.MESSAGEBOX = 0
@@ -104,6 +114,7 @@ def install():
         "com.sun.star.ucb": com_sun_star_ucb,
         "com.sun.star.awt": com_sun_star_awt,
         "com.sun.star.awt.MessageBoxType": com_sun_star_awt_msgtype,
+        "com.sun.star.awt.WindowClass": MagicMock(SIMPLE="SIMPLE"),
         "com.sun.star.beans": com_sun_star_beans,
         "com.sun.star.container": com_sun_star_container,
         "com.sun.star.view": com_sun_star_view,

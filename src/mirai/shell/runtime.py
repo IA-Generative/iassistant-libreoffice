@@ -30,6 +30,9 @@ class ShellRuntime:
         self.enrollment_lock = threading.Lock()
         self.enrollment_generation = 0
         self.background_enrollment = None
+        # Une connexion demandée dans Paramètres tient le port du retour jusqu'à sa fin,
+        # même abandonnée en fermant la fenêtre : celle d'une fenêtre rouverte l'attend.
+        self.settings_browser = threading.Lock()
         # Bases DM (normalisées) qui n'ont répondu à aucune récupération de config
         # dans ce processus : essayées en dernier et ignorées par la passation,
         # sinon chaque récupération paierait leur délai ; une base redevient saine

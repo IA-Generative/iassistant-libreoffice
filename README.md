@@ -206,7 +206,7 @@ Documentation complète : [docs/DEPLOY.md](docs/DEPLOY.md)
 
 ### Via l'interface
 
-**Menu MIrAI → Paramètres** : URL du backend, modèle par défaut, token API. Dans une version gérée par le Device Management, hors version développeur, ces trois réglages viennent du DM et la fenêtre ne les enregistre pas.
+**Menu MIrAI → Paramètres** ouvre, dans une version gérée par le Device Management hors version développeur, une fenêtre qui montre l'état de la connexion au service IA et le modèle utilisé, sans rien à saisir. **Recharger la configuration** relit la configuration du Device Management. Les trois réglages URL du backend, modèle par défaut et token API n'existent que dans une version développeur, ou dans une version sans Device Management.
 
 ### Fichiers de configuration
 

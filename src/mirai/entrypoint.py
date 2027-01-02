@@ -158,6 +158,7 @@ from .shell import (
     config_fetch,
     connection_state,
     dm_bases,
+    model_list,
     sign_in,
     sso_session,
     token_refresh,
@@ -168,6 +169,7 @@ from .shell import runtime as _shell_runtime
 from .shell.open_url import open_url
 from .shell.settings_endpoint import SettingsEndpoint
 from .shell.settings_result import apply_settings_result
+from .shell.settings_session import open_settings
 from .shell.status_line import StatusLine
 from .shell.ui_locale import extension_locale as _extension_locale
 from .shell.uninstall import UninstallWatch
@@ -3850,12 +3852,14 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             headers[header_name] = f"{header_prefix}{api_key}"
         return headers
 
-    def _fetch_models(self, endpoint, api_key, include_info=False, raise_on_failure=False):
+    def _fetch_models(self, endpoint, api_key, include_info=False, raise_on_failure=False,
+                      describe=model_list.label):
         """
         Fetch models from the API endpoint.
 
         Returns a list of model IDs when include_info=False,
-        or a (list, dict) tuple of (model_ids, descriptions) when include_info=True.
+        or a (list, dict) tuple of (model_ids, descriptions) when include_info=True,
+        each description being what `describe` reads in the item of the answer.
         """
         endpoint, api_path = self._split_endpoint_api_path(endpoint)
         api_key = self._effective_api_token(api_key)
@@ -3893,18 +3897,9 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             model_id = str(model_id)
             models.append(model_id)
             if include_info:
-                info = item.get("info") or {}
-                meta = info.get("meta") or {}
-                description = (
-                    meta.get("description")
-                    or info.get("description")
-                    or item.get("description")
-                    or item.get("summary")
-                    or item.get("name")
-                    or item.get("owned_by")
-                )
+                description = describe(item)
                 if description:
-                    descriptions[model_id] = str(description)
+                    descriptions[model_id] = description
 
         items = []
         if isinstance(data, dict):
@@ -3913,7 +3908,7 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
             items = data
 
         for item in items:
-            if isinstance(item, str) and not include_info:
+            if isinstance(item, str):
                 models.append(item)
             else:
                 _add_model(item)
@@ -5523,7 +5518,10 @@ class MainJob(unohelper.Base, XJobExecutor, XJob):
         try:
             if action == "settings":
                 self._send_telemetry("OpenSettings", {"action": "open_settings"})
-                apply_settings_result(self, self.settings_box("Settings"))
+                if config_store.user_sets_service(self._local_config()):
+                    apply_settings_result(self, self.settings_box("Settings"))
+                else:
+                    open_settings(self)
             elif action == "AboutDialog":
                 self._send_telemetry("AboutDialog", {"action": "about"})
                 self._show_about_dialog()
