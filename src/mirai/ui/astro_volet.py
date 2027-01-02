@@ -20,7 +20,7 @@ SCROLLBAR = 20
 class Volet:
     """Le contenu de l'onglet dans une fenêtre de classeur."""
 
-    stretches = False       # le parcours garde la hauteur à laquelle il est dessiné
+    stretches = False       # le parcours a la hauteur de ses textes
 
     def __init__(self, uno_ctx, frame, parent, on_resized=None):
         self.parent = parent
@@ -47,6 +47,13 @@ class Volet:
         self.form = base.PanelForm(session, self.window.getPeer())
         self.panel = astro.Panel(session, self.doc, self.form)
         self.form.flush()
+        self.panel.on_height = self._grown
+        self.panel.settle()     # le dernier contrôle vient d'entrer : tous se mesurent
+        self._grown()
+
+    def _grown(self):
+        """Le parcours a changé de hauteur : l'onglet, puis le volet latéral, suivent."""
+        self.height = self.panel.height
         self.fit()
         self.on_resized()
 

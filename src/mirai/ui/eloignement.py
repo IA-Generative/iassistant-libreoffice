@@ -34,7 +34,7 @@ from ..core.eloignement.session import DISABLED, FEATURE, get_session, session_l
 from ..core.eloignement.tools import registry as tools_registry
 from ..core.shell_facade import SESSION_SIGNED_OUT
 from ..core.tool_calls import ToolResult
-from . import dsfr
+from . import dsfr, measured
 from . import eloignement_deck as deck
 
 try:
@@ -300,8 +300,15 @@ class _Closer(*_bases(_XTopWindowListener)):
 class Form:
     """Un dialogue DSFR construit en coordonnées pixel, et ses contrôles."""
 
+    fits_text = False       # vrai : `run` replace les contrôles d'après leurs textes
+    elastic = ()            # textes dont la zone suit ce qu'ils disent
+
     def __init__(self, session, title, width, height):
         self.session = session
+        self.boxes = {}         # la place dessinée de chaque contrôle
+        self._placed = {}       # celle où il est, une fois les textes mesurés
+        self._grown = 0
+        self._hidden = set()
         self.dialog, self.model = dsfr.make_dialog(session.shell.uno_ctx, title, width, height)
         self.font = dsfr.probe_font(session.shell.toolkit())
         self.models = {}
@@ -320,6 +327,58 @@ class Form:
             "MultiLine": multiline,
         })
         self.models[name] = model
+        self.boxes[name] = (x, y, w, h)
+
+    def _needed_width(self, name):
+        """Ce que demande un bouton sur une ligne ; 0 pour un texte, qui passe à
+        la ligne, et pour un bouton caché, qui ne prend la place de personne."""
+        if name in self._hidden or getattr(self.models[name], "MultiLine", False):
+            return 0
+        try:
+            return int(self.control(name).getPreferredSize().Width)
+        except Exception:
+            return 0
+
+    def _needed_height(self, name, width):
+        """Ce que demande le texte à cette largeur ; None s'il ne se mesure pas
+        (contrôle pas encore à l'écran)."""
+        try:
+            control, text = self.control(name), str(self.models[name].Label)
+            if not text:
+                return 0
+            if control.getPeer() is None:
+                return None
+            size = uno.createUnoStruct("com.sun.star.awt.Size", width, 0)
+            return int(control.calcAdjustedSize(size).Height)
+        except Exception:
+            return None
+
+    def settle(self):
+        """Replace les contrôles d'après la taille réelle de leurs textes. Rend
+        le bas du dernier."""
+        places = measured.arrange(self.boxes, self._needed_width, self._needed_height,
+                                  self.elastic)
+        for name, place in places.items():
+            if self._placed.get(name) != place:
+                try:
+                    self.control(name).setPosSize(*place, dsfr.POSSIZE)
+                except Exception:
+                    continue
+                self._placed[name] = place
+        return max((y + h for _x, y, _w, h in places.values()), default=0)
+
+    def fit_dialog(self):
+        """Replace les contrôles, puis donne au dialogue la hauteur qu'ils prennent."""
+        drawn = max((y + h for _x, y, _w, h in self.boxes.values()), default=0)
+        grown = self.settle() - drawn
+        try:
+            box = self.dialog.getPosSize()
+            if grown != self._grown:
+                self.dialog.setPosSize(box.X, box.Y, box.Width, box.Height + grown - self._grown,
+                                       dsfr.POSSIZE)
+                self._grown = grown
+        except Exception:
+            pass
 
     def set_label(self, name, text, tone=None):
         model = self.models.get(name)
@@ -337,6 +396,7 @@ class Form:
         control, model = dsfr.add_control(self.dialog, self.model, name, "Edit", x, y, w, h, {
             "FontName": self.font, "FontHeight": 9})
         self.models[name] = model
+        self.boxes[name] = (x, y, w, h)
         if on_enter is not None:
             handler = _Enter(on_enter)
             control.addKeyListener(handler)
@@ -353,6 +413,7 @@ class Form:
             "FontName": self.font, "FontHeight": 8, "Dropdown": dropdown,
             "MultiSelection": multi, "StringItemList": ()})
         self.models[name] = model
+        self.boxes[name] = (x, y, w, h)
         if on_select is not None:
             handler = _Items(on_select)
             control.addItemListener(handler)
@@ -374,15 +435,18 @@ class Form:
         control, model = maker(self.dialog, self.model, name, text, x, y, w, h, self.font,
                                on_click)
         self.models[name] = model
+        self.boxes[name] = (x, y, w, h)
         self.handlers.append(control)
 
     def link(self, name, text, x, y, w, h, on_click):
         control, model = dsfr.add_link(self.dialog, self.model, name, text, x, y, w, h,
                                        self.font, on_click)
         self.models[name] = model
+        self.boxes[name] = (x, y, w, h)
         self.handlers.append(control)
 
     def show(self, name, visible):
+        (self._hidden.discard if visible else self._hidden.add)(name)
         try:
             self.control(name).setVisible(bool(visible))
         except Exception:
@@ -404,6 +468,8 @@ class Form:
             parent = _parent_window(self.session)
             if parent is not None:
                 self.dialog.createPeer(self.session.shell.toolkit(), parent)
+                if self.fits_text:
+                    self.fit_dialog()
                 _center_on(self.dialog, parent)
             self.dialog.execute()
         finally:

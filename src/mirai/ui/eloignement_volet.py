@@ -200,6 +200,10 @@ class PanelForm(ui.Form):
         self.models = {}
         self.handlers = []
         self.result = None
+        self.boxes = {}
+        self._placed = {}
+        self._grown = 0
+        self._hidden = set()
 
     @property
     def window(self):
