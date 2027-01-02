@@ -6,8 +6,8 @@
 # copie » est la source, octet pour octet : tests/unit/core/test_astro_synchro_vendor.py le
 # vérifie.
 #
-# Source : astree-tr-dn, commit e647ed06279c5d082a76699c84b98900a7e2054a
-# sha256 de la source : 69742306f38c01e8f13313f70f5c5c4b61758e571167b9029d849a447200f01f
+# Source : astree-tr-dn, commit 906d0f8c324875b4531501c1bc567eb6bf65aa5c
+# sha256 de la source : 2482ad1079ec99609cfed9cfafc5f40f902e916056bf7b5d806f2789cee2eea0
 #
 # Le plug-in ne l'appelle que par core/astro_synchro.py, core/astro_run.py et
 # core/astro_agent.py.
@@ -484,7 +484,7 @@ def message_de(erreur: Exception, tableur) -> str:
         # Le nom de l'erreur seulement : son texte pourrait citer la valeur d'une cellule.
         return "Erreur de la macro : " + type(erreur).__name__
     if erreur.code == "JETON_REFUSE":
-        return "Jeton refusé par Astro."
+        return getattr(tableur, "message_jeton_refuse", None) or "Jeton refusé par Astro."
     if erreur.code == "TROP_DE_LECTURES":
         return f"Trop de lectures : réessayer dans {erreur.attendre or 'quelques'} secondes."
     if erreur.code == "CURSEUR_PERIME":
@@ -550,6 +550,13 @@ def _instant(iso) -> str:
     return f"{le:%d/%m/%Y à %H h %M}"
 
 
+def nom_de_l_organisation(tete: dict) -> str:
+    organisation = tete.get("organisation") or {}
+    if not organisation.get("code"):
+        return ""
+    return organisation.get("nom") or f"Organisation {organisation['code']}"
+
+
 def source_de(tete: dict) -> str:
     """« Préfecture X : Astro à jour jusqu'au 17/12/2026 à 09 h 05 » : de qui viennent les lignes,
     et jusqu'où Astro a relu Télérecours, ce que dit aussi la barre du haut d'Astro.
@@ -558,10 +565,9 @@ def source_de(tete: dict) -> str:
     Astro ne dit pas mieux. Vide quand Astro ne dit pas l'organisation (un Astro d'avant ces
     champs).
     """
-    organisation = tete.get("organisation") or {}
-    if not organisation.get("code"):
+    nom = nom_de_l_organisation(tete)
+    if not nom:
         return ""
-    nom = organisation.get("nom") or f"Organisation {organisation['code']}"
     jusqu_au = _instant(tete.get("a_jour_jusqu_au"))
     if jusqu_au:
         return f"{nom} : Astro à jour jusqu'au {jusqu_au}"
@@ -597,6 +603,7 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
         "retirees": 0,
         "absentes": 0,
         "en_double": 0,
+        "prefecture": "",
         "message": "",
     }
     compteurs = {
@@ -735,6 +742,7 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
         # De qui viennent les lignes, et jusqu'à quand : dit avant toute écriture, puis avec le
         # bilan.
         source = source_de(tete)
+        bilan["prefecture"] = nom_de_l_organisation(tete)
         if source:
             tableur.avancer("⏳ 1/3 " + source)
 
@@ -805,7 +813,7 @@ def derouler(tableur, astro, *, maintenant=None, attendre=None, identifiant=None
             True,
         )
     # Tout s'arrête en le disant dans l'onglet « Astro » : une macro qui lève n'apprend rien à
-    # l'agent, et laisserait « ⏳ » en B8.
+    # l'agent, et laisserait « ⏳ » dans le résultat.
     except Exception as erreur:
         code = getattr(erreur, "motif", "ERREUR")
         if isinstance(erreur, ErreurAstro):
@@ -910,48 +918,53 @@ class ClientAstro:
 # ---------------------------------------------------------------------------------------------
 
 # Remplacée par le serveur si la macro est un jour recopiée depuis Astro ; sinon l'adresse se
-# lit en B4.
+# lit dans l'onglet « Astro · technique ».
 ASTRO = "__ASTRO__"
-REGLAGES = "Astro"
+# Les onglets de la macro (section 4 du contrat) : ce que l'agent lit et règle, une ligne par
+# synchro, et ce que la macro note pour elle-même (masqué). Puis l'aperçu d'une simulation.
+REGLAGES, JOURNAL, TECHNIQUE = "Astro", "Astro · journal", "Astro · technique"
+APERCU = "Astro · simulation"
+ONGLETS_DE_LA_MACRO = (REGLAGES, JOURNAL, TECHNIQUE, APERCU)
 # Les intitulés de la ligne 1 sont cherchés jusqu'à la colonne GR.
 COLONNES_LUES = 200
-# Les cellules de l'onglet « Astro » (section 4 du contrat), par rang et colonne : B3 est (3, 1).
-JETON, ADRESSE, DEPUIS, QUAND, BILAN = (3, 1), (4, 1), (5, 1), (7, 1), (8, 1)
-GENERATION, CURSEUR, REMONTEE, TEMOIN = (10, 1), (11, 1), (12, 1), (13, 1)
+# Chaque réglage par son onglet, son rang et sa colonne : B3 de « Astro » est (REGLAGES, 3, 1).
+PREFECTURE, QUAND, BILAN = (REGLAGES, 3, 1), (REGLAGES, 4, 1), (REGLAGES, 5, 1)
+COPIE, SIMULATION, DEPUIS = (REGLAGES, 7, 1), (REGLAGES, 8, 1), (REGLAGES, 9, 1)
+JETON, ADRESSE = (TECHNIQUE, 3, 1), (TECHNIQUE, 4, 1)
+GENERATION, CURSEUR, REMONTEE = (TECHNIQUE, 6, 1), (TECHNIQUE, 7, 1), (TECHNIQUE, 8, 1)
+TEMOIN, RATTRAPAGE = (TECHNIQUE, 9, 1), (TECHNIQUE, 10, 1)
+# Ce que la macro note pour reconnaître un tableau ou un Astro qui a changé (section 7).
+COLONNES_NOTEES, COLONNES_TENUES = (TECHNIQUE, 11, 1), (TECHNIQUE, 12, 1)
+COLONNES_SUIVIES = (TECHNIQUE, 13, 1)
 VERT, ROUGE, EN_COURS = (198, 239, 206), (255, 199, 206), (255, 235, 156)
 LIBELLES = (
-    (1, "Synchronisation du tableau de suivi avec Astro"),
-    (3, "Jeton (masqué une fois saisi)"),
-    (4, "Adresse d'Astro (https://…, sans / final)"),
-    (5, "Remonter jusqu'au (JJ/MM/AAAA, vide : tout)"),
-    (7, "Dernière synchro"),
-    (8, "Résultat"),
-    (10, "Génération"),
-    (11, "Curseur"),
-    (12, "Remontée"),
-    (13, "Synchro en cours"),
-    (14, "Saisir le jeton en B3, puis relancer la macro. B10 à B13 sont tenus par la macro."),
+    (PREFECTURE, "Préfecture"),
+    (QUAND, "Dernière mise à jour"),
+    (BILAN, "Résultat"),
+    (COPIE, "Copie du classeur avant d'écrire (oui / non)"),
+    (SIMULATION, "Essai sans rien écrire dans le tableau (oui / non)"),
+    (DEPUIS, "Remonter jusqu'au (JJ/MM/AAAA, vide : tout)"),
+    (JETON, "Jeton (masqué une fois saisi)"),
+    (ADRESSE, "Adresse d'Astro (https://…, sans / final)"),
+    (GENERATION, "Génération"),
+    (CURSEUR, "Curseur"),
+    (REMONTEE, "Remontée"),
+    (TEMOIN, "Synchro en cours"),
+    (RATTRAPAGE, "Rattrapage"),
+    (COLONNES_NOTEES, "Colonnes d'Astro"),
+    (COLONNES_TENUES, "Colonnes tenues"),
+    (COLONNES_SUIVIES, "Colonnes suivies"),
 )
-
-
-# Les réglages de sûreté (section 7 du contrat), à droite des autres : la simulation, la copie
-# avant d'écrire, puis ce que la macro note pour reconnaître un tableau ou un Astro qui a changé.
-SIMULATION, COPIE = (3, 4), (4, 4)
-COLONNES_NOTEES, COLONNES_TENUES, RATTRAPAGE = (10, 4), (11, 4), (12, 4)
-COLONNES_SUIVIES = (13, 4)
-LIBELLES_DE_SURETE = (
-    (3, "Simulation (oui : rien ne s'écrit dans le tableau)"),
-    (4, "Copie du classeur avant d'écrire (oui / non)"),
-    (10, "Colonnes d'Astro"),
-    (11, "Colonnes tenues"),
-    (12, "Rattrapage"),
-    (13, "Colonnes suivies"),
-)
-APERCU = "Astro · simulation"
-# L'historique des synchros, à droite des réglages (G2), la plus récente en haut.
-HISTORIQUE, SYNCHROS_GARDEES = (2, 6), 20
-TITRES_DE_L_HISTORIQUE = ("Date", "Type", "Nouvelles", "Modifiées", "À arbitrer", "Retirées",
-                          "Durée (s)", "Copie du classeur", "Résultat")  # fmt: skip
+TITRES = {
+    REGLAGES: "Synchronisation du tableau de suivi avec Astro",
+    TECHNIQUE: "Repères de la macro : ne rien modifier ici, sauf le jeton et l'adresse",
+}
+# Le journal des synchros, la plus récente en haut, sous sa ligne de titres.
+TITRES_DU_JOURNAL = ("Date", "Type", "Nouvelles", "Modifiées", "À arbitrer", "Retirées",
+                     "Durée (s)", "Copie du classeur", "Résultat")  # fmt: skip
+LARGEURS_DU_JOURNAL = (17, 12, 11, 11, 11, 11, 11, 42, 90)
+# Comment l'agent retrouve l'onglet masqué.
+AFFICHER_LA_TECHNIQUE = f"« {TECHNIQUE} » (masqué : clic droit sur un onglet, Afficher la feuille)"
 # Ce que porte « Astro · changement » tant qu'une ligne nouvelle n'est pas écrite en entier.
 CREATION_EN_COURS = "Nouvelle · écriture en cours"
 ANNULATION = "Synchronisation avec Astro"
@@ -959,30 +972,31 @@ ANNULATION = "Synchronisation avec Astro"
 LIGNES_DE_L_APERCU = 5000
 
 
-# Les réglages d'un tableau aux colonnes différentes (section 6 du contrat), sous ceux de la
-# section 4 : l'onglet, la ligne des intitulés, la juridiction d'une ligne qui n'en dit pas, la
-# création des lignes absentes, puis la correspondance, une ligne par colonne d'Astro.
-ONGLET, LIGNE_DES_INTITULES, JURIDICTION_PAR_DEFAUT, CREER_LES_ABSENTES = (
-    (16, 1),
-    (17, 1),
-    (18, 1),
-    (19, 1),
-)
-ENTETE_DE_LA_CORRESPONDANCE = 21
+# Les réglages d'un tableau aux colonnes différentes (section 6 du contrat), sous les autres de
+# l'onglet « Astro » : l'onglet, la ligne des intitulés, la juridiction d'une ligne qui n'en dit
+# pas, la création des lignes absentes, puis la correspondance, une ligne par colonne d'Astro.
+ONGLET, LIGNE_DES_INTITULES = (REGLAGES, 12, 1), (REGLAGES, 13, 1)
+JURIDICTION_PAR_DEFAUT, CREER_LES_ABSENTES = (REGLAGES, 14, 1), (REGLAGES, 15, 1)
+TITRE_DES_COLONNES, ENTETE_DE_LA_CORRESPONDANCE = 11, 17
 TITRE_DE_LA_CORRESPONDANCE = "Colonne d'Astro"
 LIBELLES_DE_LA_CORRESPONDANCE = (
-    (16, "Onglet du tableau"),
-    (17, "Ligne des intitulés"),
-    (18, "Juridiction d'une ligne qui n'en dit pas (TA13, TA83…)"),
-    (19, "Créer les lignes absentes du tableau (oui / non)"),
+    (ONGLET, "Onglet du tableau"),
+    (LIGNE_DES_INTITULES, "Ligne des intitulés"),
+    (JURIDICTION_PAR_DEFAUT, "Juridiction d'une ligne qui n'en dit pas (TA13, TA83…)"),
+    (CREER_LES_ABSENTES, "Créer les lignes absentes du tableau (oui / non)"),
 )
 ENTETES_DE_LA_CORRESPONDANCE = (
     TITRE_DE_LA_CORRESPONDANCE,
     "Colonne du tableau (vide : ignorée)",
     "Traductions (valeur d'Astro = valeur du tableau ; …)",
 )
+# Les autres feuilles à dossiers que le résultat nomme ; au-delà, il les compte.
+AUTRES_FEUILLES_CITEES = 3
 # Les intitulés cherchés dans les premières lignes d'un onglet, pour proposer la correspondance.
-LIGNES_D_INTITULES_ESSAYEES = 5
+# Quinze : le tableau de la semaine du 93 les a en ligne 7, sous un titre (02/01/2027).
+LIGNES_D_INTITULES_ESSAYEES = 15
+# Les lignes lues au-delà des colonnes d'Astro : un agent qui en insère une ne perd pas la dernière.
+LIGNES_EN_PLUS = 20
 
 # Les intitulés connus d'un tableau de préfecture, par colonne d'Astro (le début de son
 # intitulé), sous leur forme réduite (``forme_d_intitule``) : relevés le 20/12/2026 dans les
@@ -991,8 +1005,23 @@ LIGNES_D_INTITULES_ESSAYEES = 5
 # commence par lui suivi d'une espace ; l'intitulé d'Astro lui-même vaut toujours. Les dates
 # d'audience n'y sont pas : Astro tient la date de l'avis d'audience, pas celle de l'audience.
 SYNONYMES = (
-    ("N° dossier TR", ("n dossier tr", "n req ta", "n requete ta", "n instance", "n decision")),
-    ("Juridiction", ("juridiction",)),
+    # Du plus précis au plus vague : « N° requête » (le 93, 31/12/2026) ne vaut que si aucune
+    # colonne ne dit mieux.
+    (
+        "N° dossier TR",
+        (
+            "n dossier tr",
+            "n req ta",
+            "n requete ta",
+            "n instance",
+            "n decision",
+            "n requete",
+            "n de requete",
+        ),
+    ),
+    # « TA / CAA » : le tableau de la semaine du 93. Sans elle, une cour d'appel passerait pour
+    # le tribunal par défaut.
+    ("Juridiction", ("juridiction", "ta caa")),
     ("Nationalité", ("nationalite",)),
     ("N° étrangers", ("n etranger", "n etrangers", "n agdref", "agdref", "numero etranger")),
     ("NOM Prénom", ("nom prenom",)),
@@ -1015,6 +1044,8 @@ SYNONYMES = (
     ("Frais demandé", ("frais demande", "montant fir demandes")),
     ("Frais prononcé", ("frais prononce", "montant fir alloues", "frais alloues")),
 )
+# Un intitulé qui porte l'un de ces mots parle de l'appel.
+COUR_D_APPEL = {"caa", "appel"}
 # Les traductions proposées avec la correspondance : un tableau qui n'est pas celui d'Astro
 # compte les frais en euros, sans le libellé de la liste du 93.
 TRADUCTIONS_PROPOSEES = {"Frais prononcé": "Pas de frais = 0"}
@@ -1069,8 +1100,44 @@ _MOTS_D_UN_TRIBUNAL = frozenset(
 
 PROPOSEE = (
     "Ce tableau n'a pas les colonnes d'Astro : la correspondance proposée est dans l'onglet "
-    "« Astro », lignes 16 à {fin}. La vérifier, puis relancer."
+    "« Astro », lignes 12 à {fin}. La vérifier, puis relancer."
 )
+
+# Les dispositions d'avant, où tout tenait dans le seul onglet « Astro » : la place qu'y avait
+# chaque réglage. La macro les lit, puis les range dans ses trois onglets.
+ANCIENNE_COMMUNE = {
+    JETON: (3, 1),
+    ADRESSE: (4, 1),
+    DEPUIS: (5, 1),
+    QUAND: (7, 1),
+    BILAN: (8, 1),
+    GENERATION: (10, 1),
+    CURSEUR: (11, 1),
+    REMONTEE: (12, 1),
+    TEMOIN: (13, 1),
+}
+ANCIENNE_DE_LIBREOFFICE = {
+    **ANCIENNE_COMMUNE,
+    SIMULATION: (3, 4),
+    COPIE: (4, 4),
+    COLONNES_NOTEES: (10, 4),
+    COLONNES_TENUES: (11, 4),
+    RATTRAPAGE: (12, 4),
+    COLONNES_SUIVIES: (13, 4),
+    ONGLET: (16, 1),
+    LIGNE_DES_INTITULES: (17, 1),
+    JURIDICTION_PAR_DEFAUT: (18, 1),
+    CREER_LES_ABSENTES: (19, 1),
+}
+ANCIENNE_DE_RESANA = {
+    **ANCIENNE_COMMUNE,
+    ONGLET: (24, 1),
+    LIGNE_DES_INTITULES: (25, 1),
+    JURIDICTION_PAR_DEFAUT: (26, 1),
+    CREER_LES_ABSENTES: (27, 1),
+    RATTRAPAGE: (28, 1),
+    COLONNES_NOTEES: (29, 1),
+}
 
 
 def forme_d_intitule(valeur) -> str:
@@ -1263,6 +1330,105 @@ def _rang_de_l_intitule(intitules, debut: str) -> int:
     return -1
 
 
+def _sans_intitule(feuille, rang: int) -> bool:
+    return est_vide(feuille.rangee(rang, 1)[0])
+
+
+class Reglages:
+    """Les réglages de la macro, chacun nommé par sa constante (``JETON``, ``BILAN``…), où qu'il
+    soit : dans les trois onglets, ou encore dans le seul onglet d'avant, celui de cette macro ou
+    celui de la macro Resana. Le plug-in MIrAI lit et écrit par elle, avant même que la synchro
+    n'ait rangé un ancien onglet."""
+
+    def __init__(self, classeur):
+        self._classeur = classeur
+        self._feuilles: dict[str, Any] = {}
+        # La place des réglages dans un ancien onglet, et le rang de ce qui précède sa
+        # correspondance (0 : aucune à reprendre) ; ``None`` quand les onglets sont en ordre.
+        self.ancienne: dict | None = None
+        self.entete = ENTETE_DE_LA_CORRESPONDANCE
+        self.de_resana = False
+        feuille = self.feuille(REGLAGES)
+        # « Annuler » vide les onglets que la macro a créés, mais Calc les laisse là : un onglet
+        # sans intitulé est à refaire.
+        self.existent = feuille is not None and not _sans_intitule(feuille, PREFECTURE[1])
+        if self.existent:
+            self._reconnaitre(feuille)
+
+    def _reconnaitre(self, feuille) -> None:
+        def a(rang: int) -> str:
+            return texte_de(feuille.rangee(rang, 1)[0]).strip()
+
+        if a(PREFECTURE[1]) == "Préfecture":
+            return
+        # « Connexion » : un intitulé que seule la macro Resana écrit.
+        self.de_resana = a(2) == "Connexion" or a(30) == TITRE_DE_LA_CORRESPONDANCE
+        proposee_ici = a(21) == TITRE_DE_LA_CORRESPONDANCE
+        if not self.de_resana:
+            self.ancienne = ANCIENNE_DE_LIBREOFFICE
+            self.entete = 21 if proposee_ici else 0
+        elif proposee_ici:
+            # Cette macro a proposé la sienne par-dessus celle de Resana : les deux se mêlent,
+            # aucune n'est sûre.
+            self.ancienne, self.entete = ANCIENNE_COMMUNE, 0
+        else:
+            self.ancienne = ANCIENNE_DE_RESANA
+            self.entete = 30 if a(30) == TITRE_DE_LA_CORRESPONDANCE else 0
+
+    def feuille(self, nom: str):
+        if self._feuilles.get(nom) is None:
+            self._feuilles[nom] = self._classeur.feuille(nom)
+        return self._feuilles[nom]
+
+    def _place(self, cellule: tuple[str, int, int]) -> tuple[Any, int, int]:
+        if self.ancienne is None:
+            return self.feuille(cellule[0]), cellule[1], cellule[2]
+        if cellule not in self.ancienne:
+            return None, 0, 0
+        return self.feuille(REGLAGES), *self.ancienne[cellule]
+
+    def valeur(self, cellule: tuple[str, int, int]):
+        feuille, rang, colonne = self._place(cellule)
+        return None if feuille is None else feuille.rangee(rang, colonne + 1)[colonne]
+
+    def texte(self, cellule: tuple[str, int, int]) -> str:
+        return texte_de(self.valeur(cellule)).strip()
+
+    def ecrire(self, cellule: tuple[str, int, int], valeur) -> None:
+        feuille, rang, colonne = self._place(cellule)
+        if feuille is not None:
+            feuille.ecrire(rang, colonne, valeur)
+
+    def colorer(self, cellule: tuple[str, int, int], rvb) -> None:
+        feuille, rang, colonne = self._place(cellule)
+        if feuille is not None:
+            feuille.colorer(rang, colonne, rvb)
+
+    def cacher_le_jeton(self) -> None:
+        """Le jeton ne s'affiche pas dans sa cellule (format « ;;; ») : il reste lisible dans la
+        ligne de saisie de qui la sélectionne, ce n'est pas un secret gardé."""
+        feuille, rang, colonne = self._place(JETON)
+        if feuille is not None:
+            feuille.masquer_valeur(rang, colonne)
+
+    def montrer_la_technique(self, visible: bool) -> None:
+        """L'onglet technique ne se montre que pour y saisir un jeton ou une adresse."""
+        feuille = self.feuille(TECHNIQUE)
+        if feuille is not None:
+            feuille.montrer(visible)
+
+    def a_une_correspondance(self) -> bool:
+        ligne = self.feuille(REGLAGES).rangee(self.entete, 1) if self.entete else [None]
+        return texte_de(ligne[0]).strip() == TITRE_DE_LA_CORRESPONDANCE
+
+    def correspondance(self, lignes: int) -> list[tuple[int, list]]:
+        """Les lignes de la correspondance : leur rang, puis la colonne d'Astro, celle du tableau
+        et les traductions."""
+        feuille = self.feuille(REGLAGES)
+        rangs = range(self.entete + 1, self.entete + 1 + lignes)
+        return [(rang, feuille.rangee(rang, 3)) for rang in rangs]
+
+
 class Tableur:
     """Ce que le déroulé demande au classeur, le portage de ``resana/adaptateur.js``.
 
@@ -1293,6 +1459,7 @@ class Tableur:
         self._place: list[int] = []
         # Tableau aux colonnes différentes : ses intitulés et ses traductions par colonne
         # d'Astro, la juridiction par défaut, l'écriture de chaque tribunal dans le tableau.
+        self._nom_de_la_feuille = ""
         self._correspondance = False
         self._intitules: list[str] = []
         self._traductions: dict[int, list[tuple[str, Any]]] = {}
@@ -1319,15 +1486,25 @@ class Tableur:
 
     # -- l'onglet « Astro » --
 
-    def texte(self, cellule: tuple[int, int]) -> str:
-        return texte_de(self._reglages.rangee(cellule[0], cellule[1] + 1)[cellule[1]]).strip()
+    message_reconstruit = (
+        f"Astro a été reconstruit : pour repartir, vider B{GENERATION[1]} à B{REMONTEE[1]} de "
+        f"l'onglet {AFFICHER_LA_TECHNIQUE}. Les lignes du tableau restent."
+    )
+    message_jeton_refuse = (
+        f"Jeton refusé par Astro : le remplacer en B{JETON[1]} de l'onglet {AFFICHER_LA_TECHNIQUE}."
+    )
+
+    def texte(self, cellule: tuple[str, int, int]) -> str:
+        return self._reglages.texte(cellule)
 
     def lire_etat(self) -> dict:
-        saisie = self._reglages.rangee(DEPUIS[0], DEPUIS[1] + 1)[DEPUIS[1]]
-        # Calc change « 01/12/2026 » en date dès la saisie : un nombre en B5 est son n° de série.
+        saisie = self._reglages.valeur(DEPUIS)
+        # Calc change « 01/12/2026 » en date dès la saisie : un nombre y est son n° de série.
         depuis = date_iso(date_de_serie(saisie) if est_nombre(saisie) else saisie)
         if depuis is None:
-            raise Arret("Date illisible en B5 : écrire JJ/MM/AAAA.")
+            raise Arret(
+                f"Date illisible en B{DEPUIS[1]} de l'onglet « {REGLAGES} » : écrire JJ/MM/AAAA."
+            )
         return {
             "generation": self.texte(GENERATION),
             "curseur": self.lire_curseur(),
@@ -1338,11 +1515,11 @@ class Tableur:
     def ecrire_etat(self, *, generation=None, curseur=None, remontee=None) -> None:
         # Une génération ou une suite faite de chiffres (« 12345678 », « 5e12 ») reste un texte.
         if generation is not None:
-            self._reglages.ecrire(*GENERATION, texte_de(generation))
+            self._reglages.ecrire(GENERATION, texte_de(generation))
         if curseur is not None:
-            self._reglages.ecrire(*CURSEUR, curseur)
+            self._reglages.ecrire(CURSEUR, curseur)
         if remontee is not None:
-            self._reglages.ecrire(*REMONTEE, texte_de(remontee))
+            self._reglages.ecrire(REMONTEE, texte_de(remontee))
 
     def lire_curseur(self) -> int:
         chiffres = re.match(r"[0-9]+", self.texte(CURSEUR))
@@ -1352,18 +1529,18 @@ class Tableur:
         return self.texte(TEMOIN)
 
     def ecrire_temoin(self, texte: str) -> None:
-        self._reglages.ecrire(*TEMOIN, texte)
+        self._reglages.ecrire(TEMOIN, texte)
 
     def dire(self, message: str, reussie: bool) -> None:
         """Le résultat sur fond vert quand la synchro a abouti, rouge sinon."""
-        self._reglages.ecrire(*QUAND, self._maintenant().strftime("%d/%m/%Y %H:%M"))
-        self._reglages.ecrire(*BILAN, message)
-        self._reglages.colorer(*BILAN, VERT if reussie else ROUGE)
+        self._reglages.ecrire(QUAND, self._maintenant().strftime("%d/%m/%Y %H:%M"))
+        self._reglages.ecrire(BILAN, message)
+        self._reglages.colorer(BILAN, VERT if reussie else ROUGE)
 
     def avancer(self, message: str) -> None:
         """Où en est la synchro, sur fond jaune."""
-        self._reglages.ecrire(*BILAN, message)
-        self._reglages.colorer(*BILAN, EN_COURS)
+        self._reglages.ecrire(BILAN, message)
+        self._reglages.colorer(BILAN, EN_COURS)
 
     # -- la feuille des lignes --
 
@@ -1376,7 +1553,7 @@ class Tableur:
         if self._juridiction < 0 or self._numero < 0:
             raise Arret("Cette macro ne connaît pas les colonnes qu'Astro rend : la mettre à jour.")
         self._verifier_les_colonnes_d_astro()
-        if self.texte((ENTETE_DE_LA_CORRESPONDANCE, 0)) == TITRE_DE_LA_CORRESPONDANCE:
+        if self._reglages.a_une_correspondance():
             self._lire_la_correspondance()
         else:
             self._feuille = self._feuille_d_astro(nom_de_la_feuille)
@@ -1391,14 +1568,51 @@ class Tableur:
             self._verifier_les_colonnes_tenues()
             self._retrouver_les_colonnes()
         self._indexer(reparer=True)
+        self._oublier_les_revenues_vides()
         self._dire_les_doublons()
+        seule = self._seule_tenue(self._feuille_tenue())
+        if seule:
+            self.remarques.append(seule)
+
+    def _feuille_tenue(self) -> str:
+        """Le nom de la feuille que la macro met à jour."""
+        if self._correspondance:
+            return self.texte(ONGLET)
+        return self._nom_de_la_feuille
+
+    def _seule_tenue(self, tenue: str) -> str:
+        """Ce que l'agent doit savoir quand d'autres feuilles du classeur portent aussi un n° de
+        dossier : la macro n'en tient qu'une, et il croirait tout le classeur à jour."""
+        autres = [
+            nom
+            for nom in self._classeur.feuilles()
+            if nom != tenue
+            and nom not in ONGLETS_DE_LA_MACRO
+            and self._porte_des_dossiers(self._classeur.feuille(nom))
+        ]
+        if not autres:
+            return ""
+        citees = ", ".join(f"« {nom} »" for nom in autres[:AUTRES_FEUILLES_CITEES])
+        reste = len(autres) - AUTRES_FEUILLES_CITEES
+        return f"seule la feuille « {tenue} » est mise à jour, pas {citees}" + (
+            f" ni {pluriel(reste, 'autre')}" if reste > 0 else ""
+        )
+
+    def _porte_des_dossiers(self, feuille) -> bool:
+        dernier = feuille.derniere_ligne()
+        return any(
+            self._numero in self._deviner(feuille, entete)
+            for entete in range(1, min(LIGNES_D_INTITULES_ESSAYEES + 1, dernier))
+        )
 
     def _feuille_d_astro(self, nom_de_la_feuille):
+        self._nom_de_la_feuille = nom_de_la_feuille or ""
         feuille = self._classeur.feuille(nom_de_la_feuille) if nom_de_la_feuille else None
         if feuille is None:
             # Le classeur d'une préfecture ne nomme pas toujours son onglet comme Astro : le
-            # premier qui n'est pas celui des réglages.
-            autres = [nom for nom in self._classeur.feuilles() if nom != REGLAGES]
+            # premier qui n'est pas à la macro.
+            autres = [nom for nom in self._classeur.feuilles() if nom not in ONGLETS_DE_LA_MACRO]
+            self._nom_de_la_feuille = autres[0] if autres else ""
             feuille = self._classeur.feuille(autres[0]) if autres else None
         return feuille
 
@@ -1419,8 +1633,8 @@ class Tableur:
     def _refuser_une_feuille_protegee(self) -> None:
         if self._feuille.protegee():
             raise Arret(
-                "L'onglet du tableau est protégé : retirer sa protection (Outils > Protéger la "
-                "feuille), puis relancer. Rien n'a été écrit.",
+                "L'onglet du tableau est protégé : retirer sa protection (Outils > Protéger "
+                "la feuille), puis relancer. Rien n'a été écrit.",
                 "PROTEGE",
             )
 
@@ -1430,14 +1644,16 @@ class Tableur:
         arrête tout avant la première écriture."""
         notees = _liste_notee(self.texte(COLONNES_NOTEES))
         recues = [nettoyer(intitule) for intitule in self._colonnes]
-        if notees is not None and recues[: len(notees)] != notees:
+        # Les dernières peuvent manquer : Resana demande à Astro deux colonnes de plus, à la fin.
+        communes = min(len(notees or []), len(recues))
+        if notees is not None and recues[:communes] != notees[:communes]:
             raise Arret(
                 "Astro ne rend plus les mêmes colonnes qu'à la dernière synchro : mettre la "
                 "macro à jour avant de continuer. Rien n'a été écrit.",
                 "COLONNES",
             )
         if notees != recues:
-            self._reglages.ecrire(*COLONNES_NOTEES, json.dumps(recues, ensure_ascii=False))
+            self._reglages.ecrire(COLONNES_NOTEES, json.dumps(recues, ensure_ascii=False))
 
     def _refuser_une_cle_perdue(self) -> None:
         """Un tableau d'Astro déjà tenu, dont la juridiction ou le n° de dossier a changé de nom :
@@ -1489,7 +1705,7 @@ class Tableur:
     def _verifier_les_colonnes_tenues(self) -> None:
         """Une colonne que la macro tenait et qui n'est plus en ligne 1 : renommée, elle se
         retrouve à ses valeurs ; supprimée, la synchro continue sans elle et le dit à chaque fois,
-        jusqu'à ce qu'elle revienne ou que l'agent vide E11."""
+        jusqu'à ce qu'elle revienne ou que l'agent vide « Colonnes tenues »."""
         noms = [nettoyer(intitule) for intitule in self._colonnes]
         notees = _liste_notee(self.texte(COLONNES_TENUES))
         perdues = [c for c, nom in enumerate(noms) if self._place[c] < 0 and nom in (notees or [])]
@@ -1502,7 +1718,7 @@ class Tableur:
                 )
         attendues = [nom for c, nom in enumerate(noms) if self._place[c] >= 0 or c in perdues]
         if notees != attendues:
-            self._reglages.ecrire(*COLONNES_TENUES, json.dumps(attendues, ensure_ascii=False))
+            self._reglages.ecrire(COLONNES_TENUES, json.dumps(attendues, ensure_ascii=False))
         intitules = self._feuille.rangee(1, COLONNES_LUES)
         self._noter_les_suivies(
             perdues,
@@ -1609,13 +1825,54 @@ class Tableur:
     def _ecrire_les_suivies(self) -> None:
         texte = json.dumps(self._suivies, ensure_ascii=False) if any(self._suivies.values()) else ""
         if texte != self.texte(COLONNES_SUIVIES):
-            self._reglages.ecrire(*COLONNES_SUIVIES, texte)
+            self._reglages.ecrire(COLONNES_SUIVIES, texte)
 
     @property
     def relit_tout(self) -> bool:
         """Une colonne est revenue : ce qu'Astro a changé en son absence se relit, même sur une
         ligne dont le numéro n'a pas bougé."""
         return bool(self._revenues)
+
+    def _oublier_les_revenues_vides(self) -> None:
+        """Une colonne supprimée puis recréée revient sans aucune valeur : la mémoire de chaque
+        ligne ferait croire que l'agent les a vidées une à une. Ce qu'elle en gardait s'oublie, et
+        la relecture qui suit remplit la colonne. Une seule cellule saisie, et rien ne s'oublie.
+
+        D'un seul geste, avant toute écriture : coupée au milieu, la relecture reprend, et une
+        cellule que l'agent vide entre-temps reste vide.
+        """
+        if self._memoire < 0 or self._derniere <= self._entete:
+            return
+        premiere = self._entete + 1
+        vides = [
+            c
+            for c, intitule in enumerate(self._colonnes)
+            if self._place[c] >= 0
+            and nettoyer(intitule) in self._revenues
+            and all(
+                est_vide(valeur)
+                for valeur in self._feuille.colonne(self._place[c], premiere, self._derniere)
+            )
+        ]
+        if not vides:
+            return
+        textes = self._feuille.colonne(self._memoire, premiere, self._derniere)
+        oubliees = set()
+        for i, texte in enumerate(textes):
+            memoire = lire_memoire(texte)
+            gardees = [c for c in vides if memoire and str(c) in memoire["v"]]
+            if memoire is None or not gardees:
+                continue
+            for c in gardees:
+                del memoire["v"][str(c)]
+            textes[i] = ecrire_memoire(memoire)
+            oubliees.update(gardees)
+        if not oubliees:
+            return
+        self._feuille.ecrire_colonne(self._memoire, premiere, textes)
+        for c in sorted(oubliees):
+            nom = nettoyer(self._intitules[c] if self._correspondance else self._colonnes[c])
+            self.remarques.append(f"la colonne « {nom} » est revenue vide : Astro la remplit")
 
     def rattrapage_fini(self) -> None:
         if self._revenues:
@@ -1692,7 +1949,7 @@ class Tableur:
     def _proposer_la_correspondance(self, nom_de_la_feuille, lignes) -> None:
         """Écrit dans l'onglet « Astro » la correspondance que les intitulés laissent deviner,
         puis s'arrête : l'agent la vérifie avant que rien ne s'écrive dans son tableau."""
-        candidats = [nom for nom in self._classeur.feuilles() if nom != REGLAGES]
+        candidats = [nom for nom in self._classeur.feuilles() if nom not in ONGLETS_DE_LA_MACRO]
         if nom_de_la_feuille in candidats:
             candidats = [nom_de_la_feuille]
         meilleure: tuple = (-1, "", 1, {})
@@ -1710,28 +1967,30 @@ class Tableur:
             if self._juridiction < len(cellules) and not est_vide(cellules[self._juridiction]):
                 juridictions.append(texte_de(cellules[self._juridiction]).strip())
         defaut = max(set(juridictions), key=juridictions.count) if juridictions else ""
-        reglages = self._reglages
-        for rang, libelle in LIBELLES_DE_LA_CORRESPONDANCE:
-            reglages.ecrire(rang, 0, libelle)
-        reglages.ecrire(*ONGLET, nom)
-        reglages.ecrire(*LIGNE_DES_INTITULES, entete)
-        reglages.ecrire(*JURIDICTION_PAR_DEFAUT, defaut)
-        reglages.ecrire(*CREER_LES_ABSENTES, "non")
+        reglages, feuille_astro = self._reglages, self._reglages.feuille(REGLAGES)
+        _poser_la_correspondance(feuille_astro)
+        reglages.ecrire(ONGLET, nom)
+        reglages.ecrire(LIGNE_DES_INTITULES, entete)
+        reglages.ecrire(JURIDICTION_PAR_DEFAUT, defaut)
+        reglages.ecrire(CREER_LES_ABSENTES, "non")
         # Un tableau que le service tient déjà : la première synchro montre ce qu'elle ferait.
-        reglages.ecrire(*SIMULATION, "oui")
-        for colonne, entete_de_la_correspondance in enumerate(ENTETES_DE_LA_CORRESPONDANCE):
-            reglages.ecrire(ENTETE_DE_LA_CORRESPONDANCE, colonne, entete_de_la_correspondance)
+        reglages.ecrire(SIMULATION, "oui")
         for c, intitule in enumerate(self._colonnes):
-            rang = ENTETE_DE_LA_CORRESPONDANCE + 1 + c
-            reglages.ecrire(rang, 0, intitule)
-            if c in trouvees:
-                reglages.ecrire(rang, 1, trouvees[c])
-                for debut, traduction in TRADUCTIONS_PROPOSEES.items():
-                    if nettoyer(intitule).startswith(debut):
-                        reglages.ecrire(rang, 2, traduction)
-        reglages.elargir(2, 50)
+            traduction = next(
+                (t for d, t in TRADUCTIONS_PROPOSEES.items() if nettoyer(intitule).startswith(d)),
+                "",
+            )
+            # Les trois cellules, même vides : rien ne reste d'une proposition précédente.
+            ligne = (intitule, trouvees.get(c, ""), traduction if c in trouvees else "")
+            for colonne, valeur in enumerate(ligne):
+                feuille_astro.ecrire(ENTETE_DE_LA_CORRESPONDANCE + 1 + c, colonne, valeur)
         fin = ENTETE_DE_LA_CORRESPONDANCE + len(self._colonnes)
-        raise Arret(PROPOSEE.format(fin=fin), "CORRESPONDANCE")
+        message = PROPOSEE.format(fin=fin)
+        seule = self._seule_tenue(nom)
+        if seule:
+            self.remarques.append(seule)
+            message += f" {seule[0].upper()}{seule[1:]}."
+        raise Arret(message, "CORRESPONDANCE")
 
     def _deviner(self, feuille, entete: int) -> dict[int, str]:
         """Les colonnes d'Astro que les intitulés de cette ligne laissent reconnaître : leur rang,
@@ -1755,24 +2014,41 @@ class Tableur:
         for rang, motifs in motifs_par_rang:
             if rang in trouvees:
                 continue
+            j = self._colonne_reconnue(formes, motifs, prises, rang == self._numero)
+            if j is not None:
+                trouvees[rang] = " ".join(texte_de(intitules[j]).split())
+                prises.add(j)
+        return trouvees
+
+    @staticmethod
+    def _colonne_reconnue(formes, motifs, prises: set[int], en_premiere_instance: bool):
+        """La colonne du premier motif que porte une colonne libre. Le n° de dossier n'est jamais
+        celui d'une cour d'appel (« N° requête CAA »)."""
+        for motif in motifs:
             for j, (forme, avec_groupe) in enumerate(formes):
                 if j in prises or not forme:
                     continue
-                if _intitule_reconnu(forme, motifs) or _intitule_reconnu(avec_groupe, motifs):
-                    trouvees[rang] = " ".join(texte_de(intitules[j]).split())
-                    prises.add(j)
-                    break
-        return trouvees
+                if en_premiere_instance and COUR_D_APPEL & set(avec_groupe.split()):
+                    continue
+                if any(_intitule_reconnu(f, (motif,)) for f in (forme, avec_groupe)):
+                    return j
+        return None
 
     def _lire_la_correspondance(self) -> None:
         reglages = self._reglages
         nom = self.texte(ONGLET)
         self._feuille = self._classeur.feuille(nom) if nom else None
         if self._feuille is None:
-            raise Arret(f"L'onglet « {nom} » (B16) n'est pas dans ce classeur.")
+            raise Arret(
+                f"L'onglet « {nom} » (B{ONGLET[1]} de l'onglet « Astro ») n'est pas dans ce "
+                "classeur."
+            )
         entete = re.fullmatch(r"[0-9]+", self.texte(LIGNE_DES_INTITULES))
         if not entete or int(entete[0]) < 1:
-            raise Arret("La ligne des intitulés (B17) doit être un nombre : 1, 2…")
+            raise Arret(
+                f"La ligne des intitulés (B{LIGNE_DES_INTITULES[1]} de l'onglet « Astro ») doit "
+                "être un nombre : 1, 2…"
+            )
         self._entete = int(entete[0])
         self._defaut = code_de_juridiction(self.texte(JURIDICTION_PAR_DEFAUT)) or ""
         self.cree_les_absentes = forme_d_intitule(self.texte(CREER_LES_ABSENTES)) == "oui"
@@ -1784,9 +2060,9 @@ class Tableur:
         self._suivies = lire_les_suivies(self.texte(COLONNES_SUIVIES))
         perdues: list[int] = []
         lignes_de: dict[int, int] = {}
-        fin = ENTETE_DE_LA_CORRESPONDANCE + len(self._colonnes) + 20
-        for rang in range(ENTETE_DE_LA_CORRESPONDANCE + 1, fin):
-            astro, tableau, traductions = reglages.rangee(rang, 3)
+        for rang, (astro, tableau, traductions) in reglages.correspondance(
+            len(self._colonnes) + LIGNES_EN_PLUS
+        ):
             c = next(
                 (i for i, nom_astro in enumerate(self._colonnes) if egal(nom_astro, astro)), -1
             )
@@ -1826,7 +2102,7 @@ class Tableur:
             if self._place[c] >= 0:
                 # La correspondance suit le nouvel intitulé.
                 self._intitules[c] = nettoyer(intitules[self._place[c]])
-                reglages.ecrire(lignes_de[c], 1, self._intitules[c])
+                reglages.ecrire((REGLAGES, lignes_de[c], 1), self._intitules[c])
         self._noter_les_suivies(
             perdues, {nettoyer(self._colonnes[c]): self._intitules[c] for c in lignes_de}
         )
@@ -2095,7 +2371,7 @@ class Tableur:
         return self.texte(RATTRAPAGE)
 
     def ecrire_empreinte(self, empreinte: str) -> None:
-        self._reglages.ecrire(*RATTRAPAGE, empreinte)
+        self._reglages.ecrire(RATTRAPAGE, empreinte)
 
     def rang_de(self, sa_cle: str) -> int | None:
         la_cle = self._cle_d_astro(sa_cle)
@@ -2257,29 +2533,136 @@ class Tableur:
         """Rien à poser : chaque geste s'écrit dans le classeur au moment où il est fait."""
 
 
-def _completer_les_reglages(reglages) -> None:
-    """Les réglages de sûreté (section 7 du contrat), dans un onglet neuf comme dans celui d'une
-    macro plus ancienne : la simulation éteinte, la copie avant d'écrire allumée."""
-    for rang, libelle in LIBELLES_DE_SURETE:
-        if est_vide(reglages.rangee(rang, 4)[3]):
-            reglages.ecrire(rang, 3, libelle)
+def _poser_la_correspondance(feuille) -> None:
+    """Le bas de l'onglet « Astro » : les colonnes reliées d'un tableau existant, sans valeur."""
+    feuille.ecrire(TITRE_DES_COLONNES, 0, "Colonnes reliées")
+    feuille.presenter(TITRE_DES_COLONNES, 0, gras=True)
+    for (_, rang, _), libelle in LIBELLES_DE_LA_CORRESPONDANCE:
+        feuille.ecrire(rang, 0, libelle)
+        feuille.presenter(rang, 1)
+    for colonne, intitule in enumerate(ENTETES_DE_LA_CORRESPONDANCE):
+        feuille.ecrire(ENTETE_DE_LA_CORRESPONDANCE, colonne, intitule)
+        feuille.presenter(ENTETE_DE_LA_CORRESPONDANCE, colonne, gras=True)
+    feuille.elargir(2, 50)
+
+
+def _creer_un_onglet(classeur, nom: str) -> None:
+    """Un des trois onglets, ses intitulés posés ; le journal et la technique à côté d'« Astro »."""
+    feuilles = classeur.feuilles()
+    apres = [n for n in ONGLETS_DE_LA_MACRO[: ONGLETS_DE_LA_MACRO.index(nom)] if n in feuilles]
+    if nom in feuilles:
+        feuille = classeur.recreer_feuille(nom)
+    else:
+        feuille = classeur.creer_feuille(nom, feuilles.index(apres[-1]) + 1 if apres else None)
+    if nom == JOURNAL:
+        for c, intitule in enumerate(TITRES_DU_JOURNAL):
+            feuille.ecrire(1, c, intitule)
+            feuille.presenter(1, c, gras=True)
+            feuille.elargir(c, LARGEURS_DU_JOURNAL[c])
+        return
+    feuille.ecrire(1, 0, TITRES[nom])
+    feuille.presenter(1, 0, gras=True)
+    for (onglet, rang, _), libelle in LIBELLES:
+        if onglet == nom:
+            feuille.ecrire(rang, 0, libelle)
+    feuille.elargir(0, 48)
+    feuille.elargir(1, 60)
+    if nom == REGLAGES:
+        # Le résultat est une phrase, parfois longue : elle se lit en entier.
+        feuille.presenter(BILAN[1], BILAN[2], a_la_ligne=True)
+
+
+def _preparer_les_onglets(classeur) -> Reglages:
+    """Les trois onglets, ceux qui manquent créés ; la simulation éteinte et la copie avant
+    d'écrire allumée tant que l'agent n'en dit rien."""
+    for nom in (REGLAGES, JOURNAL, TECHNIQUE):
+        feuille = classeur.feuille(nom)
+        if feuille is None or _sans_intitule(feuille, 1):
+            _creer_un_onglet(classeur, nom)
+    reglages = Reglages(classeur)
     for cellule, defaut in ((SIMULATION, "non"), (COPIE, "oui")):
-        if est_vide(reglages.rangee(cellule[0], cellule[1] + 1)[cellule[1]]):
-            reglages.ecrire(*cellule, defaut)
-
-
-def _creer_les_reglages(classeur, adresse_du_serveur: str):
-    reglages = classeur.creer_feuille(REGLAGES)
-    for rang, libelle in LIBELLES:
-        reglages.ecrire(rang, 0, libelle)
-    reglages.masquer_valeur(*JETON)
-    if adresse_du_serveur:
-        reglages.ecrire(*ADRESSE, adresse_du_serveur)
-    _completer_les_reglages(reglages)
-    reglages.elargir(0, 42)
-    reglages.elargir(1, 60)
-    reglages.elargir(3, 42)
+        if not reglages.texte(cellule):
+            reglages.ecrire(cellule, defaut)
     return reglages
+
+
+def _en_date(valeur, forme: str):
+    """Une date que le tableur a changée en nombre, dans l'écriture de la macro."""
+    if not est_nombre(valeur):
+        return valeur
+    return f"{datetime.datetime(1899, 12, 30) + datetime.timedelta(days=valeur):{forme}}"
+
+
+def _ancien_journal(anciens: Reglages) -> list[list]:
+    """Les synchros notées dans l'ancien onglet, à droite des réglages : en G4 pour cette macro ;
+    en E4 pour Resana, qui ne notait que des durées."""
+    feuille, notees = anciens.feuille(REGLAGES), []
+    premiere = 4 if anciens.de_resana else 6
+    for rang in range(4, 24):
+        ligne = feuille.rangee(rang, premiere + 9)[premiere:]
+        if est_vide(ligne[0]) or texte_de(feuille.rangee(3, premiere + 1)[premiere]) not in (
+            "Date",
+            "Lancée le",
+        ):
+            break
+        ligne[0] = _en_date(ligne[0], "%d/%m/%Y %H:%M")
+        if anciens.de_resana:
+            ligne = [ligne[0], "Synchro (Resana)", None, None, None, None, ligne[1], None, ligne[8]]
+        notees.append(ligne)
+    return notees
+
+
+def _ranger_l_ancien_onglet(classeur, anciens: Reglages) -> Reglages:
+    """L'onglet unique d'avant, de cette macro ou de Resana, rangé dans les trois : rien de ce
+    que l'agent avait réglé ne se perd, et la synchro reprend où elle en était."""
+    valeurs = {cellule: anciens.valeur(cellule) for cellule in anciens.ancienne or {}}
+    valeurs[DEPUIS] = _en_date(valeurs[DEPUIS], "%d/%m/%Y")
+    valeurs[QUAND] = _en_date(valeurs[QUAND], "%d/%m/%Y %H:%M")
+    if anciens.de_resana and COLONNES_NOTEES in valeurs:
+        valeurs[COLONNES_NOTEES] = _colonnes_de_resana(valeurs[COLONNES_NOTEES])
+    correspondance = []
+    if anciens.entete:
+        # Resana peut en avoir une soixantaine ; la première ligne vide finit la liste.
+        for _, ligne in anciens.correspondance(200):
+            if est_vide(ligne[0]):
+                break
+            correspondance.append(ligne)
+    notees = _ancien_journal(anciens)
+    _creer_un_onglet(classeur, REGLAGES)
+    reglages = _preparer_les_onglets(classeur)
+    if correspondance:
+        _poser_la_correspondance(reglages.feuille(REGLAGES))
+        for i, ligne in enumerate(correspondance, start=ENTETE_DE_LA_CORRESPONDANCE + 1):
+            for c, valeur in enumerate(ligne):
+                if not est_vide(valeur):
+                    reglages.ecrire((REGLAGES, i, c), valeur)
+    for cellule, valeur in valeurs.items():
+        # Sans correspondance à reprendre, son onglet et sa ligne d'intitulés n'ont pas de sens.
+        sans_objet = not correspondance and cellule in SEULEMENT_AVEC_UNE_CORRESPONDANCE
+        if not est_vide(valeur) and not sans_objet:
+            reglages.ecrire(cellule, valeur)
+    journal = reglages.feuille(JOURNAL)
+    for rang, ligne in enumerate(notees, start=journal.derniere_ligne() + 1):
+        for c, valeur in enumerate(ligne):
+            if not est_vide(valeur):
+                journal.ecrire(rang, c, valeur)
+    return reglages
+
+
+SEULEMENT_AVEC_UNE_CORRESPONDANCE = tuple(cellule for cellule, _ in LIBELLES_DE_LA_CORRESPONDANCE)
+
+
+def _colonnes_de_resana(texte) -> str:
+    """Resana note les colonnes d'Astro avec celles qu'il a ajoutées ; seules les premières se
+    comparent à celles qu'Astro rend."""
+    try:
+        lues = json.loads(texte_de(texte))
+    except ValueError:
+        return ""
+    colonnes = lues.get("c") if isinstance(lues, dict) else None
+    if not isinstance(colonnes, list):
+        return ""
+    return json.dumps([nettoyer(colonne) for colonne in colonnes], ensure_ascii=False)
 
 
 class Calque:
@@ -2403,6 +2786,12 @@ class Calque:
     def elargir(self, colonne: int, caracteres: int) -> None:
         """Idem."""
 
+    def presenter(self, rang: int, colonne: int, *, gras=False, a_la_ligne=False) -> None:
+        """Idem."""
+
+    def montrer(self, visible: bool) -> None:
+        """Idem."""
+
 
 class ClasseurSimule:
     """Le classeur d'une simulation : chaque feuille sous son calque."""
@@ -2423,7 +2812,7 @@ class ClasseurSimule:
             self._calques[nom] = Calque(reelle)
         return self._calques[nom]
 
-    def creer_feuille(self, nom: str) -> Calque:
+    def creer_feuille(self, nom: str, position: int | None = None) -> Calque:
         self._calques[nom] = Calque()
         return self._calques[nom]
 
@@ -2473,7 +2862,7 @@ def _ecrire_l_apercu(classeur, journal: list[dict], bilan: dict, quand: datetime
 def _simuler(classeur, reglages, client, maintenant, attendre) -> dict:
     """La synchro jouée sur des calques : le bilan, et le détail dans « Astro · simulation »."""
     simule = ClasseurSimule(classeur)
-    tableur = Tableur(simule, simule.feuille(REGLAGES), maintenant)
+    tableur = Tableur(simule, Reglages(simule), maintenant)
     tableur.journal = []
     bilan = derouler(tableur, client, maintenant=maintenant, attendre=attendre)
     if bilan["motif"] == "CORRESPONDANCE":
@@ -2483,7 +2872,8 @@ def _simuler(classeur, reglages, client, maintenant, attendre) -> dict:
         _ecrire_l_apercu(classeur, tableur.journal, bilan, maintenant())
         bilan["message"] = (
             f"Simulation, rien n'a été écrit dans le tableau : {bilan['message']} Le détail est "
-            f"dans l'onglet « {APERCU} ». Pour écrire, mettre E3 à non, puis relancer."
+            f"dans l'onglet « {APERCU} ». Pour écrire, mettre l'essai (B{SIMULATION[1]} de "
+            f"l'onglet « {REGLAGES} ») à non, puis relancer."
         )
     else:
         bilan["message"] = "Simulation interrompue : " + bilan["message"]
@@ -2495,11 +2885,10 @@ def _simuler(classeur, reglages, client, maintenant, attendre) -> dict:
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 
 
-def _noter_dans_l_historique(reglages, bilan: dict, copie: str, debut, fin) -> None:
-    """Une ligne de plus en haut de l'historique de l'onglet « Astro » ; au-delà de vingt, la plus
-    ancienne s'en va."""
-    titre, premiere = HISTORIQUE
-    nouvelle = [
+def _noter_au_journal(reglages, bilan: dict, copie: str, debut, fin) -> None:
+    """Une ligne de plus en haut du journal, sous ses titres."""
+    journal = reglages.feuille(JOURNAL)
+    ligne = [
         f"{debut:%d/%m/%Y %H:%M}",
         "Simulation" if bilan.get("simulation") else "Synchro",
         *(bilan[compte] for compte in ("nouvelles", "modifiees", "a_arbitrer", "retirees")),
@@ -2507,38 +2896,27 @@ def _noter_dans_l_historique(reglages, bilan: dict, copie: str, debut, fin) -> N
         copie,
         bilan["message"],
     ]
-    largeur = premiere + len(nouvelle)
-    rang = titre + 2
-    if est_vide(reglages.rangee(titre, premiere + 1)[premiere]):
-        reglages.ecrire(titre, premiere, "Dernières synchros")
-        for c, intitule in enumerate(TITRES_DE_L_HISTORIQUE, start=premiere):
-            reglages.ecrire(titre + 1, c, intitule)
-        for c, caracteres in ((0, 17), (1, 12), (7, 42), (8, 90)):
-            reglages.elargir(premiere + c, caracteres)
-    anciennes = []
-    for r in range(rang, rang + SYNCHROS_GARDEES - 1):
-        ancienne = reglages.rangee(r, largeur)[premiere:]
-        if est_vide(ancienne[0]):
-            break
-        anciennes.append(ancienne)
-    for r, ligne in enumerate([nouvelle, *anciennes], start=rang):
-        for c, valeur in enumerate(ligne, start=premiere):
-            reglages.ecrire(r, c, "" if valeur is None else valeur)
+    journal.inserer_ligne(2)
+    for c, valeur in enumerate(ligne):
+        journal.ecrire(2, c, valeur)
+        # Calc donne à une ligne insérée l'allure de celle du dessus : ici, les titres en gras.
+        journal.presenter(2, c)
 
 
 def _copier_avant_d_ecrire(classeur, tableur, maintenant) -> str:
     """Une copie du classeur tel qu'il est avant la synchro, à côté de lui, une par jour de la
     semaine : de quoi revenir en arrière même après avoir enregistré et fermé. Rend ce que
-    l'historique en dit : le nom du fichier, ou pourquoi il n'y en a pas."""
+    le journal en dit : le nom du fichier, ou pourquoi il n'y en a pas."""
     if forme_d_intitule(tableur.texte(COPIE)) == "non":
-        return "non demandée (E4)"
+        return "non demandée"
     aujourd_hui = maintenant().date()
     try:
         copie = classeur.copier("avant-astro-" + JOURS[aujourd_hui.weekday()], aujourd_hui)
     except Exception:
         raise Arret(
             "La copie du classeur avant la synchro a échoué (dossier en lecture seule ?) : "
-            "mettre E4 à non dans l'onglet « Astro » pour s'en passer. Rien n'a été écrit.",
+            f"mettre la copie (B{COPIE[1]} de l'onglet « {REGLAGES} ») à non pour s'en passer. "
+            "Rien n'a été écrit dans le tableau.",
             "COPIE",
         ) from None
     if not copie:
@@ -2557,11 +2935,12 @@ def _refus_d_ecrire(classeur) -> dict | None:
         )
         motif = "LECTURE_SEULE"
     else:
-        reglages = classeur.feuille(REGLAGES)
-        if reglages is not None and reglages.protegee():
+        feuilles = {nom: classeur.feuille(nom) for nom in (REGLAGES, JOURNAL, TECHNIQUE)}
+        protegee = next((n for n, f in feuilles.items() if f is not None and f.protegee()), None)
+        if protegee:
             message = (
-                "L'onglet « Astro » est protégé : retirer sa protection (Outils > Protéger la "
-                "feuille), puis relancer. Rien n'a été écrit."
+                f"L'onglet « {protegee} » est protégé : retirer sa protection (Outils > Protéger "
+                "la feuille), puis relancer. Rien n'a été écrit."
             )
             motif = "PROTEGE"
     if message is None:
@@ -2569,46 +2948,69 @@ def _refus_d_ecrire(classeur) -> dict | None:
     return {"etat": "arretee", "motif": motif, "message": message}
 
 
-def lancer(classeur, *, creer_client=ClientAstro, maintenant=None, attendre=None) -> dict | None:
-    """La synchro d'un classeur : l'onglet « Astro », ses réglages, puis le déroulé.
+def lancer(
+    classeur, *, creer_client=ClientAstro, maintenant=None, attendre=None, simuler=None
+) -> dict | None:
+    """La synchro d'un classeur : ses onglets « Astro », ses réglages, puis le déroulé.
 
-    Rend le bilan du déroulé, ou ``None`` quand il n'a pas commencé (onglet tout juste créé, jeton
-    ou adresse absents) : l'onglet « Astro » le dit alors en B8. Tout ce qu'elle écrit tient dans
-    un seul geste d'annulation : « Édition > Annuler » défait la synchro entière.
+    ``simuler`` : vrai pour un essai, faux pour écrire, quoi que dise l'onglet « Astro » (les
+    boutons du plug-in MIrAI) ; ``None`` : ce que dit l'onglet.
+
+    Rend le bilan du déroulé, ou ``None`` quand il n'a pas commencé (onglets tout juste créés,
+    jeton ou adresse absents) : l'onglet « Astro » le dit alors dans le résultat. Tout ce qu'elle
+    écrit tient dans un seul geste d'annulation : « Édition > Annuler » défait la synchro entière.
     """
     maintenant = maintenant or datetime.datetime.now
     refus = _refus_d_ecrire(classeur)
     if refus is not None:
         return refus
     with classeur.annulation(ANNULATION):
-        return _lancer(classeur, creer_client, maintenant, attendre)
+        return _lancer(classeur, creer_client, maintenant, attendre, simuler)
 
 
-def _lancer(classeur, creer_client, maintenant, attendre) -> dict | None:
+def _lancer(classeur, creer_client, maintenant, attendre, simuler) -> dict | None:
     # La constante n'a pas été remplacée tant qu'elle garde ses deux soulignés de tête.
     adresse_du_serveur = "" if ASTRO.startswith("__") else ASTRO
-    reglages = classeur.feuille(REGLAGES)
-    if reglages is None:
-        reglages = _creer_les_reglages(classeur, adresse_du_serveur)
-        Tableur(classeur, reglages, maintenant).dire(
-            "Onglet créé : saisir le jeton en B3, puis relancer la macro.", True
-        )
-        return None
+    reglages = Reglages(classeur)
+    neufs, ranges = not reglages.existent, reglages.ancienne is not None
     tableur = Tableur(classeur, reglages, maintenant)
     try:
-        _completer_les_reglages(reglages)
-        # Le jeton ne s'affiche pas dans sa cellule (format « ;;; ») : il reste lisible dans la
-        # ligne de saisie de qui sélectionne B3, ce n'est pas un secret gardé.
-        reglages.masquer_valeur(*JETON)
+        if ranges:
+            # Au mieux : la copie d'avant d'écrire dans le tableau, elle, reste exigée plus bas.
+            with contextlib.suppress(Arret):
+                _copier_avant_d_ecrire(classeur, tableur, maintenant)
+            reglages = _ranger_l_ancien_onglet(classeur, reglages)
+        else:
+            reglages = _preparer_les_onglets(classeur)
+        tableur = Tableur(classeur, reglages, maintenant)
+        if ranges:
+            tableur.remarques.append("les réglages d'Astro sont maintenant rangés en trois onglets")
+        if adresse_du_serveur:
+            reglages.ecrire(ADRESSE, adresse_du_serveur)
+        reglages.cacher_le_jeton()
         jeton = tableur.texte(JETON)
-        if not jeton:
-            tableur.dire("Jeton absent : le saisir en B3.", False)
-            return None
-        adresse = (adresse_du_serveur or tableur.texte(ADRESSE)).rstrip("/")
+        adresse = tableur.texte(ADRESSE).rstrip("/")
         # Rien d'autre que http(s) : ``urllib`` ouvrirait aussi bien un fichier du poste.
-        if not re.match(r"https?://", adresse):
-            tableur.dire("Adresse d'Astro absente : la saisir en B4 (https://…).", False)
+        lisible = bool(re.match(r"https?://", adresse))
+        reglages.montrer_la_technique(not (jeton and lisible))
+        if not jeton:
+            tableur.dire(
+                f"{'Onglets créés' if neufs else 'Jeton absent'} : saisir le jeton en "
+                f"B{JETON[1]} de l'onglet « {TECHNIQUE} », puis relancer la macro.",
+                neufs,
+            )
             return None
+        if not lisible:
+            tableur.dire(
+                f"Adresse d'Astro absente : la saisir en B{ADRESSE[1]} de l'onglet "
+                f"« {TECHNIQUE} » (https://…).",
+                False,
+            )
+            return None
+        voulu = None if simuler is None else "oui" if simuler else "non"
+        # Écrit seulement s'il change : chaque écriture est un geste de plus à annuler.
+        if voulu and forme_d_intitule(tableur.texte(SIMULATION)) != voulu:
+            reglages.ecrire(SIMULATION, voulu)
         client = creer_client(adresse, jeton)
         debut = maintenant()
         if forme_d_intitule(tableur.texte(SIMULATION)) == "oui":
@@ -2616,26 +3018,32 @@ def _lancer(classeur, creer_client, maintenant, attendre) -> dict | None:
             # Une correspondance à proposer s'écrit pour de bon : c'est le déroulé qui le fait,
             # et il s'arrête là, sans toucher au tableau.
             if bilan["motif"] != "CORRESPONDANCE":
-                _noter_dans_l_historique(
-                    reglages, bilan, "aucune : simulation", debut, maintenant()
-                )
+                _conclure(reglages, bilan, "aucune : simulation", debut, maintenant())
                 return bilan
         copie = _copier_avant_d_ecrire(classeur, tableur, maintenant)
         bilan = derouler(tableur, client, maintenant=maintenant, attendre=attendre)
-        # Une autre synchro tient le tableau : l'onglet est à elle. Une correspondance proposée
-        # n'est pas une synchro.
-        if bilan["motif"] not in ("CORRESPONDANCE", "CONCURRENTE"):
-            _noter_dans_l_historique(reglages, bilan, copie, debut, maintenant())
+        _conclure(reglages, bilan, copie, debut, maintenant())
         return bilan
     except Exception as erreur:
         tableur.dire(message_de(erreur, tableur), False)
         return None
 
 
+def _conclure(reglages, bilan: dict, copie: str, debut, fin) -> None:
+    if bilan["prefecture"]:
+        reglages.ecrire(PREFECTURE, bilan["prefecture"])
+    # Une autre synchro tient le tableau : le journal est à elle. Une correspondance proposée
+    # n'est pas une synchro.
+    if bilan["motif"] not in ("CORRESPONDANCE", "CONCURRENTE"):
+        _noter_au_journal(reglages, bilan, copie, debut, fin)
+
+
 # -- les gestes d'une feuille de Calc (UNO) --
 
 # VALUE | DATETIME | STRING | FORMULA de com.sun.star.sheet.CellFlags : le contenu, pas le format.
 CONTENU = 1 | 2 | 4 | 16
+# Toutes les valeurs de CellFlags : le contenu, les notes, le format et les dessins.
+TOUT = 1023
 SANS_COULEUR = -1
 
 
@@ -2712,7 +3120,21 @@ class FeuilleUno:
             # commence par « = » (il vient d'une pièce lue par IA) ne devient pas une formule.
             cellule.setString(valeur)
         else:
+            self._quitter_le_format_de_date(cellule)
             cellule.setValue(float(valeur))
+
+    def _quitter_le_format_de_date(self, cellule) -> None:
+        """Calc donne à une colonne insérée le format de sa voisine de gauche : à droite d'une
+        date, 1100 se lirait « 04/01/1903 ». Tout autre format choisi par l'agent reste."""
+        from com.sun.star.util.NumberFormat import (  # ty: ignore[unresolved-import]
+            DATE,
+            TIME,
+        )
+
+        formats = self._document.getNumberFormats()
+        if formats.getByKey(cellule.NumberFormat).Type & (DATE | TIME):
+            # 0 : le format « Standard » du classeur.
+            cellule.NumberFormat = 0
 
     def ecrire_colonne(self, colonne: int, premier: int, valeurs: list) -> None:
         """Des cellules l'une sous l'autre, en un seul geste : toutes écrites, ou aucune."""
@@ -2772,6 +3194,20 @@ class FeuilleUno:
         # En centièmes de millimètre : deux millimètres par caractère, à peu près.
         self._feuille.getColumns().getByIndex(colonne).Width = caracteres * 200
 
+    def presenter(self, rang: int, colonne: int, *, gras=False, a_la_ligne=False) -> None:
+        from com.sun.star.table.CellHoriJustify import LEFT  # ty: ignore[unresolved-import]
+
+        cellule = self._cellule(rang, colonne)
+        # 150 et 100 : BOLD et NORMAL de com.sun.star.awt.FontWeight.
+        cellule.CharWeight = 150.0 if gras else 100.0
+        cellule.IsTextWrapped = a_la_ligne
+        # Calc cale un nombre à droite, collé au texte de la colonne suivante.
+        cellule.HoriJustify = LEFT
+
+    def montrer(self, visible: bool) -> None:
+        if bool(self._feuille.IsVisible) != visible:
+            self._feuille.IsVisible = visible
+
 
 class ClasseurUno:
     """Un classeur de Calc : ses feuilles, par leur nom."""
@@ -2788,17 +3224,34 @@ class ClasseurUno:
             return None
         return FeuilleUno(self._document, feuilles.getByName(nom))
 
-    def creer_feuille(self, nom: str) -> FeuilleUno:
+    def creer_feuille(self, nom: str, position: int | None = None) -> FeuilleUno:
+        """Une feuille de plus, à cette place ; la dernière si rien n'est dit."""
         feuilles = self._document.getSheets()
-        feuilles.insertNewByName(nom, feuilles.getCount())
+        feuilles.insertNewByName(nom, feuilles.getCount() if position is None else position)
         return FeuilleUno(self._document, feuilles.getByName(nom))
 
     def recreer_feuille(self, nom: str) -> FeuilleUno:
-        """Une feuille vide de ce nom, à la place de celle qui le portait."""
+        """Une feuille vide de ce nom, à la place de celle qui le portait.
+
+        Vidée, jamais supprimée : annuler la suppression d'un onglet qui porte des dessins (les
+        boutons de Resana) fait tomber LibreOffice, et ne rend pas son contenu (essayé dans
+        LibreOffice 25.8 le 02/01/2027).
+        """
         feuilles = self._document.getSheets()
-        if feuilles.hasByName(nom):
-            feuilles.removeByName(nom)
-        return self.creer_feuille(nom)
+        if not feuilles.hasByName(nom):
+            return self.creer_feuille(nom)
+        feuille = feuilles.getByName(nom)
+        fin = feuille.createCursor()
+        fin.gotoEndOfUsedArea(False)
+        adresse = fin.getRangeAddress()
+        plage = feuille.getCellRangeByPosition(0, 0, adresse.EndColumn, adresse.EndRow)
+        plage.merge(False)
+        plage.clearContents(TOUT)
+        plage.getRows().OptimalHeight = True
+        dessins = feuille.getDrawPage()
+        while dessins.getCount():
+            dessins.remove(dessins.getByIndex(0))
+        return FeuilleUno(self._document, feuille)
 
     def en_lecture_seule(self) -> bool:
         return bool(self._document.isReadonly())
@@ -2858,16 +3311,16 @@ def _annoncer(document, classeur, bilan=None) -> None:
     from com.sun.star.awt.MessageBoxType import INFOBOX  # ty: ignore[unresolved-import]
 
     controleur = document.getCurrentController()
-    reglages = classeur.feuille(REGLAGES)
-    if controleur is None or reglages is None:
+    reglages = Reglages(classeur)
+    if controleur is None or not reglages.existent:
         return
     fenetre = controleur.getFrame().getContainerWindow()
     # Un classeur ouvert sans fenêtre (un essai, un traitement par lot) : personne à qui le dire.
     if not fenetre.isVisible():
         return
-    message = texte_de(reglages.rangee(BILAN[0], BILAN[1] + 1)[BILAN[1]])
+    message = reglages.texte(BILAN)
     if bilan and bilan.get("motif") in ("LECTURE_SEULE", "PROTEGE"):
-        # Rien n'a pu s'écrire en B8.
+        # Rien n'a pu s'écrire dans l'onglet.
         message = bilan["message"]
     fenetre.getToolkit().createMessageBox(fenetre, INFOBOX, 1, "Astro", message).execute()
 

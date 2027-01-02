@@ -54,7 +54,7 @@ def test_a_refused_token_tells_whom_to_ask_and_where_to_click():
 def test_columns_to_match_are_a_step_to_take_not_a_failure():
     text, tone = panel.explain(outcome(done=False, motif="CORRESPONDANCE", message="…"))
     assert tone == "warning"
-    assert "ligne 16" in text and "Rien n'a été écrit" in text
+    assert "Colonnes reliées" in text and "Rien n'a été écrit" in text
 
 
 def test_a_stop_the_macro_explains_itself_keeps_its_own_words():

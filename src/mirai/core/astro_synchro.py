@@ -30,7 +30,7 @@ MENU_PATH = ("/org.openoffice.Office.Addons/AddonUI/OfficeMenuBar/"
 # Un nom libre à côté de ceux d'oxt/Addons.xcu (M1 à M5, M35).
 MENU_NODE = "M36"
 MENU_COMMAND = "service:fr.gouv.interieur.mirai.do?AstroSynchro&src=menu"
-# La règle de la macro pour l'adresse saisie en B4.
+# La règle de la macro pour l'adresse saisie.
 _ADDRESS = re.compile(r"https?://")
 
 
@@ -67,17 +67,14 @@ def default_address(shell):
 
 
 def prefill_address(workbook, address):
-    """Écrit l'adresse par défaut en B4 de l'onglet « Astro » si l'agent n'y a
+    """Écrit l'adresse par défaut dans les réglages de la macro si l'agent n'y a
     rien saisi. Vrai si elle a été écrite."""
     if not address:
         return False
-    sheet = workbook.feuille(vendor.REGLAGES)
-    if sheet is None:
+    settings = vendor.Reglages(workbook)
+    if not settings.existent or settings.texte(vendor.ADRESSE):
         return False
-    row, column = vendor.ADRESSE
-    if sheet.rangee(row, column + 1)[column] not in (None, ""):
-        return False
-    sheet.ecrire(row, column, address)
+    settings.ecrire(vendor.ADRESSE, address)
     return True
 
 

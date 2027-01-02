@@ -10,6 +10,7 @@ import pytest
 from src.mirai.core import astro_synchro as astro
 from src.mirai.core import entry
 from src.mirai.i18n import t as _t
+from src.mirai.vendor import astro_synchro as vendor
 from tests.stubs.fake_astro import (
     AstroShell,
     FakeMenuRegistry,
@@ -98,19 +99,20 @@ def test_an_unreadable_extension_registry_does_not_block_the_panel():
 
 # -- l'adresse par défaut --
 
-def test_the_default_address_fills_an_empty_b4():
+def test_the_default_address_fills_an_empty_cell():
     workbook = FakeWorkbook()
-    workbook.creer_feuille("Astro")
+    vendor.lancer(workbook)
     shell = AstroShell({"astro_url": "https://astro.invalid/"}, features=ON)
     assert astro.prefill_address(workbook, astro.default_address(shell)) is True
-    assert workbook.sheets["Astro"].cells[(4, 1)] == "https://astro.invalid"
+    assert vendor.Reglages(workbook).texte(vendor.ADRESSE) == "https://astro.invalid"
 
 
 def test_an_address_typed_by_the_agent_is_never_replaced():
     workbook = FakeWorkbook()
-    workbook.creer_feuille("Astro").ecrire(4, 1, "https://saisie.invalid")
+    vendor.lancer(workbook)
+    vendor.Reglages(workbook).ecrire(vendor.ADRESSE, "https://saisie.invalid")
     assert astro.prefill_address(workbook, "https://astro.invalid") is False
-    assert workbook.sheets["Astro"].cells[(4, 1)] == "https://saisie.invalid"
+    assert vendor.Reglages(workbook).texte(vendor.ADRESSE) == "https://saisie.invalid"
 
 
 def test_without_the_astro_tab_no_address_is_written():
