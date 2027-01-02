@@ -51,6 +51,14 @@ class FakeSheet:
     def colorer(self, rang, colonne, rvb):
         pass
 
+    def presenter(self, rang, colonne, *, gras=False, a_la_ligne=False):
+        pass
+
+    visible = True
+
+    def montrer(self, visible):
+        self.visible = visible
+
 
 class FakeWorkbook:
     """Un classeur : ses feuilles par leur nom."""
@@ -58,10 +66,13 @@ class FakeWorkbook:
     def __init__(self):
         self.sheets = {}
 
+    def feuilles(self):
+        return list(self.sheets)
+
     def feuille(self, nom):
         return self.sheets.get(nom)
 
-    def creer_feuille(self, nom):
+    def creer_feuille(self, nom, position=None):
         self.sheets[nom] = FakeSheet()
         return self.sheets[nom]
 

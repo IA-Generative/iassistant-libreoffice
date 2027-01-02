@@ -32,7 +32,9 @@ def test_the_copy_loads_without_libreoffice_and_offers_what_the_plugin_calls():
 
     assert callable(vendor.synchroniser) and callable(vendor.ClasseurUno)
     assert vendor.REGLAGES == "Astro"
-    assert vendor.ADRESSE == (4, 1)     # B4, rang compté de 1 et colonne de 0
+    # Un réglage : son onglet, son rang compté de 1, sa colonne comptée de 0.
+    assert vendor.ADRESSE == ("Astro · technique", 4, 1)
+    assert callable(vendor.Reglages)
 
 
 def test_the_copy_names_no_host():

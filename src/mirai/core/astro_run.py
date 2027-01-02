@@ -158,52 +158,47 @@ class Outcome:
 _COUNTS = ("nouvelles", "modifiees", "a_arbitrer", "retirees", "absentes", "en_double")
 
 
-def read_cell(sheet, cell):
-    """Le texte d'une cellule de l'onglet « Astro », par (rang, colonne) de la macro."""
-    row, column = cell
-    return vendor.texte_de(sheet.rangee(row, column + 1)[column]).strip()
-
-
 def workbook_of(document):
     """Le classeur de la macro pour ce document Calc."""
     return vendor.ClasseurUno(document)
 
 
 def access(workbook):
-    """(adresse, jeton) de l'onglet « Astro », vides s'ils manquent. Thread principal."""
-    sheet = workbook.feuille(vendor.REGLAGES)
-    if sheet is None:
-        return "", ""
-    return read_cell(sheet, vendor.ADRESSE).rstrip("/"), read_cell(sheet, vendor.JETON)
+    """(adresse, jeton) des réglages de la macro, vides s'ils manquent, que le classeur
+    porte ses trois onglets ou encore l'onglet unique d'avant. Thread principal."""
+    settings = vendor.Reglages(workbook)
+    return settings.texte(vendor.ADRESSE).rstrip("/"), settings.texte(vendor.JETON)
 
 
 def workbook_state(workbook):
     """Où en est ce classeur, pour guider l'agent. Thread principal."""
     state = {"read_only": bool(workbook.en_lecture_seule()), "settings": False,
              "token": False, "address": False, "synced": False, "last": "", "result": ""}
-    sheet = workbook.feuille(vendor.REGLAGES)
-    if sheet is None:
+    settings = vendor.Reglages(workbook)
+    if not settings.existent:
         return state
     state["settings"] = True
-    state["token"] = bool(read_cell(sheet, vendor.JETON))
-    state["address"] = bool(read_cell(sheet, vendor.ADRESSE))
-    state["synced"] = bool(read_cell(sheet, vendor.CURSEUR))
-    state["last"] = read_cell(sheet, vendor.QUAND)
-    state["result"] = read_cell(sheet, vendor.BILAN)
+    state["token"] = bool(settings.texte(vendor.JETON))
+    state["address"] = bool(settings.texte(vendor.ADRESSE))
+    state["synced"] = bool(settings.texte(vendor.CURSEUR))
+    state["last"] = settings.texte(vendor.QUAND)
+    state["result"] = settings.texte(vendor.BILAN)
     return state
 
 
 def save_access(workbook, token, address):
-    """Écrit le jeton et l'adresse d'Astro dans l'onglet « Astro », que la macro
-    crée au besoin. Une valeur vide laisse la cellule comme elle est."""
-    if workbook.feuille(vendor.REGLAGES) is None:
-        # Sans onglet, la macro le crée et s'arrête là, avant tout réseau.
+    """Écrit le jeton et l'adresse d'Astro dans les réglages de la macro, qui crée
+    ses onglets au besoin. Une valeur vide laisse la cellule comme elle est."""
+    if not vendor.Reglages(workbook).existent:
+        # Sans onglet, la macro les crée et s'arrête là, avant tout réseau.
         vendor.lancer(workbook)
-    sheet = workbook.feuille(vendor.REGLAGES)
+    settings = vendor.Reglages(workbook)
     for cell, value in ((vendor.JETON, token), (vendor.ADRESSE, address)):
         if value:
-            sheet.ecrire(cell[0], cell[1], value)
-    sheet.masquer_valeur(*vendor.JETON)
+            settings.ecrire(cell, value)
+    settings.cacher_le_jeton()
+    # L'agent passe par le volet : l'onglet technique n'a rien à lui demander.
+    settings.montrer_la_technique(False)
 
 
 def check_access(address, token, *, create_client=vendor.ClientAstro):
@@ -253,9 +248,9 @@ def run(workbook, mode, *, code, call, stop, progress,
 
     def seen(sheet, gesture, args):
         counters.gestures += 1
-        # Ce que la macro écrit en B8 pendant qu'elle avance vaut aussi pour le volet.
-        if (sheet == vendor.REGLAGES and gesture == "ecrire"
-                and tuple(args[:2]) == vendor.BILAN and str(args[2]).startswith("⏳")):
+        # Ce que la macro écrit dans « Résultat » en avançant vaut aussi pour le volet.
+        if (gesture == "ecrire" and (sheet, *args[:2]) == vendor.BILAN
+                and str(args[2]).startswith("⏳")):
             progress(str(args[2]))
 
     def client(address, token):
@@ -269,12 +264,7 @@ def run(workbook, mode, *, code, call, stop, progress,
     # suspendu, et c'est le thread principal qui ramasse à la fin.
     gc.disable()
     try:
-        sheet = marshalled.feuille(vendor.REGLAGES)
-        wanted = "oui" if mode == SIMULATION else "non"
-        # Écrit seulement s'il change : chaque écriture est un geste de plus à annuler.
-        if sheet is not None and read_cell(sheet, vendor.SIMULATION).lower() != wanted:
-            sheet.ecrire(*vendor.SIMULATION, wanted)
-        summary = vendor.lancer(marshalled, creer_client=client)
+        summary = vendor.lancer(marshalled, creer_client=client, simuler=mode == SIMULATION)
         _conclude(outcome, summary, marshalled)
     except Exception as error:
         # Le nom seulement : le texte d'une erreur peut citer une cellule.
@@ -298,16 +288,15 @@ def _collect_on_main_thread(call, enable):
 
 def _conclude(outcome, summary, workbook):
     if summary is None:
-        # La macro n'a pas commencé : elle a dit pourquoi en B8.
-        sheet = workbook.feuille(vendor.REGLAGES)
+        # La macro n'a pas commencé : elle a dit pourquoi dans « Résultat ».
         outcome.motif = NOT_STARTED
-        outcome.message = read_cell(sheet, vendor.BILAN) if sheet is not None else ""
+        outcome.message = vendor.Reglages(workbook).texte(vendor.BILAN)
         return
     outcome.done = summary.get("etat") == "terminee"
     outcome.motif = str(summary.get("motif") or "")
     outcome.message = str(summary.get("message") or "")
     outcome.counts = {name: int(summary[name]) for name in _COUNTS if name in summary}
-    outcome.remarks = tuple(getattr(workbook, "remarques", ()))
+    outcome.remarks = tuple(summary.get("remarques") or ())
 
 
 def diagnostic(outcome, state, versions, *, session=False):

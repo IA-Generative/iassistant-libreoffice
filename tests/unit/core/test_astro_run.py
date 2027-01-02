@@ -49,10 +49,11 @@ class ScriptedAstro:
 
 def a_macro(summary=SUMMARY, reads=("tete", "remontee", "delta")):
     """La macro, réduite à ce qu'elle demande au classeur et à Astro."""
-    def lancer(classeur, creer_client=None):
+    def lancer(classeur, creer_client=None, simuler=None):
         with classeur.annulation("Synchronisation avec Astro"):
-            reglages = classeur.feuille("Astro")
-            reglages.ecrire(8, 1, "⏳ 1/3 Appel d'Astro")
+            reglages = vendor.Reglages(classeur)
+            reglages.ecrire(vendor.SIMULATION, "oui" if simuler else "non")
+            reglages.ecrire(vendor.BILAN, "⏳ 1/3 Appel d'Astro")
             client = creer_client("https://astro.invalid", "jeton-fictif")
             if "tete" in reads:
                 client.tete()
@@ -60,7 +61,7 @@ def a_macro(summary=SUMMARY, reads=("tete", "remontee", "delta")):
                 client.remontee("debut", "g", None)
             if "delta" in reads:
                 client.delta(5, "g")
-            reglages.ecrire(8, 1, "fini")
+            reglages.ecrire(vendor.BILAN, "fini")
             return summary
     return lancer
 
@@ -68,10 +69,12 @@ def a_macro(summary=SUMMARY, reads=("tete", "remontee", "delta")):
 @pytest.fixture
 def workbook():
     book = FakeWorkbook()
-    sheet = book.creer_feuille("Astro")
-    sheet.ecrire(3, 1, "jeton-fictif")
-    sheet.ecrire(4, 1, "https://astro.invalid")
+    run.save_access(book, "jeton-fictif", "https://astro.invalid")
     return book
+
+
+def read(book, cell):
+    return vendor.Reglages(book).texte(cell)
 
 
 def play(workbook, mode=run.WRITE, stop=None, progress=None, main=None, **options):
@@ -137,18 +140,19 @@ def test_a_gesture_the_main_thread_refuses_stops_the_update_with_its_name_only(m
 def test_the_mode_asked_in_the_panel_is_the_one_the_macro_reads(monkeypatch, workbook, mode, flag):
     monkeypatch.setattr(vendor, "lancer", a_macro())
     play(workbook, mode=mode)
-    assert workbook.sheets["Astro"].cells[vendor.SIMULATION] == flag
+    assert read(workbook, vendor.SIMULATION) == flag
 
 
-def test_a_mode_already_set_is_not_written_again(monkeypatch, workbook):
-    workbook.sheets["Astro"].ecrire(*vendor.SIMULATION, "Non")
+def test_a_mode_already_set_is_not_written_again(workbook):
     written = []
     sheet = workbook.sheets["Astro"]
     ecrire = sheet.ecrire
     sheet.ecrire = lambda r, c, v: (written.append((r, c)), ecrire(r, c, v))
-    monkeypatch.setattr(vendor, "lancer", a_macro(reads=()))
-    play(workbook, mode=run.WRITE)
-    assert vendor.SIMULATION not in written
+    vendor.Reglages(workbook).ecrire(vendor.COPIE, "non")
+    written.clear()
+    play(workbook, mode=run.WRITE, create_client=lambda *_: ScriptedAstro(
+        error=vendor.ErreurAstro("INJOIGNABLE")))
+    assert written and vendor.SIMULATION[1:] not in written
 
 
 # -- le résultat --
@@ -165,15 +169,21 @@ def test_the_outcome_counts_what_the_macro_did_and_what_it_cost(monkeypatch, wor
     assert outcome.duration_ms > 0
 
 
+def test_what_the_macro_noticed_in_the_table_reaches_the_panel(monkeypatch, workbook):
+    remark = "la colonne « Avocat » n'est plus dans le tableau"
+    monkeypatch.setattr(vendor, "lancer", a_macro(summary={**SUMMARY, "remarques": [remark]}))
+    assert play(workbook).remarks == (remark,)
+
+
 def test_a_macro_that_did_not_start_says_why_from_the_astro_tab(monkeypatch, workbook):
-    def lancer(classeur, creer_client=None):
-        classeur.feuille("Astro").ecrire(8, 1, "Jeton absent : le saisir en B3.")
+    def lancer(classeur, creer_client=None, simuler=None):
+        vendor.Reglages(classeur).ecrire(vendor.BILAN, "Jeton absent")
         return None
 
     monkeypatch.setattr(vendor, "lancer", lancer)
     outcome = play(workbook)
     assert (outcome.done, outcome.motif) == (False, run.NOT_STARTED)
-    assert outcome.message == "Jeton absent : le saisir en B3."
+    assert outcome.message == "Jeton absent"
 
 
 def test_a_stop_reported_by_the_macro_keeps_its_reason(monkeypatch, workbook):
@@ -211,7 +221,7 @@ def test_a_stop_asked_by_the_agent_ends_the_update_before_the_next_read(monkeypa
             reads.append("tete")
             return super().tete()
 
-    def lancer(classeur, creer_client=None):
+    def lancer(classeur, creer_client=None, simuler=None):
         try:
             creer_client("https://astro.invalid", "j").tete()
         except vendor.Arret as arret:
@@ -283,10 +293,10 @@ def test_the_state_of_a_workbook_never_opened_with_astro():
 
 
 def test_the_state_of_a_workbook_already_updated(workbook):
-    sheet = workbook.sheets["Astro"]
-    sheet.ecrire(*vendor.QUAND, "27/12/2026 19:13")
-    sheet.ecrire(*vendor.BILAN, "4 nouvelles")
-    sheet.ecrire(*vendor.CURSEUR, 5)
+    settings = vendor.Reglages(workbook)
+    settings.ecrire(vendor.QUAND, "27/12/2026 19:13")
+    settings.ecrire(vendor.BILAN, "4 nouvelles")
+    settings.ecrire(vendor.CURSEUR, 5)
     state = run.workbook_state(workbook)
     assert (state["token"], state["address"], state["synced"]) == (True, True, True)
     assert (state["last"], state["result"]) == ("27/12/2026 19:13", "4 nouvelles")
@@ -296,6 +306,23 @@ def test_saving_the_access_creates_the_astro_tab_and_fills_it():
     book = FakeWorkbook()
     run.save_access(book, "jeton-fictif", "https://astro.invalid")
     assert run.access(book) == ("https://astro.invalid", "jeton-fictif")
+
+
+def test_the_agent_never_sees_the_technical_tab_once_the_access_is_saved(workbook):
+    assert workbook.sheets["Astro · technique"].visible is False
+
+
+def test_a_workbook_from_before_the_three_tabs_is_read_where_it_kept_things():
+    """L'onglet unique d'avant (cette macro, ou celle de Resana) : le volet doit
+    savoir où en est le classeur avant que la macro ne le range."""
+    book = FakeWorkbook()
+    sheet = book.creer_feuille("Astro")
+    sheet.ecrire(3, 0, "Jeton (masqué une fois saisi)")
+    for row, value in ((3, "jeton-fictif"), (4, "https://astro.invalid"), (11, 5), (8, "fait")):
+        sheet.ecrire(row, 1, value)
+    assert run.access(book) == ("https://astro.invalid", "jeton-fictif")
+    state = run.workbook_state(book)
+    assert (state["synced"], state["result"]) == (True, "fait")
 
 
 def test_saving_a_new_token_keeps_the_address_in_place(workbook):

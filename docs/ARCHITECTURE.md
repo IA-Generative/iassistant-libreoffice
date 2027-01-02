@@ -311,9 +311,8 @@ seuls `core/astro_synchro.py` et `core/astro_run.py` l'appellent.
   synchro de quelques milliers de lignes durerait des heures. Pendant la mise à
   jour, la fenêtre du classeur ne reçoit ni souris ni clavier : la macro écrit
   des lignes dont elle a relevé le rang, un tri au milieu les décalerait.
-- **Essai ou écriture** : le volet écrit « oui » ou « non » en E3 de l'onglet
-  « Astro », le réglage que la macro lit ; il ne passe par aucune fonction
-  privée de la macro.
+- **Essai ou écriture** : le volet le dit à la macro (`lancer(…, simuler=…)`),
+  quoi que porte l'onglet « Astro ».
 - **Diagnostic à distance** : chaque mise à jour reçoit un code d'assistance
   (`K7M-2QX`, sans caractère qui se confonde à l'oral), affiché dans le volet,
   écrit au journal et envoyé en télémétrie (`AstroSynchro`, attribut
@@ -329,9 +328,14 @@ seuls `core/astro_synchro.py` et `core/astro_run.py` l'appellent.
   document, et retirée quand l'interrupteur s'éteint : déclarée dans
   `oxt/Addons.xcu`, elle serait visible de tous. Elle peut n'apparaître qu'à
   la fenêtre suivante ou au redémarrage.
-- **Accès à Astro** : le jeton est en B3 de l'onglet « Astro » et l'adresse en
-  B4 ; le volet les demande au premier usage (« Enregistrer mon accès »).
-  `astro_url`, servie par le DM, remplit B4 si l'agent n'y a rien saisi
+- **Les trois onglets** : « Astro » (préfecture, dernière mise à jour, colonnes
+  reliées), « Astro · journal » (une ligne par mise à jour) et « Astro ·
+  technique », masqué (repères de la macro, jeton et adresse). Le plug-in n'en
+  connaît pas les cellules : il lit et écrit par `vendor.Reglages`, qui comprend
+  aussi l'onglet unique d'avant, que la macro range à la première mise à jour.
+- **Accès à Astro** : avec la connexion MIrAI, l'agent n'a ni jeton ni adresse à
+  saisir. Sinon le volet les demande au premier usage (« Enregistrer mon accès »).
+  `astro_url`, servie par le DM, remplit l'adresse si l'agent n'y a rien saisi
   (`https://astro.invalid` dans les tests).
 - **Extension autonome** (`fr.astree.synchro-suivi`) installée en même temps :
   la commande le dit et n'ouvre pas le volet.

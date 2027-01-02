@@ -103,8 +103,8 @@ REASONS = {
     "REPONSE": ("Astro a répondu autre chose que prévu. Réessayez plus tard ; si cela dure, "
                 "donnez le code d'assistance à votre support."),
     "CORRESPONDANCE": ("Votre tableau n'a pas les mêmes colonnes qu'Astro. Astro propose de "
-                       "relier vos colonnes aux siennes dans l'onglet « Astro », à partir de "
-                       "la ligne 16. Vérifiez cette liste, corrigez-la au besoin, puis "
+                       "relier vos colonnes aux siennes dans l'onglet « Astro », sous "
+                       "« Colonnes reliées ». Vérifiez cette liste, corrigez-la au besoin, puis "
                        "refaites un essai (étape 2). Rien n'a été écrit dans votre tableau."),
 }
 # Un arrêt qui demande un geste de l'agent, sans que rien n'ait échoué.
@@ -355,6 +355,8 @@ def reset_for_tests():
 class OrganisationDialog(Form):
     """Un agent de plusieurs préfectures dit laquelle ce tableau suit. Rend son code."""
 
+    fits_text = True
+
     def __init__(self, session, choices):
         super().__init__(session, "Quelle préfecture pour ce tableau ?", 440, 300)
         self.codes = [code for code, _name in choices]
@@ -377,6 +379,8 @@ class OrganisationDialog(Form):
 
 class AccessDialog(Form):
     """Premier usage : le jeton d'accès, et l'adresse d'Astro si le DM ne la donne pas."""
+
+    fits_text = True
 
     def __init__(self, session, address, need_address):
         super().__init__(session, "Mon accès à Astro", 440, 250 if need_address else 190)
@@ -420,6 +424,7 @@ def danger_button(form, name, text, x, y, w, h, on_click):
     handler = dsfr.ClickHandler(model, on_click=on_click, bg=DANGER, bg_hover=DANGER_HOVER)
     control.addMouseListener(handler)
     form.models[name] = model
+    form.boxes[name] = (x, y, w, h)
     form.handlers.append(control)
 
 
@@ -479,6 +484,8 @@ def _why_unknown(parent, panel):
 class Panel:
     WIDTH = 364
     HEIGHT = 840
+    # Ces textes changent : leur zone suit ce qu'ils disent, sans blanc ni coupure.
+    ELASTIC = ("note", "s1_state", "result")
 
     def __init__(self, session, doc, form=None):
         """`form` : les contrôles de l'onglet du volet latéral ; sans lui, le
@@ -496,6 +503,9 @@ class Panel:
         self.check = None          # (texte, ton) de la dernière vérification
         self.note = ""
         self.form = form or Form(session, TITLE, self.WIDTH, self.HEIGHT)
+        self.form.elastic = self.ELASTIC
+        self.height = self.HEIGHT
+        self.on_height = lambda: None       # l'onglet redemande sa place au volet latéral
         self._build()
         if not self.embedded:
             self._place()
@@ -525,10 +535,11 @@ class Panel:
                     multiline=True, **style)
 
         def heading(name, content, tone="primary"):
-            f.label(name, content, 16, row(18, 2), w, 18, bold=True, tone=tone)
+            f.label(name, content, 16, row(18, 2), w, 18, bold=True, tone=tone,
+                    multiline=True)
 
         f.label("title", "Mettre à jour mon tableau avec Astro", 16, row(22, 2), w, 22,
-                bold=True, size=10)
+                bold=True, size=10, multiline=True)
         # Le code d'assistance en tête : la place que LibreOffice laisse à l'onglet
         # dépend de la fenêtre et des barres d'outils de chacun, et c'est le bas qui
         # sort de l'écran. Au téléphone, l'agent doit le lire sans faire défiler.
@@ -561,7 +572,8 @@ class Panel:
         at[0] += 4
         heading("trust", "Ce qui protège votre tableau", tone="text_body")
         for index, line in enumerate(TRUST):
-            f.label(f"trust_{index}", line, 16, row(LINE, 0), w, LINE, tone="success")
+            f.label(f"trust_{index}", line, 16, row(LINE, 0), w, LINE, tone="success",
+                    multiline=True)
 
     def _place(self):
         f = self.form
@@ -635,6 +647,21 @@ class Panel:
             f.set_label("result", "")
         f.set_label("code", self.outcome.code if self.outcome else "—")
         f.set_label("note", self.note)
+        self.settle()
+
+    def settle(self):
+        """Donne à chaque texte la place qu'il prend vraiment sur ce poste."""
+        try:
+            if not self.embedded:
+                self.form.fit_dialog()
+                return
+            height = self.form.settle() + 12
+        except Exception as exc:
+            self.session.log(f"[astro] mise en place des textes : {type(exc).__name__}")
+            return
+        if height != self.height:
+            self.height = height
+            self.on_height()
 
     def _offer(self, name, shown, usable):
         """Montre un bouton, et le grise quand il ne peut pas servir."""
@@ -651,6 +678,7 @@ class Panel:
     def progress(self, text):
         if self.running:
             self.form.set_label("result", f"{text.lstrip('⏳ ')}\n{BUSY}", "primary")
+            self.settle()
 
     # -- accès à Astro ----------------------------------------------------------
     def address(self):
@@ -702,6 +730,7 @@ class Panel:
         vérification réussie."""
         connection = self._connection()
         self.form.set_label("s1_state", "Vérification en cours…", "primary")
+        self.settle()
 
         def done(result, error):
             status, waiting, head, choices = (
@@ -758,11 +787,12 @@ class Panel:
             return
         address, token = astro_run.access(self.workbook)
         if not _ADDRESS.match(address):
-            self.check = ("L'adresse d'Astro de ce classeur (onglet « Astro », cellule B4) "
+            self.check = ("L'adresse d'Astro de ce classeur (onglet « Astro · technique ») "
                           "doit commencer par https://", "error")
             self.render()
             return
         self.form.set_label("s1_state", "Vérification en cours…", "primary")
+        self.settle()
 
         def done(result, error):
             status, waiting, source = result if error is None else ("REPONSE", None, None)
@@ -836,8 +866,8 @@ class Panel:
         background(self.session, work, done)
 
     def _mark_session(self):
-        """Écrit dans l'onglet « Astro » que ce classeur se lit avec la connexion
-        de l'agent : la macro refuse de partir sans rien en B3. Vrai si c'est fait."""
+        """Écrit dans les réglages de la macro que ce classeur se lit avec la connexion
+        de l'agent : elle refuse de partir sans jeton. Vrai si c'est fait."""
         try:
             address, token = astro_run.access(self.workbook)
             default = astro_synchro.default_address(self.session.shell)

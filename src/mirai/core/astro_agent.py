@@ -1,6 +1,6 @@
 """Lire Astro avec la connexion MIrAI de l'agent, sans jeton à saisir.
 
-La macro vendue lit Astro avec le jeton d'organisation saisi en B3 de l'onglet
+La macro vendue lit Astro avec le jeton d'organisation saisi dans l'onglet
 « Astro ». Le plug-in, lui, tient déjà la session de l'agent : Astro l'accepte
 et lui rend les organisations de ses groupes. Ce module remplace donc le
 jeton de la macro par celui de la session, nomme l'organisation lue à chaque
@@ -18,7 +18,7 @@ import urllib.request
 from ..vendor import astro_synchro as vendor
 from . import astro_synchro
 
-# Ce que B3 contient quand le classeur se lit avec la session de l'agent : la
+# Ce que la cellule du jeton contient quand le classeur se lit avec la session de l'agent : la
 # macro refuse de partir sur une cellule vide.
 MARK = "connexion MIrAI"
 # Où le classeur garde l'organisation lue : une propriété du document, hors de
